@@ -2186,11 +2186,18 @@ export const reassignTaskManagerTask = async (req, res) => {
         const originalPerson = target.task ? await resolveOriginalAssignee(target.task) : null;
         const requesterMayReassign = await viewerIsTaskRequester(target.task, viewer, target.action);
         const savedForAccess = closeSnapshot(target.task);
-        const reassignClosed = ["Completed", "Cancelled", "Rejected"].includes(String(target.task?.status || ""))
+        const accessStatus = String(target.task?.status || "");
+        const accessDone = accessStatus === "Completed"
+            || (Boolean(savedForAccess.closedAt) && !savedForAccess.reviewPending);
+        const reassignClosed = ["Completed", "Cancelled", "Rejected"].includes(accessStatus)
             || (Boolean(savedForAccess.closedAt) && !savedForAccess.reviewPending);
         const reassignOpen = target.task
             ? !reassignClosed
             : Boolean(target.action) && !dashboardActionIsClosed(target.action);
+        // Rejection sends the task back. The completion timestamp from that review
+        // can still be stored, and it must not keep Reassign away from the assignee.
+        const reviewPending = Boolean(savedForAccess.reviewPending) && !accessDone;
+        const completionPending = completionAwaitingApproval(savedForAccess, accessDone);
         const reassignAccess = taskEditAndReassignAccess({
             open: reassignOpen,
             superUser: Boolean(viewer?.superUser),
@@ -2201,11 +2208,9 @@ export const reassignTaskManagerTask = async (req, res) => {
                 assigneeName: target.task?.assigneeName,
             }),
             originalAssignee: viewerMatchesEmployee(viewer, originalPerson),
-            reviewPending: Boolean(savedForAccess.reviewPending) && !reassignClosed,
-            completionPending: Boolean(savedForAccess.completionRequestedAt)
-                && !savedForAccess.completionConfirmedAt
-                && !reassignClosed,
-            reviewAccepted: Boolean(savedForAccess.reviewAccepted) && !savedForAccess.reviewPending && !reassignClosed,
+            reviewPending,
+            completionPending,
+            reviewAccepted: Boolean(savedForAccess.reviewAccepted) && !reviewPending && reassignOpen,
         });
         if (!reassignAccess.canReassign) {
             const approved = Boolean(savedForAccess.reviewAccepted) && !savedForAccess.reviewPending && !reassignClosed;

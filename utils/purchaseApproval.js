@@ -327,6 +327,21 @@ async function canReviseHeld(req, row) {
     }
 }
 
+export async function readHeldPurchaseApproval(req) {
+    if (!/^[a-f\d]{24}$/i.test(String(req.params.id || ''))) throw httpError(404, 'This approval was not found.');
+    const row = await PurchaseApproval.findOne({ _id: req.params.id, status: 'pending' });
+    if (!row) throw httpError(404, 'This approval was not found.');
+    if (!(await canReviseHeld(req, row))) {
+        throw httpError(403, 'Only the person who submitted this can change it while it is pending for approval.');
+    }
+    const officer = await findPurchaseOfficer();
+    return {
+        ...presentApproval(row),
+        viewerCanDecide: isJwtSystemSuperUser(req.user) || actorIsPurchaseOfficer(req, officer),
+        payload: row.payload && typeof row.payload === 'object' ? row.payload : {},
+    };
+}
+
 export async function updateHeldPurchaseApproval(req) {
     if (!/^[a-f\d]{24}$/i.test(String(req.params.id || ''))) throw httpError(404, 'This approval was not found.');
     const row = await PurchaseApproval.findOne({ _id: req.params.id, status: 'pending' });
@@ -334,8 +349,12 @@ export async function updateHeldPurchaseApproval(req) {
     if (!(await canReviseHeld(req, row))) {
         throw httpError(403, 'Only the person who submitted this can change it while it is pending for approval.');
     }
-    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const incoming = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const previous = row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload) ? row.payload : {};
+    const body = { ...previous, ...incoming };
+    if (!incoming.image?.data && previous.image?.data) body.image = previous.image;
     row.payload = body;
+    row.markModified('payload');
     row.title = String(body.name || body.itemName || row.title || '').trim().slice(0, 200);
     await row.save();
     return presentApproval(row);

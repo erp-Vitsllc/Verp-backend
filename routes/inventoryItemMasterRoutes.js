@@ -18,8 +18,9 @@ import { createVendorContact, deleteVendorContact, markVendorContactPrimary, upd
 import { approveDelivery, createDelivery, deleteDelivery, listDeliveries, listItemDeliveryHistory, rejectDelivery, updateDelivery } from '../controllers/inventory/deliveries.js';
 import { getInventoryDashboard } from '../controllers/inventory/dashboard.js';
 import { decideBoqNewItem, listBoqNewItems } from '../controllers/workOrderController.js';
-import { approvePurchaseApproval, listPurchaseApprovals, rejectPurchaseApproval, updatePurchaseApproval, withdrawPurchaseApproval } from '../controllers/inventory/purchaseApprovals.js';
+import { approvePurchaseApproval, getPurchaseApproval, listPurchaseApprovals, rejectPurchaseApproval, updatePurchaseApproval, withdrawPurchaseApproval } from '../controllers/inventory/purchaseApprovals.js';
 import { hasPermission } from '../services/permissionService.js';
+import { savesDirectly } from '../utils/catalogRecordApproval.js';
 
 const router = express.Router();
 
@@ -34,6 +35,7 @@ function allowPendingCatalogChange(moduleId, permissionType, Model) {
                         .map((value) => String(value || '').trim())
                         .filter(Boolean);
                     if (ids.includes(String(row.requestedByUserId || ''))) return next();
+                    if (await savesDirectly(req)) return next();
                 }
             }
         } catch (error) {
@@ -117,6 +119,7 @@ async function viewDelivery(req, res, next) {
 }
 
 router.get('/purchase-approvals', protect, listPurchaseApprovals);
+router.get('/purchase-approvals/:id', protect, getPurchaseApproval);
 router.put('/purchase-approvals/:id', protect, updatePurchaseApproval);
 router.delete('/purchase-approvals/:id', protect, withdrawPurchaseApproval);
 router.post('/purchase-approvals/:id/approve', protect, approvePurchaseApproval);

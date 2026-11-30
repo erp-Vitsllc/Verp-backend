@@ -9,6 +9,7 @@ import InventoryStockEntry from '../../models/inventory/InventoryStockEntry.js';
 import DeliveryOrder from '../../models/inventory/DeliveryOrder.js';
 import { escapeRegex } from '../../utils/regexHelper.js';
 import { cleanName, httpError, listLimit, nameKey, requireName, sendError } from './http.js';
+import { syncBoqPendingItem } from '../../utils/syncBoqPendingItem.js';
 import {
     applyApprovalStamp,
     approvalQueryMode,
@@ -603,8 +604,15 @@ export async function listItems(req, res) {
                 ? { $or: [{ pendingStock: { $ne: true } }, { _id: { $in: waitingIds } }] }
                 : { pendingStock: { $ne: true } },
         ];
-        if (mode === 'pending') constraints.push({ approvalStatus: 'pending' });
-        else if (mode === 'active') constraints.push({ approvalStatus: { $ne: 'pending' } });
+        const separateStockWaiting = String(req.query.excludeStockWaiting || '') === '1';
+        if (mode === 'pending') {
+            const pendingOrWaiting = [{ approvalStatus: 'pending' }];
+            if (waitingIds.length) pendingOrWaiting.push({ _id: { $in: waitingIds } });
+            constraints.push({ $or: pendingOrWaiting });
+        } else if (mode === 'active') {
+            constraints.push({ approvalStatus: { $ne: 'pending' } });
+            if (separateStockWaiting && waitingIds.length) constraints.push({ _id: { $nin: waitingIds } });
+        }
         const filter = {};
         if (req.query.categoryId && mongoose.isValidObjectId(req.query.categoryId)) {
             constraints.push({ categoryId: req.query.categoryId });
@@ -832,6 +840,9 @@ export async function updateItem(req, res) {
         if (!saved) throw httpError(404, 'Item was not found.');
         if (stamp.approvalStatus !== 'pending') await syncItemCopies(req.params.id, catalog);
         await publishCatalogSave(req, existing, saved, 'item');
+        if (existing.approvalStatus === 'pending' && saved.approvalStatus !== 'pending') {
+            await syncBoqPendingItem(saved._id, { removed: false });
+        }
         const onHandBySubcategory = await subcategoryOnHandMap([refId(saved.subcategoryId)]);
         res.json(presentItem(saved, onHandBySubcategory));
     } catch (error) {
@@ -865,7 +876,10 @@ export async function deleteItem(req, res) {
         }
         const pending = item.approvalStatus === 'pending';
         await removeItemDocument(req.params.id);
-        if (pending) await withdrawCatalogTask(req, req.params.id);
+        if (pending) {
+            await withdrawCatalogTask(req, req.params.id);
+            await syncBoqPendingItem(req.params.id, { removed: true });
+        }
         res.json({ ok: true });
     } catch (error) {
         sendError(res, error);
@@ -877,6 +891,7 @@ export async function decideItem(req, res) {
         const outcome = await decideCatalogRecord(req, InventoryItem, {
             onRemove: (row) => removeItemDocument(row._id),
         });
+        await syncBoqPendingItem(outcome.row._id, { removed: Boolean(outcome.removed) });
         if (outcome.removed) {
             res.json({ ok: true, removed: true });
             return;

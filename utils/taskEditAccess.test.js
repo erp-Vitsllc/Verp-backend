@@ -81,9 +81,16 @@ test("after a rejection the assignee and the requester can both reassign", () =>
         reviewReturned: true,
         reviewPending: false,
     };
-    assert.equal(completionAwaitingApproval(returned), false);
-    assert.equal(taskEditAndReassignAccess({ open: true, assignee: true }).canReassign, true);
-    assert.equal(taskEditAndReassignAccess({ open: true, requester: true }).canReassign, true);
+    const stillWaiting = completionAwaitingApproval(returned);
+    assert.equal(stillWaiting, false);
+    assert.equal(
+        taskEditAndReassignAccess({ open: true, assignee: true, completionPending: stillWaiting }).canReassign,
+        true,
+    );
+    assert.equal(
+        taskEditAndReassignAccess({ open: true, requester: true, completionPending: stillWaiting }).canReassign,
+        true,
+    );
     assert.equal(
         taskEditAndReassignAccess({ open: true, assignee: true, completionPending: true }).canReassign,
         false,

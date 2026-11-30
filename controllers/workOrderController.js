@@ -51,6 +51,7 @@ import {
 } from './inventory/items.js';
 import { workOrderDetailsPath } from '../utils/workOrderPath.js';
 import { alignOpenWorkOrderKickOffTasks } from '../utils/alignWorkOrderKickOff.js';
+import { applyApprovalStamp, approvalCreateFields, syncCatalogApprovalTask } from '../utils/catalogRecordApproval.js';
 
 const TYPES = new Set(['Standalone', 'Main WO', 'Variation']);
 const STATUSES = new Set(['Draft', 'Not Started', 'Awaiting LPO', 'LPO Pending', 'Created', 'In Progress', 'Fully Invoiced', 'Completed']);
@@ -1352,12 +1353,15 @@ async function saveActualBoq(req, res, order, actorName) {
         }
     }
     let storedTables = savedTables;
-    let pendingNewItems = 0;
-    if (submitting) {
-        const marked = await markPurchaserNewItems(savedTables);
-        storedTables = marked.tables;
-        pendingNewItems = marked.pending;
+    try {
+        storedTables = await storeBoqLineItems(savedTables, req, actorName);
+    } catch (error) {
+        const status = error?.status || error?.statusCode || 400;
+        return res.status(status).json({ message: error?.message || 'Could not store the new item' });
     }
+    const marked = await markPurchaserNewItems(storedTables);
+    storedTables = marked.tables;
+    const pendingNewItems = marked.pending;
     const purchaser = submitting && pendingNewItems ? await purchaseOfficerRecord() : null;
     const manager = submitting && !pendingNewItems ? await findProjectManager() : null;
     if (submitting && pendingNewItems && !purchaser?.employee?._id) {
@@ -1391,10 +1395,10 @@ async function saveActualBoq(req, res, order, actorName) {
     const notice = submitting
         ? (pendingNewItems
             ? {
-                extra1: `Approve each new item on ${order.workOrderNo}`,
-                extra2: `${actorName} submitted ${pendingNewItems} new item${pendingNewItems === 1 ? '' : 's'} on the actual BOQ. Approve or reject each item on its own. There is no approval for all of them together.`,
+                extra1: `New items pending on ${order.workOrderNo}`,
+                extra2: `${actorName} submitted ${pendingNewItems} new item${pendingNewItems === 1 ? '' : 's'}. Each one is Pending for approval on the item page. Approve or reject it there, then approve this actual BOQ.`,
                 subject: `${order.workOrderNo}: new item approval`,
-                message: `${pendingNewItems} new item${pendingNewItems === 1 ? ' is' : 's are'} pending for ${purchaserName}. Each one is approved or rejected on its own.`,
+                message: `${pendingNewItems} new item${pendingNewItems === 1 ? ' is' : 's are'} pending on the item page for ${purchaserName}.`,
             }
             : {
                 extra1: `Approve the actual BOQ on ${order.workOrderNo}`,
@@ -1772,7 +1776,7 @@ function boqItemKey(row) {
         .join('|');
 }
 
-const PURCHASER_NEW_ITEM_MESSAGE = 'Approve or reject each new item on its own. The actual BOQ can be approved after every new item is decided.';
+const PURCHASER_NEW_ITEM_MESSAGE = 'New items are pending on the item page. Approve or reject them there. This actual BOQ can be approved after every new item is decided.';
 
 function boqLines(tables) {
     const lines = [];
@@ -1805,11 +1809,11 @@ async function namedCatalog(Model, id, name, extra) {
     return Model.findOne({ nameKey: key, ...(extra || {}) }).select('_id nameKey').lean();
 }
 
-/** A line is new when Item Master has no matching item. This lookup does not create one. */
+/** A line still needs a decision when Item Master has no matching item, or that item is pending for approval. */
 async function boqLineIsNewItem(row) {
     if (row?.itemId && mongoose.Types.ObjectId.isValid(String(row.itemId))) {
-        const saved = await InventoryItem.findById(row.itemId).select('_id').lean();
-        if (saved) return false;
+        const saved = await InventoryItem.findById(row.itemId).select('_id approvalStatus').lean();
+        if (saved) return saved.approvalStatus === 'pending';
     }
     const category = await namedCatalog(ItemCategory, row?.categoryId, row?.category);
     if (!category) return true;
@@ -1826,7 +1830,8 @@ async function boqLineIsNewItem(row) {
         itemOptionId: option._id,
         modelNumber: cleanText(row?.modelNo, 160),
     });
-    return !existing;
+    if (!existing) return true;
+    return existing.approvalStatus === 'pending';
 }
 
 async function markPurchaserNewItems(tables) {
@@ -1927,21 +1932,24 @@ async function lockExistingBoqGroups(tables) {
     }));
 }
 
-async function ensureBoqInventoryItem(row, cache) {
+async function ensureBoqInventoryItem(row, cache, catalogStamp = null, itemStamp = null) {
     const category = cleanText(row?.category, 160);
     const subcategory = cleanText(row?.subcategory, 160);
     const itemName = cleanText(row?.item, 160);
     const brand = cleanText(row?.brand, 160);
     const modelNo = cleanText(row?.modelNo, 160);
-    if (!category || !subcategory || !itemName || !brand) return { row, created: false };
+    if (!category || !subcategory || !itemName || !brand) return { row, created: false, item: null };
     const key = boqItemKey(row);
-    if (cache.has(key)) return { row: { ...row, ...cache.get(key) }, created: false };
+    if (cache.has(key)) {
+        const { item, ...linked } = cache.get(key);
+        return { row: { ...row, ...linked }, created: false, item: item || null };
+    }
     if (row.itemId && mongoose.Types.ObjectId.isValid(String(row.itemId))) {
-        const saved = await InventoryItem.findById(row.itemId).select('_id');
+        const saved = await InventoryItem.findById(row.itemId).select('_id approvalStatus');
         if (saved) {
             const linked = { itemId: String(saved._id) };
-            cache.set(key, linked);
-            return { row: { ...row, ...linked }, created: false };
+            cache.set(key, { ...linked, item: saved });
+            return { row: { ...row, ...linked }, created: false, item: saved };
         }
     }
     const catalog = await resolveItemCatalog({
@@ -1954,11 +1962,17 @@ async function ensureBoqInventoryItem(row, cache) {
         brandId: row.brandId,
         brandName: brand,
         modelNumber: modelNo,
-    });
+    }, catalogStamp);
     let existing = await findSameItem(catalog);
     if (!existing && modelNo) await assertModelNumberAvailable(modelNo);
     let created = false;
     if (!existing) {
+        if (itemStamp?.approvalStatus === 'pending') {
+            const officer = await findPurchaseOfficer();
+            if (!officer?.empObjectId) {
+                throw httpError(400, 'Assign an active Purchase Officer on the flowchart before adding this.');
+            }
+        }
         const price = Number(row.unitPrice);
         const unit = cleanText(row.unitOfMeasure, 40);
         const reservation = Number(row.reservationQuantity);
@@ -1980,6 +1994,7 @@ async function ensureBoqInventoryItem(row, cache) {
             pendingStock: false,
             status: 'Out of Stock',
             lastStockPrice: Number.isFinite(price) && price > 0 ? price : 0,
+            ...approvalCreateFields(itemStamp),
         });
         created = true;
     }
@@ -2002,8 +2017,56 @@ async function ensureBoqInventoryItem(row, cache) {
         countryOfOrigin: existing.countryOfOrigin || '',
         reservationQuantity: Number(existing.reservationQuantity) || 0,
     };
-    cache.set(key, linked);
-    return { row: { ...row, ...linked }, created };
+    cache.set(key, { ...linked, item: existing });
+    return { row: { ...row, ...linked }, created, item: existing };
+}
+
+/** Save a new BOQ line as an item. The item stays Pending for approval on the item page. */
+async function storeBoqLineItems(tables, req, actorName) {
+    const catalogStamp = await applyApprovalStamp(req, null, null);
+    const itemStamp = catalogStamp.approvalStatus === 'pending'
+        ? catalogStamp
+        : {
+            approvalStatus: 'pending',
+            requestedByUserId: String(req.user?.id || req.user?.employeeObjectId || ''),
+            requestedByName: actorName || '',
+        };
+    const cache = new Map();
+    const next = [];
+    for (const table of Array.isArray(tables) ? tables : []) {
+        const source = plainMixed(table) || {};
+        const rows = [];
+        for (const raw of Array.isArray(source.rows) ? source.rows : []) {
+            const row = plainMixed(raw) || {};
+            if (row.kind === 'header') {
+                rows.push(row);
+                continue;
+            }
+            const categoryName = cleanText(row.category, 160);
+            const subcategoryName = cleanText(row.subcategory, 160);
+            const itemName = cleanText(row.item, 160);
+            const brandName = cleanText(row.brand, 160);
+            if (!categoryName || !subcategoryName || !itemName || !brandName) {
+                rows.push(row);
+                continue;
+            }
+            const category = await namedCatalog(ItemCategory, row.categoryId, categoryName);
+            const subcategory = category
+                ? await namedCatalog(ItemSubcategory, row.subcategoryId, subcategoryName, { categoryId: category._id })
+                : null;
+            if (!category || !subcategory) {
+                rows.push(row);
+                continue;
+            }
+            const stored = await ensureBoqInventoryItem(row, cache, catalogStamp, itemStamp);
+            if (stored.created && stored.item?.approvalStatus === 'pending') {
+                await syncCatalogApprovalTask(stored.item, 'item');
+            }
+            rows.push(stored.row);
+        }
+        next.push({ ...source, rows });
+    }
+    return next;
 }
 
 async function storeApprovedBoqItems(tables) {
@@ -2148,6 +2211,7 @@ function presentBoqNewItem(order, row, itemKey) {
         workOrderId: String(order._id),
         workOrderNo: order.workOrderNo || '',
         itemKey,
+        itemId: row.itemId || '',
         status: row.purchaserItemStatus || '',
         categoryId: row.categoryId || '',
         subcategoryId: row.subcategoryId || '',

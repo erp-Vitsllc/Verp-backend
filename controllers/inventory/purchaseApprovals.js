@@ -3,6 +3,7 @@ import {
     approveHeldPurchaseApproval,
     listHeldPurchaseApprovals,
     rejectHeldPurchaseApproval,
+    readHeldPurchaseApproval,
     updateHeldPurchaseApproval,
     withdrawHeldPurchaseApproval,
 } from '../../utils/purchaseApproval.js';
@@ -26,6 +27,14 @@ export async function approvePurchaseApproval(req, res) {
 export async function rejectPurchaseApproval(req, res) {
     try {
         res.json(await rejectHeldPurchaseApproval(req));
+    } catch (error) {
+        sendError(res, error);
+    }
+}
+
+export async function getPurchaseApproval(req, res) {
+    try {
+        res.json(await readHeldPurchaseApproval(req));
     } catch (error) {
         sendError(res, error);
     }
