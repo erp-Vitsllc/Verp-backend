@@ -81,6 +81,9 @@ import {
     sendTaskReassignedEmail,
     reassignmentAssignees,
     syncManualTaskNotification,
+    completionAwaitingApproval,
+    presentRejectionUpdate,
+    rejectionWorkUpdateText,
     taskEditAndReassignAccess,
     taskOpenPath,
     upsertTaskNotice,
@@ -1056,7 +1059,7 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
     const open = task
         ? !completed && !cancelled
         : Boolean(action) && !dashboardActionIsClosed(action);
-    const completionPending = Boolean(saved.completionRequestedAt) && !saved.completionConfirmedAt && !completed;
+    const completionPending = completionAwaitingApproval(saved, completed);
     const closeScheduled = completionWindowOpen(task);
     const requesterViewer = await viewerIsTaskRequester(task, viewer, action);
     const viewerIsReassignee = Boolean(reassigned && viewerIsAssignee && !viewerIsOriginal);
@@ -1687,7 +1690,7 @@ async function buildDetail(target, viewer) {
         mainAssigneeName: assigneePair.mainAssigneeName || "",
         requesterName: cardRequester.name,
         displayStatus: detailDisplayStatus(task, action, manual),
-        completionPending: Boolean(savedClose.completionRequestedAt) && !savedClose.completionConfirmedAt && !savedClose.reassignmentReleased && !taskDone,
+        completionPending: completionAwaitingApproval(savedClose, taskDone),
         reviewPending: Boolean(savedClose.reviewPending) && !taskDone,
         closeScheduled: completionWindowOpen(task),
     };
@@ -1809,6 +1812,11 @@ async function buildDetail(target, viewer) {
         attachments: task?.attachments || [],
         comments: [...(task?.comments || [])].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)),
         updates: markReassignmentEmails(task?.updates, emails)
+            .map((item) => presentRejectionUpdate(item?.toObject ? item.toObject() : item, {
+                reason: savedClose.reviewNote || "",
+                description: savedClose.completionNote || "",
+                returned: Boolean(savedClose.reviewReturned),
+            }))
             .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)),
         history: task?.history || [],
         emails,
@@ -2964,6 +2972,11 @@ export const reviewGeneralTask = async (req, res) => {
         }
         const note = readDescription(req.body);
         if (note.error) return res.status(400).json({ message: "A rejection reason is required." });
+        const rejectionDescription = String(saved.completionNote || "").trim();
+        const rejectionText = rejectionWorkUpdateText({
+            reason: note.text,
+            description: rejectionDescription,
+        });
         if (superUserRejectsImmediately(task, viewer)) {
             applyFinalRejection(task);
             const text = `${viewer.name} rejected this task. The status is Rejected. ${note.text}`;
@@ -2974,7 +2987,7 @@ export const reviewGeneralTask = async (req, res) => {
                 authorRole: await authorRoleFor(viewer),
                 kind: "Rejected",
                 badge: "Rejected",
-                text,
+                text: rejectionText,
             }, SILENT_MAIL);
             await task.save();
             await closeReassignmentNotices(task);
@@ -3027,6 +3040,10 @@ export const reviewGeneralTask = async (req, res) => {
             reviewReturned: true,
             reviewAccepted: false,
             reviewNote: note.text,
+            completionRequestedAt: null,
+            completionRequestedById: null,
+            completionRequestedByName: "",
+            completionNote: "",
             completionConfirmedAt: null,
             completesAt: null,
         };
@@ -3036,9 +3053,9 @@ export const reviewGeneralTask = async (req, res) => {
         await pushWorkUpdate(task, {
             authorName: viewer.name,
             authorRole: await authorRoleFor(viewer),
-            kind: "Work Update",
-            badge: "Open",
-            text: note.text,
+            kind: "Rejected",
+            badge: "Rejected",
+            text: rejectionText,
         }, SILENT_MAIL);
         await task.save();
         await syncManualTaskNotification(task);
@@ -3131,9 +3148,12 @@ export const confirmTaskCompletion = async (req, res) => {
             await pushWorkUpdate(task, {
                 authorName: viewer.name,
                 authorRole: await authorRoleFor(viewer),
-                kind: "Work Update",
+                kind: "Rejected",
                 badge: "Rejected",
-                text: note.text,
+                text: rejectionWorkUpdateText({
+                    reason: note.text,
+                    description: String(saved.completionNote || "").trim(),
+                }),
             }, SILENT_MAIL);
             await task.save();
             let emailSent = false;

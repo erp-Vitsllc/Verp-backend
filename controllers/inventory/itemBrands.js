@@ -3,7 +3,21 @@ import ItemBrand from '../../models/inventory/ItemBrand.js';
 import InventoryItem from '../../models/inventory/InventoryItem.js';
 import InventoryVendorContact from '../../models/inventory/InventoryVendorContact.js';
 import { httpError, idStrings, imageIdsFromQuery, nameKey, optionalImagePatch, readImage, requireName, sendError, sendStoredImages } from './http.js';
-import { holdNewRecord } from '../../utils/purchaseApproval.js';
+import {
+    applyApprovalStamp,
+    approvalMongoFilter,
+    approvalQueryMode,
+    approvalView,
+    assertCanChangePending,
+    assertPurchaserAvailable,
+    decideCatalogRecord,
+    hasApprovedSnapshot,
+    heldCatalogView,
+    heldRows,
+    publishCatalogSave,
+    restoreApprovedRecord,
+    withdrawCatalogTask,
+} from '../../utils/catalogRecordApproval.js';
 
 function presentBrand(row, stats) {
     const categoryIds = idStrings(stats?.categoryIds);
@@ -19,6 +33,7 @@ function presentBrand(row, stats) {
         itemCount: stats?.itemCount || 0,
         stockQuantity: Number(stats?.stockQuantity) || 0,
         inStock: Number(stats?.inStockCount) > 0,
+        ...approvalView(row),
     };
 }
 
@@ -30,10 +45,14 @@ export async function listBrandImages(req, res) {
     }
 }
 
-export async function listBrands(_req, res) {
+export async function listBrands(req, res) {
     try {
+        const mode = approvalQueryMode(req.query?.approval);
         const [brands, itemStats] = await Promise.all([
-            ItemBrand.find().select('name imageName').sort({ name: 1 }).lean(),
+            ItemBrand.find(approvalMongoFilter(mode, req.query?.include))
+                .select('name imageName approvalStatus requestedByUserId requestedByName')
+                .sort({ name: 1 })
+                .lean(),
             InventoryItem.aggregate([
                 { $match: { pendingStock: { $ne: true } } },
                 {
@@ -53,13 +72,19 @@ export async function listBrands(_req, res) {
             ]),
         ]);
         const itemMap = new Map(itemStats.map((row) => [String(row._id), row]));
-        res.json(brands.map((row) => presentBrand(row, itemMap.get(String(row._id)))));
+        const listed = brands.map((row) => presentBrand(row, itemMap.get(String(row._id))));
+        if (mode !== 'active') {
+            const held = await heldRows('brand');
+            listed.push(...held.map((row) => heldCatalogView('brand', row)));
+        }
+        listed.sort((left, right) => String(left.name || '').localeCompare(String(right.name || '')));
+        res.json(listed);
     } catch (error) {
         sendError(res, error);
     }
 }
 
-export async function storeBrand(body) {
+export async function storeBrand(body, stamp = null) {
     const name = requireName(body?.name, 'Brand name');
     const image = readImage(body?.image, { required: false });
     const brand = await ItemBrand.create({
@@ -67,25 +92,23 @@ export async function storeBrand(body) {
         nameKey: nameKey(name),
         imageData: image.imageData,
         imageName: image.imageName,
+        approvalStatus: stamp?.approvalStatus === 'pending' ? 'pending' : 'active',
+        requestedByUserId: stamp?.requestedByUserId || '',
+        requestedByName: stamp?.requestedByName || '',
+        approvedSnapshot: null,
     });
     return presentBrand(brand, null);
 }
 
 export async function createBrand(req, res) {
     try {
-        const name = requireName(req.body?.name, 'Brand name');
+        requireName(req.body?.name, 'Brand name');
         readImage(req.body?.image, { required: false });
-        const held = await holdNewRecord(req, {
-            kind: 'brand',
-            title: name,
-            detail: 'Brand',
-            payload: req.body,
-        });
-        if (held) {
-            res.status(202).json(held);
-            return;
-        }
-        res.status(201).json(await storeBrand(req.body));
+        await assertPurchaserAvailable(req);
+        const stamp = await applyApprovalStamp(req, null, null);
+        const saved = await storeBrand(req.body, stamp);
+        if (stamp.approvalStatus === 'pending') await publishCatalogSave(req, null, saved, 'brand');
+        res.status(stamp.approvalStatus === 'pending' ? 202 : 201).json(saved);
     } catch (error) {
         sendError(res, error);
     }
@@ -94,33 +117,74 @@ export async function createBrand(req, res) {
 export async function updateBrand(req, res) {
     try {
         if (!mongoose.isValidObjectId(req.params.id)) throw httpError(404, 'Brand was not found.');
+        const existing = await ItemBrand.findById(req.params.id);
+        if (!existing) throw httpError(404, 'Brand was not found.');
+        await assertCanChangePending(req, existing);
         const name = requireName(req.body?.name, 'Brand name');
+        const snapshot = existing.approvalStatus === 'pending' ? null : {
+            name: existing.name,
+            nameKey: existing.nameKey,
+            imageData: existing.imageData,
+            imageName: existing.imageName,
+        };
+        const stamp = await applyApprovalStamp(req, existing, snapshot);
+        if (stamp.approvalStatus === 'pending') await assertPurchaserAvailable(req);
         const brand = await ItemBrand.findByIdAndUpdate(req.params.id, {
             name,
             nameKey: nameKey(name),
             ...optionalImagePatch(req.body),
+            ...stamp,
         }, { new: true, runValidators: true });
-        if (!brand) throw httpError(404, 'Brand was not found.');
-        res.json(presentBrand(brand, null));
+        const saved = presentBrand(brand, null);
+        await publishCatalogSave(req, existing, saved, 'brand');
+        res.json(saved);
     } catch (error) {
         sendError(res, error);
     }
 }
 
+async function removeBrandDocument(id) {
+    if (await InventoryItem.exists({ brandId: id, pendingStock: { $ne: true } })) {
+        throw httpError(400, 'Delete the items that use this brand first.');
+    }
+    await InventoryItem.deleteMany({ brandId: id, pendingStock: true });
+    if (await InventoryVendorContact.exists({ 'lines.brandId': id })) {
+        throw httpError(400, 'This brand is used by a vendor. Remove it there first.');
+    }
+    await ItemBrand.deleteOne({ _id: id });
+}
+
 export async function deleteBrand(req, res) {
     try {
         if (!mongoose.isValidObjectId(req.params.id)) throw httpError(404, 'Brand was not found.');
-        const brand = await ItemBrand.findById(req.params.id).select('_id');
+        const brand = await ItemBrand.findById(req.params.id);
         if (!brand) throw httpError(404, 'Brand was not found.');
-        if (await InventoryItem.exists({ brandId: req.params.id, pendingStock: { $ne: true } })) {
-            throw httpError(400, 'Delete the items that use this brand first.');
+        await assertCanChangePending(req, brand);
+        if (brand.approvalStatus === 'pending' && hasApprovedSnapshot(brand)) {
+            await restoreApprovedRecord(brand);
+            await withdrawCatalogTask(req, brand._id);
+            res.json({ ok: true, restored: true });
+            return;
         }
-        await InventoryItem.deleteMany({ brandId: req.params.id, pendingStock: true });
-        if (await InventoryVendorContact.exists({ 'lines.brandId': req.params.id })) {
-            throw httpError(400, 'This brand is used by a vendor. Remove it there first.');
-        }
-        await ItemBrand.deleteOne({ _id: req.params.id });
+        const pending = brand.approvalStatus === 'pending';
+        await removeBrandDocument(req.params.id);
+        if (pending) await withdrawCatalogTask(req, req.params.id);
         res.json({ ok: true });
+    } catch (error) {
+        sendError(res, error);
+    }
+}
+
+export async function decideBrand(req, res) {
+    try {
+        const outcome = await decideCatalogRecord(req, ItemBrand, {
+            onRemove: (row) => removeBrandDocument(row._id),
+        });
+        if (outcome.removed) {
+            res.json({ ok: true, removed: true });
+            return;
+        }
+        res.json(presentBrand(outcome.row, null));
     } catch (error) {
         sendError(res, error);
     }

@@ -45,6 +45,12 @@ function sharesOneTask(requestType) {
     );
 }
 
+function purchaserWorkflow(requestType) {
+    return requestType === "Purchase Approval"
+        || requestType === "Stock Approval"
+        || requestType === "Delivery Approval";
+}
+
 /** The next approval stays on the task already open for this activity. */
 async function followActivityAssignee(actionId, assignee, assigneeId, {
     reopen = false,
@@ -537,10 +543,10 @@ export const syncDashboardAction = async (data) => {
             if (isLeaveAttendanceTaskType(requestType)) {
                 await ensureOwnRequestTask(separateSaved, assignee);
             }
-            if (employeeWorkflowType(requestType) || requestType === "Vehicle Service Request" || requestType === "Purchase Approval") {
+            if (employeeWorkflowType(requestType) || requestType === "Vehicle Service Request" || purchaserWorkflow(requestType)) {
                 await ensureEmployeeWorkflowTask(separateSaved, assignee, requestedByName, {
-                    forceWorkflow: requestType === "Vehicle Service Request" || requestType === "Purchase Approval",
-                    lockRequester: fineInboxType || requestType === "Purchase Approval",
+                    forceWorkflow: requestType === "Vehicle Service Request" || purchaserWorkflow(requestType),
+                    lockRequester: fineInboxType || purchaserWorkflow(requestType) || requestType === "Inventory Bill Draft",
                 });
             }
             return;
@@ -642,12 +648,12 @@ export const syncDashboardAction = async (data) => {
             const fresh = await DashboardAction.findById(keptId);
             await ensureOwnRequestTask(fresh, assignee);
         }
-        if (keptId && (employeeWorkflowType(requestType) || requestType === "Vehicle Service Request" || requestType === "Purchase Approval")) {
+        if (keptId && (employeeWorkflowType(requestType) || requestType === "Vehicle Service Request" || purchaserWorkflow(requestType))) {
             const fresh = await DashboardAction.findById(keptId);
             if (fresh && ["Pending", "On Hold"].includes(String(fresh.status || ""))) {
                 await ensureEmployeeWorkflowTask(fresh, assignee, requestedByName, {
-                    forceWorkflow: requestType === "Vehicle Service Request" || requestType === "Purchase Approval",
-                    lockRequester: fineInboxType || requestType === "Purchase Approval",
+                    forceWorkflow: requestType === "Vehicle Service Request" || purchaserWorkflow(requestType),
+                    lockRequester: fineInboxType || purchaserWorkflow(requestType) || requestType === "Inventory Bill Draft",
                 });
             }
         }

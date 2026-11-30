@@ -34,6 +34,21 @@ function approvalSummary(row) {
     };
 }
 
+function reviewPayload(payload) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return {};
+    const copy = { ...payload };
+    if (copy.image && typeof copy.image === 'object') {
+        copy.image = { name: String(copy.image.name || '') };
+    }
+    if (copy.attachment && typeof copy.attachment === 'object') {
+        copy.attachment = {
+            name: String(copy.attachment.name || ''),
+            mimeType: String(copy.attachment.mimeType || ''),
+        };
+    }
+    return copy;
+}
+
 function presentApproval(row) {
     return {
         id: String(row._id),
@@ -43,9 +58,11 @@ function presentApproval(row) {
         detail: row.detail || '',
         parentId: row.parentId || '',
         requestedByName: row.requestedByName || '',
+        requestedByUserId: row.requestedByUserId || '',
         createdAt: row.createdAt || null,
         path: purchaseApprovalPath(row.kind, { parentId: row.parentId, approvalId: row._id }),
         summary: approvalSummary(row),
+        payload: reviewPayload(row.payload),
     };
 }
 
@@ -98,7 +115,7 @@ async function openNotice(row, officer) {
                 `Hello ${officer.employeeName || 'Purchase Officer'},`,
                 '',
                 summary,
-                'Open the page and use the bell to approve or reject it:',
+                'Open the record and approve or reject it there:',
                 `${appOrigin()}${path}`,
                 '',
                 'VERP',
@@ -289,5 +306,48 @@ export async function rejectHeldPurchaseApproval(req) {
     const row = await claimPending(req.params.id);
     const actorName = officer?.employeeName || String(req.user?.name || '').trim() || 'Purchase Officer';
     await closeNotice(row, 'Rejected', req.user?.employeeObjectId || req.user?.id, actorName, reason);
+    return { ok: true };
+}
+
+function ownsHeld(req, row) {
+    const ids = [req.user?.id, req.user?.employeeObjectId, req.user?._id]
+        .map((value) => String(value || '').trim())
+        .filter(Boolean);
+    return ids.includes(String(row?.requestedByUserId || ''));
+}
+
+async function canReviseHeld(req, row) {
+    if (ownsHeld(req, row)) return true;
+    try {
+        await assertDecider(req);
+        return true;
+    } catch (error) {
+        if (error?.status === 403) return false;
+        throw error;
+    }
+}
+
+export async function updateHeldPurchaseApproval(req) {
+    if (!/^[a-f\d]{24}$/i.test(String(req.params.id || ''))) throw httpError(404, 'This approval was not found.');
+    const row = await PurchaseApproval.findOne({ _id: req.params.id, status: 'pending' });
+    if (!row) throw httpError(404, 'This approval was not found.');
+    if (!(await canReviseHeld(req, row))) {
+        throw httpError(403, 'Only the person who submitted this can change it while it is pending for approval.');
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    row.payload = body;
+    row.title = String(body.name || body.itemName || row.title || '').trim().slice(0, 200);
+    await row.save();
+    return presentApproval(row);
+}
+
+export async function withdrawHeldPurchaseApproval(req) {
+    if (!/^[a-f\d]{24}$/i.test(String(req.params.id || ''))) throw httpError(404, 'This approval was not found.');
+    const row = await PurchaseApproval.findOne({ _id: req.params.id, status: 'pending' });
+    if (!row) throw httpError(404, 'This approval was not found.');
+    if (!(await canReviseHeld(req, row))) {
+        throw httpError(403, 'Only the person who submitted this can change it while it is pending for approval.');
+    }
+    await cancelHeldRecord(row._id);
     return { ok: true };
 }

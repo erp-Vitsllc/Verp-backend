@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { taskEditAndReassignAccess } from "./taskManagerModule.js";
+import {
+    completionAwaitingApproval,
+    presentRejectionUpdate,
+    rejectionWorkUpdateText,
+    taskEditAndReassignAccess,
+} from "./taskManagerModule.js";
 
 test("assignee and reassignee cannot edit an open task", () => {
     const assignee = taskEditAndReassignAccess({ open: true, assignee: true });
@@ -67,6 +72,52 @@ test("a reassigned employee who submitted completion cannot reassign", () => {
     assert.equal(taskEditAndReassignAccess({ ...waiting, originalAssignee: true }).canReassign, true);
     assert.equal(taskEditAndReassignAccess({ ...waiting, originalAssignee: true }).canEdit, false);
     assert.equal(taskEditAndReassignAccess({ ...waiting, requester: true }).canReassign, true);
+});
+
+test("after a rejection the assignee and the requester can both reassign", () => {
+    const returned = {
+        completionRequestedAt: "2026-11-30T07:15:00.000Z",
+        completionConfirmedAt: null,
+        reviewReturned: true,
+        reviewPending: false,
+    };
+    assert.equal(completionAwaitingApproval(returned), false);
+    assert.equal(taskEditAndReassignAccess({ open: true, assignee: true }).canReassign, true);
+    assert.equal(taskEditAndReassignAccess({ open: true, requester: true }).canReassign, true);
+    assert.equal(
+        taskEditAndReassignAccess({ open: true, assignee: true, completionPending: true }).canReassign,
+        false,
+    );
+});
+
+test("a rejected approval shows the reason and the description", () => {
+    assert.equal(
+        rejectionWorkUpdateText({
+            reason: "please revise the Final amount of each user and update in the ERP",
+            description: "Conclusion\n255 AED (33%) - Sajid",
+        }),
+        [
+            "Rejected",
+            "Reason: please revise the Final amount of each user and update in the ERP",
+            "Description: Conclusion\n255 AED (33%) - Sajid",
+        ].join("\n"),
+    );
+    const shown = presentRejectionUpdate(
+        {
+            kind: "Work Update",
+            badge: "Open",
+            text: "please revise the Final amount of each user and update in the ERP",
+        },
+        {
+            reason: "please revise the Final amount of each user and update in the ERP",
+            description: "Conclusion",
+            returned: true,
+        },
+    );
+    assert.equal(shown.kind, "Rejected");
+    assert.equal(shown.badge, "Rejected");
+    assert.match(shown.text, /^Rejected\nReason: please revise/);
+    assert.match(shown.text, /Description: Conclusion/);
 });
 
 test("a closed task hides edit and reassign", () => {

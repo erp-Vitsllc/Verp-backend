@@ -50,6 +50,7 @@ import {
     resolveItemCatalog,
 } from './inventory/items.js';
 import { workOrderDetailsPath } from '../utils/workOrderPath.js';
+import { alignOpenWorkOrderKickOffTasks } from '../utils/alignWorkOrderKickOff.js';
 
 const TYPES = new Set(['Standalone', 'Main WO', 'Variation']);
 const STATUSES = new Set(['Draft', 'Not Started', 'Awaiting LPO', 'LPO Pending', 'Created', 'In Progress', 'Fully Invoiced', 'Completed']);

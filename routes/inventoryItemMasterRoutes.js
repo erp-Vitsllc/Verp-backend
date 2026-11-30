@@ -1,11 +1,16 @@
 import express from 'express';
+import mongoose from 'mongoose';
 import { protect } from '../middleware/authMiddleware.js';
 import { checkModuleOrParent, checkPermission, checkPermissionAny } from '../middleware/permissionMiddleware.js';
-import { listCategoryImages, listCategories, createCategory, updateCategory, deleteCategory } from '../controllers/inventory/categories.js';
-import { listSubcategoryImages, listSubcategories, createSubcategory, updateSubcategory, deleteSubcategory } from '../controllers/inventory/subcategories.js';
+import ItemCategory from '../models/inventory/ItemCategory.js';
+import ItemSubcategory from '../models/inventory/ItemSubcategory.js';
+import ItemBrand from '../models/inventory/ItemBrand.js';
+import InventoryItem from '../models/inventory/InventoryItem.js';
+import { listCategoryImages, listCategories, createCategory, updateCategory, deleteCategory, decideCategory } from '../controllers/inventory/categories.js';
+import { listSubcategoryImages, listSubcategories, createSubcategory, updateSubcategory, deleteSubcategory, decideSubcategory } from '../controllers/inventory/subcategories.js';
 import { listItemOptions, createItemOption } from '../controllers/inventory/itemOptions.js';
-import { listBrandImages, listBrands, createBrand, updateBrand, deleteBrand } from '../controllers/inventory/itemBrands.js';
-import { listItems, getItem, createItem, updateItem, deleteItem } from '../controllers/inventory/items.js';
+import { listBrandImages, listBrands, createBrand, updateBrand, deleteBrand, decideBrand } from '../controllers/inventory/itemBrands.js';
+import { listItems, getItem, createItem, updateItem, deleteItem, decideItem } from '../controllers/inventory/items.js';
 import { addItemStock, createPendingItem, listStockOptions } from '../controllers/inventory/itemStock.js';
 import { approveStockEntry, deleteStockEntry, getStockEntry, listInventoryBills, listItemDocuments, listItemPurchaseHistory, listStockEntries, rejectStockEntry, saveStockEntry, stockApprovalContext } from '../controllers/inventory/stockEntries.js';
 import { createVendor, deleteVendor, getVendor, listVendorBills, listVendors, nextVendorCode, previewZohoVendor, syncVendorFromZoho, updateVendor } from '../controllers/inventory/vendors.js';
@@ -13,27 +18,47 @@ import { createVendorContact, deleteVendorContact, markVendorContactPrimary, upd
 import { approveDelivery, createDelivery, deleteDelivery, listDeliveries, listItemDeliveryHistory, rejectDelivery, updateDelivery } from '../controllers/inventory/deliveries.js';
 import { getInventoryDashboard } from '../controllers/inventory/dashboard.js';
 import { decideBoqNewItem, listBoqNewItems } from '../controllers/workOrderController.js';
-import { approvePurchaseApproval, listPurchaseApprovals, rejectPurchaseApproval } from '../controllers/inventory/purchaseApprovals.js';
+import { approvePurchaseApproval, listPurchaseApprovals, rejectPurchaseApproval, updatePurchaseApproval, withdrawPurchaseApproval } from '../controllers/inventory/purchaseApprovals.js';
 import { hasPermission } from '../services/permissionService.js';
 
 const router = express.Router();
 
+function allowPendingCatalogChange(moduleId, permissionType, Model) {
+    const permitted = checkPermission(moduleId, permissionType);
+    return async (req, res, next) => {
+        try {
+            if (mongoose.isValidObjectId(req.params.id)) {
+                const row = await Model.findById(req.params.id).select('approvalStatus requestedByUserId').lean();
+                if (row?.approvalStatus === 'pending') {
+                    const ids = [req.user?.id, req.user?.employeeObjectId, req.user?._id]
+                        .map((value) => String(value || '').trim())
+                        .filter(Boolean);
+                    if (ids.includes(String(row.requestedByUserId || ''))) return next();
+                }
+            }
+        } catch (error) {
+            console.error('Pending catalog permission check failed:', error);
+        }
+        return permitted(req, res, next);
+    };
+}
+
 const viewItems = checkPermission('inventory_item_master', 'view');
 const createItems = checkPermission('inventory_item_master', 'create');
-const editItems = checkPermission('inventory_item_master', 'edit');
-const deleteItems = checkPermission('inventory_item_master', 'delete');
 
 router.get('/categories/images', protect, viewItems, listCategoryImages);
 router.get('/categories', protect, viewItems, listCategories);
 router.post('/categories', protect, checkPermission('inventory_item_master_category', 'create'), createCategory);
-router.put('/categories/:id', protect, checkPermission('inventory_item_master_category', 'edit'), updateCategory);
-router.delete('/categories/:id', protect, checkPermission('inventory_item_master_category', 'delete'), deleteCategory);
+router.put('/categories/:id', protect, allowPendingCatalogChange('inventory_item_master_category', 'edit', ItemCategory), updateCategory);
+router.delete('/categories/:id', protect, allowPendingCatalogChange('inventory_item_master_category', 'delete', ItemCategory), deleteCategory);
+router.post('/categories/:id/decision', protect, viewItems, decideCategory);
 
 router.get('/subcategories/images', protect, viewItems, listSubcategoryImages);
 router.get('/subcategories', protect, viewItems, listSubcategories);
 router.post('/subcategories', protect, checkPermission('inventory_item_master_subcategory', 'create'), createSubcategory);
-router.put('/subcategories/:id', protect, checkPermission('inventory_item_master_subcategory', 'edit'), updateSubcategory);
-router.delete('/subcategories/:id', protect, checkPermission('inventory_item_master_subcategory', 'delete'), deleteSubcategory);
+router.put('/subcategories/:id', protect, allowPendingCatalogChange('inventory_item_master_subcategory', 'edit', ItemSubcategory), updateSubcategory);
+router.delete('/subcategories/:id', protect, allowPendingCatalogChange('inventory_item_master_subcategory', 'delete', ItemSubcategory), deleteSubcategory);
+router.post('/subcategories/:id/decision', protect, viewItems, decideSubcategory);
 
 router.get('/item-options', protect, viewItems, listItemOptions);
 router.post('/item-options', protect, createItems, createItemOption);
@@ -41,8 +66,9 @@ router.post('/item-options', protect, createItems, createItemOption);
 router.get('/brands/images', protect, viewItems, listBrandImages);
 router.get('/brands', protect, viewItems, listBrands);
 router.post('/brands', protect, checkPermission('inventory_item_master_brand', 'create'), createBrand);
-router.put('/brands/:id', protect, checkPermission('inventory_item_master_brand', 'edit'), updateBrand);
-router.delete('/brands/:id', protect, checkPermission('inventory_item_master_brand', 'delete'), deleteBrand);
+router.put('/brands/:id', protect, allowPendingCatalogChange('inventory_item_master_brand', 'edit', ItemBrand), updateBrand);
+router.delete('/brands/:id', protect, allowPendingCatalogChange('inventory_item_master_brand', 'delete', ItemBrand), deleteBrand);
+router.post('/brands/:id/decision', protect, viewItems, decideBrand);
 
 const viewVendors = checkPermission('inventory_vendor', 'view');
 const createVendors = checkPermission('inventory_vendor', 'create');
@@ -91,6 +117,8 @@ async function viewDelivery(req, res, next) {
 }
 
 router.get('/purchase-approvals', protect, listPurchaseApprovals);
+router.put('/purchase-approvals/:id', protect, updatePurchaseApproval);
+router.delete('/purchase-approvals/:id', protect, withdrawPurchaseApproval);
 router.post('/purchase-approvals/:id/approve', protect, approvePurchaseApproval);
 router.post('/purchase-approvals/:id/reject', protect, rejectPurchaseApproval);
 
@@ -123,7 +151,8 @@ router.get('/items/:id/purchase-history', protect, viewItems, listItemPurchaseHi
 router.get('/items/:id/delivery-history', protect, viewItems, listItemDeliveryHistory);
 router.get('/items/:id/documents', protect, viewItems, listItemDocuments);
 router.get('/items/:id', protect, viewItems, getItem);
-router.put('/items/:id', protect, editItems, updateItem);
-router.delete('/items/:id', protect, deleteItems, deleteItem);
+router.put('/items/:id', protect, allowPendingCatalogChange('inventory_item_master', 'edit', InventoryItem), updateItem);
+router.post('/items/:id/decision', protect, viewItems, decideItem);
+router.delete('/items/:id', protect, allowPendingCatalogChange('inventory_item_master', 'delete', InventoryItem), deleteItem);
 
 export default router;

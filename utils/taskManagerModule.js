@@ -554,9 +554,60 @@ export function viewerCanReassign(viewer, assigneeId, assigneeEmpId) {
 }
 
 /**
+ * Work Updates text when an approval is rejected and the task returns.
+ * Rejected, the rejection reason, and the description that was sent for approval.
+ */
+export function rejectionWorkUpdateText({ reason = "", description = "" } = {}) {
+    const why = String(reason || "").trim();
+    const detail = String(description || "").trim();
+    const lines = ["Rejected"];
+    if (why) lines.push(`Reason: ${why}`);
+    if (detail && detail !== why) lines.push(`Description: ${detail}`);
+    return lines.join("\n");
+}
+
+/**
+ * Older rejections were stored as a plain work update that only held the reason.
+ * Show the same Rejected / reason / description lines for those rows.
+ */
+export function presentRejectionUpdate(update, { reason = "", description = "", returned = false } = {}) {
+    if (!update) return update;
+    const text = String(update.text || "").trim();
+    const why = String(reason || "").trim();
+    const detail = String(description || "").trim();
+    const already = text.startsWith("Rejected");
+    const storedRejection = update.kind === "Rejected" || update.badge === "Rejected";
+    const returnedNote = Boolean(returned) && Boolean(why) && text === why && (update.badge === "Open" || update.kind === "Work Update");
+    if (!already && !storedRejection && !returnedNote) return update;
+    if (already && storedRejection) return { ...update, kind: "Rejected", badge: "Rejected" };
+    return {
+        ...update,
+        kind: "Rejected",
+        badge: "Rejected",
+        text: rejectionWorkUpdateText({
+            reason: why || (storedRejection ? text : ""),
+            description: detail,
+        }),
+    };
+}
+
+/**
+ * True while a completion is still waiting for approval.
+ * A rejection that sends the task back is not waiting, so Reassign returns.
+ */
+export function completionAwaitingApproval(saved = {}, done = false) {
+    if (done) return false;
+    if (Boolean(saved.reviewReturned) && !saved.reviewPending) return false;
+    return Boolean(saved.completionRequestedAt)
+        && !saved.completionConfirmedAt
+        && !saved.reassignmentReleased;
+}
+
+/**
  * Edit stays with the requester and an admin super user.
  * Before completion, the assignee and the requester can both reassign.
  * Once the assignee submits completion, that assignee loses Reassign.
+ * After a rejection sends the task back, both can reassign again until it is completed.
  * After the requester approves, Reassign is gone and Assign takes its place.
  */
 export function taskEditAndReassignAccess({

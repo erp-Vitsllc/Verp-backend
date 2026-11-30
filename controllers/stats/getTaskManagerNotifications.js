@@ -21,6 +21,7 @@ import {
     moduleForRequestType,
     moduleForText,
     promoteDueTaskCompletions,
+    completionAwaitingApproval,
     reassignmentAssignees,
     latestReassignedAt,
     resolveTaskViewer,
@@ -32,6 +33,7 @@ import { assignTaskNumbers, earlierTaskNumber, firstStoredTaskNumber } from "../
 import { claimTaskNumber, saveListedTaskNumbers } from "../../utils/taskNumberStore.js";
 import { alignDecidedGeneralHubTasks } from "../../utils/alignDecidedGeneralHubTasks.js";
 import { alignOpenWorkOrderKickOffTasks } from "../../utils/alignWorkOrderKickOff.js";
+import { ensureOpenPurchaserTasks } from "../../utils/ensureOpenPurchaserTasks.js";
 import { completeFinishedSystemWorkflowTasks } from "../../utils/completeFinishedSystemWorkflowTasks.js";
 import { activityTaskKey, duplicateOverlayShouldClose, keepActivityCopy, taskMatchHints } from "../../utils/taskDuplicateKey.js";
 import { isModuleBarShare } from "../../utils/moduleBarShare.js";
@@ -84,7 +86,8 @@ function collapseUtilityBillReminderActions(actions = []) {
             order.push(action);
             continue;
         }
-        const key = `${utilityType.toLowerCase()}|${month}`;
+        const kind = String(meta.noticeKind || "").trim();
+        const key = `${utilityType.toLowerCase()}|${month}|${kind}`;
         if (!groups.has(key)) {
             groups.set(key, []);
             order.push({ __billGroup: key });
@@ -1054,7 +1057,7 @@ function closeWaitFlags(closeRequest, rawStatus) {
     const done = raw === "Completed" || raw === "Cancelled" || raw === "Rejected"
         || (Boolean(saved.closedAt) && !saved.reviewPending);
     return {
-        completionPending: Boolean(saved.completionRequestedAt) && !saved.completionConfirmedAt && !saved.reassignmentReleased && !done,
+        completionPending: completionAwaitingApproval(saved, done),
         reviewPending: Boolean(saved.reviewPending) && !done,
         reviewAccepted: Boolean(saved.reviewAccepted) && !saved.reviewPending && !done,
     };
@@ -1122,10 +1125,7 @@ function listedTaskAccess(viewer, {
         assignee: assigneeIsViewer(viewer, assigneeId, assigneeEmpId, assigneeName),
         originalAssignee: viewerOwnsOriginal(viewer, row),
         reviewPending: Boolean(saved.reviewPending) && !finished,
-        completionPending: Boolean(saved.completionRequestedAt)
-            && !saved.completionConfirmedAt
-            && !saved.reassignmentReleased
-            && !finished,
+        completionPending: completionAwaitingApproval(saved, finished),
         reviewAccepted: Boolean(saved.reviewAccepted) && !saved.reviewPending && !finished,
     });
 }
@@ -1515,6 +1515,11 @@ export const getTaskManagerNotifications = async (req, res) => {
             await alignOpenWorkOrderKickOffTasks();
         } catch (error) {
             console.error("Kick off tasks:", error?.message || error);
+        }
+        try {
+            await ensureOpenPurchaserTasks();
+        } catch (error) {
+            console.error("Purchaser tasks:", error?.message || error);
         }
         const flowchartHr = await flowchartHrPromise;
         const promotion = promoteDueTaskCompletions().catch((error) => {

@@ -9,7 +9,22 @@ import InventoryStockEntry from '../../models/inventory/InventoryStockEntry.js';
 import DeliveryOrder from '../../models/inventory/DeliveryOrder.js';
 import { escapeRegex } from '../../utils/regexHelper.js';
 import { cleanName, httpError, listLimit, nameKey, requireName, sendError } from './http.js';
-import { holdNewRecord } from '../../utils/purchaseApproval.js';
+import {
+    applyApprovalStamp,
+    approvalQueryMode,
+    approvalView,
+    assertCanChangePending,
+    assertPurchaserAvailable,
+    decideCatalogRecord,
+    hasApprovedSnapshot,
+    heldItemView,
+    heldRows,
+    publishCatalogSave,
+    restoreApprovedRecord,
+    savesDirectly,
+    syncCatalogApprovalTask,
+    withdrawCatalogTask,
+} from '../../utils/catalogRecordApproval.js';
 
 const ITEM_POPULATE = [
     { path: 'categoryId', select: 'name' },
@@ -91,6 +106,7 @@ function presentItem(row, onHandBySubcategory) {
         subcategoryImage: row.subcategoryId?.imageData || '',
         itemName: row.itemOptionId?.name || '',
         brandName: row.brandId?.name || '',
+        ...approvalView(row),
     };
 }
 
@@ -147,12 +163,23 @@ function modelQuery(modelNumber) {
     return new RegExp(`^${escapeRegex(model)}$`, 'i');
 }
 
-async function findOrCreateNamed(Model, name, extra = {}) {
+async function findOrCreateNamed(Model, name, extra = {}, stamp = null, kind = '') {
     const key = nameKey(name);
     const found = await Model.findOne({ nameKey: key, ...extra });
     if (found) return found;
+    const pending = stamp?.approvalStatus === 'pending'
+        ? {
+            approvalStatus: 'pending',
+            requestedByUserId: stamp.requestedByUserId || '',
+            requestedByName: stamp.requestedByName || '',
+        }
+        : {};
     try {
-        return await Model.create({ name, nameKey: key, ...extra });
+        const created = await Model.create({ name, nameKey: key, ...extra, ...pending });
+        if (pending.approvalStatus === 'pending' && kind) {
+            await syncCatalogApprovalTask(created, kind);
+        }
+        return created;
     } catch (error) {
         if (error?.code !== 11000) throw error;
         const again = await Model.findOne({ nameKey: key, ...extra });
@@ -161,25 +188,25 @@ async function findOrCreateNamed(Model, name, extra = {}) {
     }
 }
 
-async function resolveCategory({ categoryId, categoryName }) {
+async function resolveCategory({ categoryId, categoryName }, stamp = null) {
     const named = cleanName(categoryName);
     if (categoryId && mongoose.isValidObjectId(categoryId)) {
         const row = await ItemCategory.findById(categoryId);
         if (row && (!named || nameKey(row.name) === nameKey(named))) return row;
     }
-    return findOrCreateNamed(ItemCategory, requireName(named, 'Category'));
+    return findOrCreateNamed(ItemCategory, requireName(named, 'Category'), {}, stamp, 'category');
 }
 
-async function resolveBrand({ brandId, brandName }) {
+async function resolveBrand({ brandId, brandName }, stamp = null) {
     const named = cleanName(brandName);
     if (brandId && mongoose.isValidObjectId(brandId)) {
         const row = await ItemBrand.findById(brandId);
         if (row && (!named || nameKey(row.name) === nameKey(named))) return row;
     }
-    return findOrCreateNamed(ItemBrand, requireName(named, 'Brand'));
+    return findOrCreateNamed(ItemBrand, requireName(named, 'Brand'), {}, stamp, 'brand');
 }
 
-async function resolveSubcategory(categoryId, { subcategoryId, subcategoryName }) {
+async function resolveSubcategory(categoryId, { subcategoryId, subcategoryName }, stamp = null) {
     const named = cleanName(subcategoryName);
     const key = named ? nameKey(named) : '';
     if (subcategoryId && mongoose.isValidObjectId(subcategoryId)) {
@@ -199,8 +226,17 @@ async function resolveSubcategory(categoryId, { subcategoryId, subcategoryName }
         }
         return existing;
     }
+    const pending = stamp?.approvalStatus === 'pending'
+        ? {
+            approvalStatus: 'pending',
+            requestedByUserId: stamp.requestedByUserId || '',
+            requestedByName: stamp.requestedByName || '',
+        }
+        : {};
     try {
-        return await ItemSubcategory.create({ categoryId, name, nameKey: nameKey(name) });
+        const created = await ItemSubcategory.create({ categoryId, name, nameKey: nameKey(name), ...pending });
+        if (pending.approvalStatus === 'pending') await syncCatalogApprovalTask(created, 'subcategory');
+        return created;
     } catch (error) {
         if (error?.code !== 11000) throw error;
         const again = await ItemSubcategory.findOne({ nameKey: nameKey(name) });
@@ -220,10 +256,10 @@ async function resolveItemOption(subcategoryId, itemOptionId, itemName) {
     return findOrCreateNamed(ItemOption, requireName(named, 'Item'), { subcategoryId });
 }
 
-export async function resolveItemCatalog(body) {
-    const category = await resolveCategory(body || {});
-    const subcategory = await resolveSubcategory(category._id, body || {});
-    const brand = await resolveBrand(body || {});
+export async function resolveItemCatalog(body, stamp = null) {
+    const category = await resolveCategory(body || {}, stamp);
+    const subcategory = await resolveSubcategory(category._id, body || {}, stamp);
+    const brand = await resolveBrand(body || {}, stamp);
     const option = await resolveItemOption(subcategory._id, body?.itemOptionId, body?.itemName);
     const modelNumber = cleanName(body?.modelNumber);
     return {
@@ -561,18 +597,14 @@ export async function listItems(req, res) {
         const limit = listLimit(req.query.limit);
         const waiting = await waitingItemMap();
         const waitingIds = [...waiting.keys()].filter((id) => mongoose.isValidObjectId(id));
-        const pendingOnly = String(req.query.approval || '') === 'pending';
-        if (pendingOnly && !waitingIds.length) {
-            res.json({ items: [], total: 0, page, limit });
-            return;
-        }
+        const mode = approvalQueryMode(req.query.approval);
         const constraints = [
-            pendingOnly
-                ? { _id: { $in: waitingIds } }
-                : (waitingIds.length
-                    ? { $or: [{ pendingStock: { $ne: true } }, { _id: { $in: waitingIds } }] }
-                    : { pendingStock: { $ne: true } }),
+            waitingIds.length
+                ? { $or: [{ pendingStock: { $ne: true } }, { _id: { $in: waitingIds } }] }
+                : { pendingStock: { $ne: true } },
         ];
+        if (mode === 'pending') constraints.push({ approvalStatus: 'pending' });
+        else if (mode === 'active') constraints.push({ approvalStatus: { $ne: 'pending' } });
         const filter = {};
         if (req.query.categoryId && mongoose.isValidObjectId(req.query.categoryId)) {
             constraints.push({ categoryId: req.query.categoryId });
@@ -597,7 +629,7 @@ export async function listItems(req, res) {
         const query = constraints.length === 1 ? constraints[0] : { $and: constraints };
         Object.assign(filter, query);
         const rows = await InventoryItem.find(filter)
-            .select('itemCode description moreDescription copyToDescription modelNumber unitOfMeasure manufacturerPartNumber reservationQuantity hsCode countryOfOrigin availableQuantity lastStockPrice categoryId subcategoryId itemOptionId brandId')
+            .select('itemCode description moreDescription copyToDescription modelNumber unitOfMeasure manufacturerPartNumber reservationQuantity hsCode countryOfOrigin availableQuantity lastStockPrice categoryId subcategoryId itemOptionId brandId approvalStatus requestedByUserId requestedByName')
             .lean();
         const subcategoryIds = [...new Set(rows.map((row) => String(row.subcategoryId || '')).filter((id) => mongoose.isValidObjectId(id)))];
         const [reservationRows, onHandBySubcategory] = await Promise.all([
@@ -612,12 +644,38 @@ export async function listItems(req, res) {
                 ...row,
                 subcategoryId: { _id: row.subcategoryId, reservationQuantity: reservationById.get(String(row.subcategoryId)) },
             }, onHandBySubcategory), waiting))
-            .filter((row) => searchPlan.matches(row) && matchesStockFilter(row.status, statusQuery))
-            .sort((left, right) => {
-                const stockGap = (Number(right.availableQuantity) || 0) - (Number(left.availableQuantity) || 0);
-                if (stockGap) return stockGap;
-                return String(left.itemCode || '').localeCompare(String(right.itemCode || ''));
+            .filter((row) => {
+                if (!searchPlan.matches(row)) return false;
+                if (mode !== 'active' && row.approvalStatus === 'pending') return true;
+                return matchesStockFilter(row.status, statusQuery);
             });
+        if (mode !== 'active') {
+            const tokens = searchTokens(req.query.search);
+            const held = await heldRows('item');
+            held.forEach((entry) => {
+                const view = heldItemView(entry);
+                if (req.query.categoryId && String(view.categoryId) !== String(req.query.categoryId)) return;
+                if (req.query.subcategoryId && String(view.subcategoryId) !== String(req.query.subcategoryId)) return;
+                if (req.query.brandId && String(view.brandId) !== String(req.query.brandId)) return;
+                if (req.query.itemOptionId && String(view.itemOptionId) !== String(req.query.itemOptionId)) return;
+                const haystack = [
+                    view.itemName,
+                    view.brandName,
+                    view.modelNumber,
+                    view.description,
+                    view.categoryName,
+                    view.subcategoryName,
+                    view.requestedByName,
+                ].join(' ').toLowerCase();
+                if (tokens.length && !tokens.every((token) => haystack.includes(token))) return;
+                matched.push(view);
+            });
+        }
+        matched.sort((left, right) => {
+            const stockGap = (Number(right.availableQuantity) || 0) - (Number(left.availableQuantity) || 0);
+            if (stockGap) return stockGap;
+            return String(left.itemCode || '').localeCompare(String(right.itemCode || ''));
+        });
         const ordered = await sortItemRows(matched, req.query.sort, req.query.dir);
         const start = limit > 0 ? (page - 1) * limit : 0;
         const pageRows = limit > 0 ? ordered.slice(start, start + limit) : ordered;
@@ -636,10 +694,10 @@ export async function listItems(req, res) {
         res.json({
             items: pageRows.map((row) => ({
                 ...row,
-                categoryName: categoryNames.get(row.categoryId) || '',
-                subcategoryName: subcategoryNames.get(row.subcategoryId) || '',
-                itemName: optionNames.get(row.itemOptionId) || '',
-                brandName: brandNames.get(row.brandId) || '',
+                categoryName: categoryNames.get(row.categoryId) || row.categoryName || '',
+                subcategoryName: subcategoryNames.get(row.subcategoryId) || row.subcategoryName || '',
+                itemName: optionNames.get(row.itemOptionId) || row.itemName || '',
+                brandName: brandNames.get(row.brandId) || row.brandName || '',
             })),
             total: ordered.length,
             page,
@@ -683,14 +741,14 @@ export async function getItem(req, res) {
             itemMovement(row._id),
             subcategoryOnHandMap([refId(row.subcategoryId)]),
         ]);
-        res.json({ ...withWaitingStatus(presentItem(row, onHandBySubcategory), waiting), ...movement });
+        res.json({ ...withWaitingStatus(presentItem(row, onHandBySubcategory), waiting), ...movement, viewerCanDecide: await savesDirectly(req) });
     } catch (error) {
         sendError(res, error);
     }
 }
 
-export async function storeInventoryItem(body) {
-    const catalog = await resolveItemCatalog(body);
+export async function storeInventoryItem(body, stamp = null) {
+    const catalog = await resolveItemCatalog(body, stamp);
     const details = readItemDetails(body);
     await assertItemIdentityAvailable(catalog);
     await assertModelNumberAvailable(catalog.modelNumber);
@@ -704,6 +762,10 @@ export async function storeInventoryItem(body) {
         modelNumber: catalog.modelNumber,
         itemCode: await nextItemCode(),
         status: details.status || 'Active',
+        approvalStatus: stamp?.approvalStatus === 'pending' ? 'pending' : 'active',
+        requestedByUserId: stamp?.requestedByUserId || '',
+        requestedByName: stamp?.requestedByName || '',
+        approvedSnapshot: null,
     });
     const saved = await InventoryItem.findById(item._id).populate(ITEM_POPULATE).lean();
     const onHandBySubcategory = await subcategoryOnHandMap([refId(saved.subcategoryId)]);
@@ -712,27 +774,45 @@ export async function storeInventoryItem(body) {
 
 export async function createItem(req, res) {
     try {
-        const title = cleanName(req.body?.itemName) || cleanName(req.body?.description) || 'Item';
-        const held = await holdNewRecord(req, {
-            kind: 'item',
-            title,
-            detail: [cleanName(req.body?.modelNumber), 'Item'].filter(Boolean).join(' · '),
-            payload: req.body,
-        });
-        if (held) {
-            res.status(202).json(held);
-            return;
-        }
-        res.status(201).json(await storeInventoryItem(req.body));
+        await assertPurchaserAvailable(req);
+        const stamp = await applyApprovalStamp(req, null, null);
+        const saved = await storeInventoryItem(req.body, stamp);
+        if (stamp.approvalStatus === 'pending') await publishCatalogSave(req, null, saved, 'item');
+        res.status(stamp.approvalStatus === 'pending' ? 202 : 201).json(saved);
     } catch (error) {
         sendError(res, error);
     }
 }
 
+function itemSnapshot(row) {
+    return {
+        categoryId: row.categoryId,
+        subcategoryId: row.subcategoryId,
+        itemOptionId: row.itemOptionId,
+        brandId: row.brandId,
+        description: row.description,
+        moreDescription: row.moreDescription || '',
+        copyToDescription: Boolean(row.copyToDescription),
+        modelNumber: row.modelNumber,
+        unitOfMeasure: row.unitOfMeasure,
+        manufacturerPartNumber: row.manufacturerPartNumber || '',
+        reservationQuantity: row.reservationQuantity || 0,
+        hsCode: row.hsCode || '',
+        countryOfOrigin: row.countryOfOrigin || '',
+        status: row.status || 'Active',
+    };
+}
+
 export async function updateItem(req, res) {
     try {
         if (!mongoose.isValidObjectId(req.params.id)) throw httpError(404, 'Item was not found.');
-        const catalog = await resolveItemCatalog(req.body);
+        const existing = await InventoryItem.findById(req.params.id);
+        if (!existing) throw httpError(404, 'Item was not found.');
+        await assertCanChangePending(req, existing);
+        const snapshot = existing.approvalStatus === 'pending' ? null : itemSnapshot(existing);
+        const stamp = await applyApprovalStamp(req, existing, snapshot);
+        if (stamp.approvalStatus === 'pending') await assertPurchaserAvailable(req);
+        const catalog = await resolveItemCatalog(req.body, stamp);
         const details = readItemDetails(req.body);
         await assertItemIdentityAvailable(catalog, req.params.id);
         await assertModelNumberAvailable(catalog.modelNumber, req.params.id);
@@ -744,12 +824,14 @@ export async function updateItem(req, res) {
             itemOptionId: catalog.itemOptionId,
             description: catalog.description,
             modelNumber: catalog.modelNumber,
+            ...stamp,
         }, {
             new: true,
             runValidators: true,
         }).populate(ITEM_POPULATE).lean();
         if (!saved) throw httpError(404, 'Item was not found.');
-        await syncItemCopies(req.params.id, catalog);
+        if (stamp.approvalStatus !== 'pending') await syncItemCopies(req.params.id, catalog);
+        await publishCatalogSave(req, existing, saved, 'item');
         const onHandBySubcategory = await subcategoryOnHandMap([refId(saved.subcategoryId)]);
         res.json(presentItem(saved, onHandBySubcategory));
     } catch (error) {
@@ -757,19 +839,65 @@ export async function updateItem(req, res) {
     }
 }
 
+async function removeItemDocument(id) {
+    const item = await InventoryItem.findById(id).select('_id availableQuantity');
+    if (!item) throw httpError(404, 'Item was not found.');
+    if (Number(item.availableQuantity) > 0) {
+        throw httpError(400, 'This item still has stock. Delete is available when stock is 0.');
+    }
+    if (await InventoryVendorContact.exists({ 'lines.itemId': id })) {
+        throw httpError(400, 'This item is used by a vendor. Remove it there first.');
+    }
+    await InventoryItem.deleteOne({ _id: id });
+}
+
 export async function deleteItem(req, res) {
     try {
         if (!mongoose.isValidObjectId(req.params.id)) throw httpError(404, 'Item was not found.');
-        const item = await InventoryItem.findById(req.params.id).select('_id availableQuantity');
+        const item = await InventoryItem.findById(req.params.id);
         if (!item) throw httpError(404, 'Item was not found.');
-        if (Number(item.availableQuantity) > 0) {
-            throw httpError(400, 'This item still has stock. Delete is available when stock is 0.');
+        await assertCanChangePending(req, item);
+        if (item.approvalStatus === 'pending' && hasApprovedSnapshot(item)) {
+            await restoreApprovedRecord(item);
+            await withdrawCatalogTask(req, item._id);
+            res.json({ ok: true, restored: true });
+            return;
         }
-        if (await InventoryVendorContact.exists({ 'lines.itemId': req.params.id })) {
-            throw httpError(400, 'This item is used by a vendor. Remove it there first.');
-        }
-        await InventoryItem.deleteOne({ _id: req.params.id });
+        const pending = item.approvalStatus === 'pending';
+        await removeItemDocument(req.params.id);
+        if (pending) await withdrawCatalogTask(req, req.params.id);
         res.json({ ok: true });
+    } catch (error) {
+        sendError(res, error);
+    }
+}
+
+export async function decideItem(req, res) {
+    try {
+        const outcome = await decideCatalogRecord(req, InventoryItem, {
+            onRemove: (row) => removeItemDocument(row._id),
+        });
+        if (outcome.removed) {
+            res.json({ ok: true, removed: true });
+            return;
+        }
+        const saved = await InventoryItem.findById(outcome.row._id).populate(ITEM_POPULATE).lean();
+        if (!outcome.restored) {
+            await syncItemCopies(saved._id, {
+                categoryId: saved.categoryId?._id || saved.categoryId,
+                subcategoryId: saved.subcategoryId?._id || saved.subcategoryId,
+                brandId: saved.brandId?._id || saved.brandId,
+                itemOptionId: saved.itemOptionId?._id || saved.itemOptionId,
+                categoryName: saved.categoryId?.name || '',
+                subcategoryName: saved.subcategoryId?.name || '',
+                brandName: saved.brandId?.name || '',
+                itemName: saved.itemOptionId?.name || '',
+                modelNumber: saved.modelNumber,
+                description: saved.description,
+            });
+        }
+        const onHandBySubcategory = await subcategoryOnHandMap([refId(saved.subcategoryId)]);
+        res.json(presentItem(saved, onHandBySubcategory));
     } catch (error) {
         sendError(res, error);
     }

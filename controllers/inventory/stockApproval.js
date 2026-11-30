@@ -243,12 +243,20 @@ export async function syncViewerDraftBills(rows, viewerUserId) {
 
 export async function closeStockApproval(entryId, status, actorEmployeeId) {
     if (!entryId) return;
+    const rejected = String(status || '') === 'Rejected';
     try {
+        const actorName = await requesterNameForActor(actorEmployeeId);
         await syncDashboardAction({
             requestId: entryId,
             requestType: 'Stock Approval',
             status,
             actionedBy: actorEmployeeId || undefined,
+        });
+        await finishEmployeeWorkflowTasks(entryId, 'Stock Approval', {
+            taskStatus: rejected ? 'Rejected' : 'Completed',
+            event: rejected ? 'Rejected' : 'Completed',
+            detail: rejected ? 'The bill was rejected.' : 'The bill was approved.',
+            actorName,
         });
     } catch (error) {
         console.error('Could not close the stock approval notification:', error);
@@ -278,7 +286,7 @@ async function sendOfficerMail({ officer, subject, text }) {
 export async function notifyDeliveryApproval({ delivery, officer, senderName, kind = 'submit' }) {
     const label = delivery?.deliveryNo || 'a delivery order';
     const name = senderName || 'An employee';
-    const path = '/inventory/delivery';
+    const path = `/inventory/delivery?delivery=${delivery._id}`;
     const edited = kind === 'edit';
     const summary = edited
         ? `${name} edited ${label} and it is waiting for your approval.`
@@ -320,12 +328,20 @@ export async function notifyDeliveryApproval({ delivery, officer, senderName, ki
 
 export async function closeDeliveryApproval(deliveryId, status, actorEmployeeId) {
     if (!deliveryId) return;
+    const rejected = String(status || '') === 'Rejected';
     try {
+        const actorName = await requesterNameForActor(actorEmployeeId);
         await syncDashboardAction({
             requestId: deliveryId,
             requestType: 'Delivery Approval',
             status,
             actionedBy: actorEmployeeId || undefined,
+        });
+        await finishEmployeeWorkflowTasks(deliveryId, 'Delivery Approval', {
+            taskStatus: rejected ? 'Rejected' : 'Completed',
+            event: rejected ? 'Rejected' : 'Completed',
+            detail: rejected ? 'The delivery was rejected.' : 'The delivery was approved.',
+            actorName,
         });
     } catch (error) {
         console.error('Could not close the delivery approval notification:', error);

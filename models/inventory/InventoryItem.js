@@ -23,6 +23,10 @@ const inventoryItemSchema = new mongoose.Schema(
         availableQuantity: { type: Number, default: 0, min: 0 },
         lastStockPrice: { type: Number, default: 0, min: 0 },
         pendingStock: { type: Boolean, default: false },
+        approvalStatus: { type: String, enum: ['active', 'pending'], default: 'active' },
+        requestedByUserId: { type: String, default: '' },
+        requestedByName: { type: String, default: '' },
+        approvedSnapshot: { type: mongoose.Schema.Types.Mixed, default: null },
     },
     { timestamps: true },
 );

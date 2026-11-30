@@ -209,10 +209,14 @@ export function utilityTypeNoticeId(utilityType, noticeKind = 'missing-bill') {
     return `utility-type:${type}`;
 }
 
-/** "October bill payment — SIM cards, please pay the bill" */
-export function utilityTypePaymentMessage(utilityType, billMonth) {
+/** "July — 2 SIM cards pending for payment" when that many bills are not uploaded. */
+export function utilityTypePaymentMessage(utilityType, billMonth, count = 0) {
     const monthName = monthNameFromBillMonth(billMonth) || 'This';
     const type = String(utilityType || 'utility').trim() || 'utility';
+    const pendingCount = Number(count) || 0;
+    if (pendingCount > 0) {
+        return `${monthName} — ${pendingCount} ${type} pending for payment`;
+    }
     return `${monthName} bill payment — ${type}, please pay the bill`;
 }
 
@@ -334,9 +338,19 @@ export function entryMonthHasUnpaidBill(bills = []) {
 }
 
 /**
- * The "please pay the bill" notice is only this case.
- * A created bill is not included, whether the vendor payment is paid or not.
+ * Bill payment pending for one number and month.
+ * The number already has a bill for that month (status is not "not updated"),
+ * and that bill has not been uploaded. Vendor payment is not part of this.
  */
+export function entryMonthBillNotUploaded(bills = []) {
+    const rows = (Array.isArray(bills) ? bills : []).filter(
+        (bill) => String(bill?.status || '') !== 'Rejected',
+    );
+    if (!rows.length) return false;
+    return rows.some((bill) => !utilityBillHasZohoLink(bill));
+}
+
+/** @deprecated Use entryMonthBillNotUploaded. A missing bill is not bill-payment pending. */
 export function entryMonthBillNotCreated(bills = []) {
     const rows = (Array.isArray(bills) ? bills : []).filter(
         (bill) => String(bill?.status || '') !== 'Rejected',
@@ -807,7 +821,8 @@ async function openUtilityMonthNotices({
             }
             stillOpen.add(`${typeKey}|${ym}|${noticeKind}`);
             if (!accounts) continue;
-            const message = messageFor(bucket.utilityType, ym);
+            const pendingCount = Number(bucket.pendingCounts?.[ym]) || 0;
+            const message = messageFor(bucket.utilityType, ym, pendingCount);
             await createUtilityTypeBell({
                 utilityType: bucket.utilityType,
                 dueDate,
@@ -851,12 +866,11 @@ async function openUtilityMonthNotices({
 
 /**
  * Daily, and when Accounts opens Utility Bills:
- * 1) "Please pay the bill" only when that month's bill was not created.
- *    Vendor payment status does not open or keep that notice.
- * 2) A separate notice when a created bill's vendor payment is not paid.
- * 3) A number is checked only for months it already existed. The current month is not notified.
- * 4) One email, one Accounts notification, and one Task Manager task per utility
- *    per notice through the previous month. Not one message per SIM.
+ * 1) Bill payment pending only when that number's bill for the month was updated
+ *    and has not been uploaded. "Not updated" and vendor payment do not open it.
+ * 2) A number is checked from the month it was created through the previous month.
+ * 3) One email, one Accounts notification, and one Task Manager task per utility
+ *    per month. Not one message per SIM.
  */
 let utilityReminderRun = null;
 let utilityReminderFinishedAt = 0;
@@ -970,39 +984,35 @@ async function runUtilityBillPaymentDayReminders() {
 
         const monthRows = (check, ym) =>
             billsByEntryMonth.get(`${check.entryId}|${ym}`) || [];
-        const missingMonths = collectUnpaidUtilityTypeMonths(checks.map((check) => {
+        const pendingCountsByType = new Map();
+        const notUploadedMonths = collectUnpaidUtilityTypeMonths(checks.map((check) => {
             const settledMonths = new Set();
+            const typeKey = String(check.utilityType || 'Utility').trim().toLowerCase() || 'utility';
+            if (!pendingCountsByType.has(typeKey)) pendingCountsByType.set(typeKey, {});
+            const counts = pendingCountsByType.get(typeKey);
             for (const ym of check.months) {
-                if (!entryMonthBillNotCreated(monthRows(check, ym))) settledMonths.add(ym);
+                if (!entryMonthBillNotUploaded(monthRows(check, ym))) {
+                    settledMonths.add(ym);
+                    continue;
+                }
+                counts[ym] = (counts[ym] || 0) + 1;
             }
             return { ...check, settledMonths };
         }));
-        const vendorMonths = collectUnpaidUtilityTypeMonths(checks.map((check) => {
-            const settledMonths = new Set();
-            for (const ym of check.months) {
-                if (!entryMonthHasUnpaidBill(monthRows(check, ym))) settledMonths.add(ym);
-            }
-            return { ...check, settledMonths };
-        }));
+        for (const bucket of notUploadedMonths) {
+            const typeKey = String(bucket.utilityType || '').trim().toLowerCase();
+            bucket.pendingCounts = pendingCountsByType.get(typeKey) || {};
+        }
         const stillOpen = new Set();
 
         await openUtilityMonthNotices({
-            buckets: missingMonths,
+            buckets: notUploadedMonths,
             noticeKind: 'missing-bill',
             accounts,
             dueDate,
             stillOpen,
-            clearReason: 'Bill for this utility month is created',
+            clearReason: 'Bill for this utility month is uploaded',
             messageFor: utilityTypePaymentMessage,
-        });
-        await openUtilityMonthNotices({
-            buckets: vendorMonths,
-            noticeKind: 'vendor-unpaid',
-            accounts,
-            dueDate,
-            stillOpen,
-            clearReason: 'Vendor payment for this utility month is paid',
-            messageFor: utilityVendorUnpaidMessage,
         });
 
         await clearStaleUtilityTypeMonthNotices(stillOpen);

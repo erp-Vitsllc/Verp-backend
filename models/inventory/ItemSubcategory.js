@@ -13,6 +13,10 @@ const itemSubcategorySchema = new mongoose.Schema(
         imageData: { type: String, default: '' },
         imageName: { type: String, default: '' },
         reservationQuantity: { type: Number, default: null },
+        approvalStatus: { type: String, enum: ['active', 'pending'], default: 'active' },
+        requestedByUserId: { type: String, default: '' },
+        requestedByName: { type: String, default: '' },
+        approvedSnapshot: { type: mongoose.Schema.Types.Mixed, default: null },
     },
     { timestamps: true },
 );
