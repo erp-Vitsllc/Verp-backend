@@ -6,11 +6,32 @@ import {
     classifyWorkStatus,
     combineSourceStatus,
     expiryFollowUpState,
+    pendingVehicleServiceNotice,
     serviceStageState,
     sourceGateApplies,
 } from "./sourceTaskCompletionRules.js";
 
 const visitReminder = "Expiry follow-up required: Visit Visa (Exp: 01/11/2026)";
+
+test("a vehicle service notification that is still pending keeps the task open", () => {
+    assert.equal(pendingVehicleServiceNotice({
+        requestType: "Vehicle Service Request",
+        status: "Pending",
+    }), true);
+    assert.equal(pendingVehicleServiceNotice({
+        requestType: "Vehicle Service Request",
+        status: "On Hold",
+    }), true);
+    assert.equal(pendingVehicleServiceNotice({
+        requestType: "Vehicle Service Request",
+        status: "Approved",
+    }), false);
+    assert.equal(pendingVehicleServiceNotice({
+        requestType: "Fine",
+        status: "Pending",
+    }), false);
+    assert.equal(serviceStageState("Completed"), "Completed");
+});
 
 test("a visit visa on the same expiry stays pending", () => {
     const status = expiryFollowUpState({

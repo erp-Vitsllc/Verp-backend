@@ -9,6 +9,23 @@ import {
     pickActivityRow,
 } from "./taskDuplicateKey.js";
 
+test("each MOM row keeps its own task", () => {
+    const row = (id) => ({
+        requestType: "Work Order MOM",
+        requestId: "wo1",
+        extra3: JSON.stringify({ momRowId: id, path: "/mom" }),
+    });
+    assert.notEqual(activityTaskKey(row("a")), activityTaskKey(row("b")));
+    assert.equal(
+        activityTaskKey({
+            requestType: "Work Order MOM",
+            requestId: "wo1",
+            extra3: JSON.stringify({ path: "/mom" }),
+        }),
+        "activity|Work Order MOM|wo1",
+    );
+});
+
 test("the same expiry document shares one label when only the date differs", () => {
     const fortuner = documentTaskLabel(
         "Expiry follow-up required: Mulkia (Registration) (Exp: 21/10/2026)",

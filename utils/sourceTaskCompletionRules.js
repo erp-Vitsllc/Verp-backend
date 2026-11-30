@@ -92,6 +92,15 @@ export function serviceStageState(stage) {
     return titled(kind);
 }
 
+/**
+ * Make Payment and the Admin service track stay open while that bell is still pending.
+ * The service stage can already say completed. The person who has the notification still has the task.
+ */
+export function pendingVehicleServiceNotice(action) {
+    return String(action?.requestType || "") === "Vehicle Service Request"
+        && ["Pending", "On Hold"].includes(String(action?.status || ""));
+}
+
 function dayKeyFromParts(year, month, day) {
     const y = String(year || "");
     const m = String(month || "").padStart(2, "0");

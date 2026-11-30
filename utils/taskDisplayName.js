@@ -450,7 +450,7 @@ export function formatTaskDisplayParts({
         const sentence = text(secondary);
         const month = utilityMonthLine(meta, body);
         const second = [utilityType, month].filter(Boolean).join(" · ");
-        if (/please pay the bill/i.test(sentence)) return uniqueLines(sentence, [second]);
+        if (/please pay the bill|vendor payment not paid/i.test(sentence)) return uniqueLines(sentence, [second]);
         const grouped = Number(meta.groupedBillCount) || 0;
         if (grouped > 1) return uniqueLines(utilityType, [`${grouped} accounts`]);
         return uniqueLines(utilityType, [account]);

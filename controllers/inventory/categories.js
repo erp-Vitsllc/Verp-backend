@@ -4,6 +4,7 @@ import ItemSubcategory from '../../models/inventory/ItemSubcategory.js';
 import InventoryItem from '../../models/inventory/InventoryItem.js';
 import InventoryVendorContact from '../../models/inventory/InventoryVendorContact.js';
 import { httpError, idStrings, imageIdsFromQuery, nameKey, optionalImagePatch, readImage, requireName, sendError, sendStoredImages } from './http.js';
+import { holdNewRecord } from '../../utils/purchaseApproval.js';
 
 function presentCategory(row, subcategoryCount, stats) {
     const brandIds = idStrings(stats?.brandIds);
@@ -59,17 +60,33 @@ export async function listCategories(_req, res) {
     }
 }
 
+export async function storeCategory(body) {
+    const name = requireName(body?.name, 'Category name');
+    const image = readImage(body?.image, { required: false });
+    const category = await ItemCategory.create({
+        name,
+        nameKey: nameKey(name),
+        imageData: image.imageData,
+        imageName: image.imageName,
+    });
+    return presentCategory(category, 0, null);
+}
+
 export async function createCategory(req, res) {
     try {
         const name = requireName(req.body?.name, 'Category name');
-        const image = readImage(req.body?.image, { required: false });
-        const category = await ItemCategory.create({
-            name,
-            nameKey: nameKey(name),
-            imageData: image.imageData,
-            imageName: image.imageName,
+        readImage(req.body?.image, { required: false });
+        const held = await holdNewRecord(req, {
+            kind: 'category',
+            title: name,
+            detail: 'Category',
+            payload: req.body,
         });
-        res.status(201).json(presentCategory(category, 0, null));
+        if (held) {
+            res.status(202).json(held);
+            return;
+        }
+        res.status(201).json(await storeCategory(req.body));
     } catch (error) {
         sendError(res, error);
     }

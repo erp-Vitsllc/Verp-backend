@@ -117,6 +117,23 @@ test("a utility type payment notice uses the bell sentence, then the type and mo
             subject: "Electricity and Water Bills · October 2026",
         },
     );
+    assert.deepEqual(
+        formatTaskDisplayParts({
+            requestType: "Utility Bill Payment Reminder",
+            extra1: "SIM cards · July 2026",
+            extra2: "July vendor payment — SIM cards, vendor payment not paid",
+            extra3: JSON.stringify({
+                utilityType: "SIM cards",
+                billMonth: "2026-07",
+                noticeKind: "vendor-unpaid",
+                utilityTypeNotice: true,
+            }),
+        }),
+        {
+            title: "July vendor payment — SIM cards, vendor payment not paid",
+            subject: "SIM cards · July 2026",
+        },
+    );
 });
 
 test("fine, not-renew, leave, and asset names list the task, then the person or record", () => {

@@ -203,8 +203,9 @@ export function paymentDayReminderMessage(record = {}, billMonth = '') {
 }
 
 /** One notice for the utility, not one notice for each SIM or account under it. */
-export function utilityTypeNoticeId(utilityType) {
+export function utilityTypeNoticeId(utilityType, noticeKind = 'missing-bill') {
     const type = String(utilityType || 'Utility').trim().toLowerCase() || 'utility';
+    if (noticeKind === 'vendor-unpaid') return `utility-type:${type}:vendor-unpaid`;
     return `utility-type:${type}`;
 }
 
@@ -213,6 +214,13 @@ export function utilityTypePaymentMessage(utilityType, billMonth) {
     const monthName = monthNameFromBillMonth(billMonth) || 'This';
     const type = String(utilityType || 'utility').trim() || 'utility';
     return `${monthName} bill payment — ${type}, please pay the bill`;
+}
+
+/** "July vendor payment — SIM cards, vendor payment not paid" */
+export function utilityVendorUnpaidMessage(utilityType, billMonth) {
+    const monthName = monthNameFromBillMonth(billMonth) || 'This';
+    const type = String(utilityType || 'utility').trim() || 'utility';
+    return `${monthName} vendor payment — ${type}, vendor payment not paid`;
 }
 
 function monthAfterYearMonth(ym) {
@@ -312,8 +320,8 @@ function zohoStatusIsPaid(bill) {
 }
 
 /**
- * A saved bill still needs payment when it is not Paid and not prepaid in Zoho.
- * No bill means the month was not updated, so it is not taken.
+ * A saved bill still needs a vendor payment when it is not Paid and not prepaid in Zoho.
+ * No bill is not a vendor-payment case.
  */
 export function entryMonthHasUnpaidBill(bills = []) {
     const rows = (Array.isArray(bills) ? bills : []).filter(
@@ -323,6 +331,17 @@ export function entryMonthHasUnpaidBill(bills = []) {
     return rows.some(
         (bill) => String(bill.status || '') !== 'Paid' && !zohoStatusIsPaid(bill),
     );
+}
+
+/**
+ * The "please pay the bill" notice is only this case.
+ * A created bill is not included, whether the vendor payment is paid or not.
+ */
+export function entryMonthBillNotCreated(bills = []) {
+    const rows = (Array.isArray(bills) ? bills : []).filter(
+        (bill) => String(bill?.status || '') !== 'Rejected',
+    );
+    return rows.length === 0;
 }
 
 /**
@@ -394,6 +413,7 @@ export async function clearUtilityBillPaymentDayReminderForMonth(
 
     const requestId = utilityBillPaymentDayRequestId(id, ym, DUE_TODAY_STAGE);
     const escape = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const quoted = (value) => `"${escape(value)}"`;
 
     const filter = {
         requestType: REQUEST_TYPE,
@@ -402,8 +422,8 @@ export async function clearUtilityBillPaymentDayReminderForMonth(
             { requestId },
             {
                 $and: [
-                    { extra3: { $regex: `"entryId"\\s*:\\s*"${escape(id)}"` } },
-                    { extra3: { $regex: `"yearMonth"\\s*:\\s*"${escape(ym)}"` } },
+                    { extra3: { $regex: `"entryId"\\s*:\\s*${quoted(id)}` } },
+                    { extra3: { $regex: `"yearMonth"\\s*:\\s*${quoted(ym)}` } },
                 ],
             },
         ],
@@ -518,11 +538,12 @@ export async function clearUtilityBillPaymentDayRemindersForEntry(
     const id = String(entryId || '').trim();
     if (!id) return 0;
     const escape = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const quoted = (value) => `"${escape(value)}"`;
 
     const filter = {
         requestType: REQUEST_TYPE,
         status: 'Pending',
-        extra3: { $regex: `"entryId"\\s*:\\s*"${escape(id)}"` },
+        extra3: { $regex: `"entryId"\\s*:\\s*${quoted(id)}` },
     };
     const matches = await DashboardAction.find(filter).select('_id').lean();
     if (!matches.length) return 0;
@@ -640,8 +661,22 @@ async function clearPerAccountUtilityReminders() {
     return result?.modifiedCount || 0;
 }
 
-/** Close a type-level month notice that is no longer in the unpaid set. */
-async function clearStaleUtilityTypeMonthNotices(stillUnpaid) {
+function utilityTypeMonthNoticeKey(meta = {}, entryId = '') {
+    const id = String(entryId || meta.entryId || '').trim();
+    const kind = String(meta.noticeKind || '').trim() === 'vendor-unpaid' || id.endsWith(':vendor-unpaid')
+        ? 'vendor-unpaid'
+        : 'missing-bill';
+    let type = String(meta.utilityType || '').trim().toLowerCase();
+    if (!type && id.startsWith('utility-type:')) {
+        type = id.slice('utility-type:'.length).replace(/:vendor-unpaid$/, '').trim().toLowerCase();
+    }
+    const ym = normalizeUtilityBillMonth(meta.yearMonth || meta.billMonth);
+    if (!type || !ym) return '';
+    return `${type}|${ym}|${kind}`;
+}
+
+/** Close a type-level month notice that is no longer in its own open set. */
+async function clearStaleUtilityTypeMonthNotices(stillOpen) {
     const pending = await DashboardAction.find({
         requestType: REQUEST_TYPE,
         status: 'Pending',
@@ -658,12 +693,9 @@ async function clearStaleUtilityTypeMonthNotices(stillUnpaid) {
         }
         const entryId = String(meta.entryId || '').trim();
         if (!entryId.startsWith('utility-type:')) continue;
-        const ym = normalizeUtilityBillMonth(meta.yearMonth || meta.billMonth);
-        const type = String(meta.utilityType || entryId.slice('utility-type:'.length) || '')
-            .trim()
-            .toLowerCase();
-        if (!ym || !type) continue;
-        if (stillUnpaid.has(`${type}|${ym}`)) continue;
+        const key = utilityTypeMonthNoticeKey(meta, entryId);
+        if (!key) continue;
+        if (stillOpen.has(key)) continue;
         staleIds.push(row._id);
     }
     if (!staleIds.length) return 0;
@@ -681,15 +713,22 @@ async function clearStaleUtilityTypeMonthNotices(stillUnpaid) {
     return result?.modifiedCount || 0;
 }
 
-async function createUtilityTypeBell({ utilityType, dueDate, accounts, yearMonth }) {
+async function createUtilityTypeBell({
+    utilityType,
+    dueDate,
+    accounts,
+    yearMonth,
+    noticeKind = 'missing-bill',
+    message,
+}) {
     if (!accounts?._id || !yearMonth) return;
-    const noticeId = utilityTypeNoticeId(utilityType);
+    const noticeId = utilityTypeNoticeId(utilityType, noticeKind);
     const requestId = utilityBillPaymentDayRequestId(noticeId, yearMonth, DUE_TODAY_STAGE);
     const monthLabel = formatBillMonthLabel(yearMonth) || yearMonth;
     const type = String(utilityType || 'Utility').trim() || 'Utility';
     const dueParts = getCalendarPartsInTz(dueDate, reminderTz());
     const dueDateKey = `${dueParts.year}-${String(dueParts.month).padStart(2, '0')}-${String(dueParts.day).padStart(2, '0')}`;
-    const message = utilityTypePaymentMessage(type, yearMonth);
+    const text = String(message || '').trim() || utilityTypePaymentMessage(type, yearMonth);
 
     const action = await DashboardAction.findOneAndUpdate(
         { requestId, requestType: REQUEST_TYPE },
@@ -705,7 +744,7 @@ async function createUtilityTypeBell({ utilityType, dueDate, accounts, yearMonth
                 requestedByName: 'System',
                 requestedDate: new Date(),
                 extra1: `${type} · ${monthLabel}`,
-                extra2: message,
+                extra2: text,
                 extra3: JSON.stringify({
                     entryId: noticeId,
                     daysBefore: DUE_TODAY_STAGE,
@@ -714,6 +753,7 @@ async function createUtilityTypeBell({ utilityType, dueDate, accounts, yearMonth
                     accountNo: '',
                     utilityType: type,
                     dueDateKey,
+                    noticeKind,
                     utilityTypeNotice: true,
                     stickyUntilSettled: true,
                     detailsPath: '/HRM/Asset/UtilityBills',
@@ -748,15 +788,75 @@ export async function notifyAccountsAfterUtilityZohoUpdate(billDoc) {
     return { created: false };
 }
 
+async function openUtilityMonthNotices({
+    buckets,
+    noticeKind,
+    accounts,
+    dueDate,
+    stillOpen,
+    clearReason,
+    messageFor,
+}) {
+    for (const bucket of buckets) {
+        const noticeId = utilityTypeNoticeId(bucket.utilityType, noticeKind);
+        const typeKey = String(bucket.utilityType || '').trim().toLowerCase();
+        for (const ym of bucket.checked) {
+            if (!bucket.unpaid.includes(ym)) {
+                await clearUtilityBillPaymentDayReminderForMonth(noticeId, ym, clearReason);
+                continue;
+            }
+            stillOpen.add(`${typeKey}|${ym}|${noticeKind}`);
+            if (!accounts) continue;
+            const message = messageFor(bucket.utilityType, ym);
+            await createUtilityTypeBell({
+                utilityType: bucket.utilityType,
+                dueDate,
+                accounts,
+                yearMonth: ym,
+                noticeKind,
+                message,
+            });
+            const alreadySent = await wasSent(noticeId, ym, DUE_TODAY_STAGE);
+            if (alreadySent) continue;
+            try {
+                const dueDateLabel = dueDate.toLocaleDateString('en-GB', {
+                    timeZone: reminderTz(),
+                });
+                await sendUtilityBillPaymentDayEmail({
+                    recipient: accounts,
+                    record: {
+                        entryId: noticeId,
+                        utilityType: bucket.utilityType,
+                        accountNo: '',
+                        provider: '',
+                        paymentDay: 1,
+                    },
+                    dueDateLabel,
+                    yearMonth: ym,
+                    message,
+                });
+                await markSent(noticeId, ym, DUE_TODAY_STAGE, dueDate);
+                console.log(
+                    `[UtilityBillPaymentDayReminders] ${noticeKind} notice for ${bucket.utilityType} (${ym})`,
+                );
+            } catch (mailErr) {
+                console.error(
+                    `[UtilityBillPaymentDayReminders] email failed for ${bucket.utilityType} (${ym}):`,
+                    mailErr?.message || mailErr,
+                );
+            }
+        }
+    }
+}
+
 /**
  * Daily, and when Accounts opens Utility Bills:
- * 1) Clear a reminder only when that month's bill is Paid.
- * 2) A month is taken only when a bill exists and is not paid or prepaid,
- *    and the number was created in that month or earlier.
- *    Not Updated (no bill) and months before the number existed are not taken.
- * 3) The current month is not notified yet.
+ * 1) "Please pay the bill" only when that month's bill was not created.
+ *    Vendor payment status does not open or keep that notice.
+ * 2) A separate notice when a created bill's vendor payment is not paid.
+ * 3) A number is checked only for months it already existed. The current month is not notified.
  * 4) One email, one Accounts notification, and one Task Manager task per utility
- *    for every taken month through the previous month. Not one message per SIM.
+ *    per notice through the previous month. Not one message per SIM.
  */
 let utilityReminderRun = null;
 let utilityReminderFinishedAt = 0;
@@ -868,68 +968,44 @@ async function runUtilityBillPaymentDayReminders() {
             billsByEntryMonth.set(key, list);
         }
 
-        const typeMonths = collectUnpaidUtilityTypeMonths(checks.map((check) => {
+        const monthRows = (check, ym) =>
+            billsByEntryMonth.get(`${check.entryId}|${ym}`) || [];
+        const missingMonths = collectUnpaidUtilityTypeMonths(checks.map((check) => {
             const settledMonths = new Set();
             for (const ym of check.months) {
-                const rows = billsByEntryMonth.get(`${check.entryId}|${ym}`) || [];
-                if (!entryMonthHasUnpaidBill(rows)) settledMonths.add(ym);
+                if (!entryMonthBillNotCreated(monthRows(check, ym))) settledMonths.add(ym);
             }
             return { ...check, settledMonths };
         }));
-        const stillUnpaid = new Set();
-
-        for (const bucket of typeMonths) {
-            const noticeId = utilityTypeNoticeId(bucket.utilityType);
-            for (const ym of bucket.checked) {
-                if (!bucket.unpaid.includes(ym)) {
-                    await clearUtilityBillPaymentDayReminderForMonth(
-                        noticeId,
-                        ym,
-                        'Bills for this utility month are paid',
-                    );
-                    continue;
-                }
-                stillUnpaid.add(`${bucket.utilityType.toLowerCase()}|${ym}`);
-                if (!accounts) continue;
-                await createUtilityTypeBell({
-                    utilityType: bucket.utilityType,
-                    dueDate,
-                    accounts,
-                    yearMonth: ym,
-                });
-                const alreadySent = await wasSent(noticeId, ym, DUE_TODAY_STAGE);
-                if (alreadySent) continue;
-                try {
-                    const dueDateLabel = dueDate.toLocaleDateString('en-GB', {
-                        timeZone: reminderTz(),
-                    });
-                    await sendUtilityBillPaymentDayEmail({
-                        recipient: accounts,
-                        record: {
-                            entryId: noticeId,
-                            utilityType: bucket.utilityType,
-                            accountNo: '',
-                            provider: '',
-                            paymentDay: 1,
-                        },
-                        dueDateLabel,
-                        yearMonth: ym,
-                        message: utilityTypePaymentMessage(bucket.utilityType, ym),
-                    });
-                    await markSent(noticeId, ym, DUE_TODAY_STAGE, dueDate);
-                    console.log(
-                        `[UtilityBillPaymentDayReminders] unpaid-month notice for ${bucket.utilityType} (${ym})`,
-                    );
-                } catch (mailErr) {
-                    console.error(
-                        `[UtilityBillPaymentDayReminders] email failed for ${bucket.utilityType} (${ym}):`,
-                        mailErr?.message || mailErr,
-                    );
-                }
+        const vendorMonths = collectUnpaidUtilityTypeMonths(checks.map((check) => {
+            const settledMonths = new Set();
+            for (const ym of check.months) {
+                if (!entryMonthHasUnpaidBill(monthRows(check, ym))) settledMonths.add(ym);
             }
-        }
+            return { ...check, settledMonths };
+        }));
+        const stillOpen = new Set();
 
-        await clearStaleUtilityTypeMonthNotices(stillUnpaid);
+        await openUtilityMonthNotices({
+            buckets: missingMonths,
+            noticeKind: 'missing-bill',
+            accounts,
+            dueDate,
+            stillOpen,
+            clearReason: 'Bill for this utility month is created',
+            messageFor: utilityTypePaymentMessage,
+        });
+        await openUtilityMonthNotices({
+            buckets: vendorMonths,
+            noticeKind: 'vendor-unpaid',
+            accounts,
+            dueDate,
+            stillOpen,
+            clearReason: 'Vendor payment for this utility month is paid',
+            messageFor: utilityVendorUnpaidMessage,
+        });
+
+        await clearStaleUtilityTypeMonthNotices(stillOpen);
     } catch (err) {
         console.error('[processUtilityBillPaymentDayReminders] Non-fatal error:', err?.message || err);
     }

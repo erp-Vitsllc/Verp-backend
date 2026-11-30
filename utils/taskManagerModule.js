@@ -110,6 +110,7 @@ export function moduleForRequestType(requestType, extraText = "") {
     if (low.includes("reward")) return { module: "reward", label: "Reward", path: "/HRM/Reward" };
     if (low.includes("salary")) return { module: "salary", label: "Salary", path: "/HRM/Salary" };
     if (low.includes("utility")) return { module: "utility", label: "Utility Bills", path: "/HRM/Asset/UtilityBills" };
+    if (low.includes("purchase approval")) return { module: "inventory", label: "Inventory", path: "/inventory/item-master" };
     if (low.includes("inventory bill")) return { module: "inventory", label: "Bills", path: "/inventory/bills" };
     if (low.includes("work order")) return { module: "workorder", label: "Work Order", path: "/production/work-order" };
     if (low.includes("payment")) return { module: "payment", label: "Payments", path: "/Accounts/Payments" };

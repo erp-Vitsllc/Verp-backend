@@ -9,6 +9,7 @@ import { escapeRegex } from '../../utils/zohoListQuery.js';
 import { dubaiDateKey } from '../../utils/workOrderNumber.js';
 import { priceDeliveries } from '../inventory/deliveries.js';
 import { cleanName, httpError, listLimit, nameKey, sendError } from '../inventory/http.js';
+import { holdNewRecord } from '../../utils/purchaseApproval.js';
 import {
     mergeCustomerContacts,
     presentCustomerContact,
@@ -432,17 +433,32 @@ export async function previewZohoCustomer(req, res) {
     }
 }
 
+export async function storeCustomer(body) {
+    const fields = await customerFromZoho(body?.zohoContactId);
+    const customerCode = text(body?.customerCode) || await allocateCustomerCode();
+    const edits = readCustomerEdits({ ...body, customerCode }, { ...fields, customerCode });
+    const saved = await CrmCustomer.create({
+        ...fields,
+        ...edits,
+        zohoContactId: fields.zohoContactId,
+    });
+    return presentCustomer(saved);
+}
+
 export async function createCustomer(req, res) {
     try {
         const fields = await customerFromZoho(req.body?.zohoContactId);
-        const customerCode = text(req.body?.customerCode) || await allocateCustomerCode();
-        const edits = readCustomerEdits({ ...req.body, customerCode }, { ...fields, customerCode });
-        const saved = await CrmCustomer.create({
-            ...fields,
-            ...edits,
-            zohoContactId: fields.zohoContactId,
+        const held = await holdNewRecord(req, {
+            kind: 'customer',
+            title: fields.name || 'Customer',
+            detail: 'Customer',
+            payload: req.body,
         });
-        res.status(201).json(presentCustomer(saved));
+        if (held) {
+            res.status(202).json(held);
+            return;
+        }
+        res.status(201).json(await storeCustomer(req.body));
     } catch (error) {
         if (error?.code === 11000) {
             sendError(res, duplicateCustomerMessage(error));

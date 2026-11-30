@@ -13,6 +13,7 @@ import { createVendorContact, deleteVendorContact, markVendorContactPrimary, upd
 import { approveDelivery, createDelivery, deleteDelivery, listDeliveries, listItemDeliveryHistory, rejectDelivery, updateDelivery } from '../controllers/inventory/deliveries.js';
 import { getInventoryDashboard } from '../controllers/inventory/dashboard.js';
 import { decideBoqNewItem, listBoqNewItems } from '../controllers/workOrderController.js';
+import { approvePurchaseApproval, listPurchaseApprovals, rejectPurchaseApproval } from '../controllers/inventory/purchaseApprovals.js';
 import { hasPermission } from '../services/permissionService.js';
 
 const router = express.Router();
@@ -88,6 +89,10 @@ async function viewDelivery(req, res, next) {
         return res.status(500).json({ message: 'Error checking permissions' });
     }
 }
+
+router.get('/purchase-approvals', protect, listPurchaseApprovals);
+router.post('/purchase-approvals/:id/approve', protect, approvePurchaseApproval);
+router.post('/purchase-approvals/:id/reject', protect, rejectPurchaseApproval);
 
 router.get('/dashboard', protect, viewDelivery, getInventoryDashboard);
 router.get('/bills', protect, viewDelivery, listInventoryBills);

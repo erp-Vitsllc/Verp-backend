@@ -2289,6 +2289,12 @@ export const reassignTaskManagerTask = async (req, res) => {
                 text: detail,
             }, SILENT_MAIL);
             await overlay.save();
+            try {
+                const { syncMomPendingWithAssignee } = await import("../../utils/syncMomPendingWith.js");
+                await syncMomPendingWithAssignee(action, assignee);
+            } catch (momError) {
+                console.error("MOM pending with was not updated:", momError);
+            }
             taskName = overlay.taskName || action.extra1 || action.requestType;
             requesterName = overlay.requestedByName || action.requestedByName || "";
             const destination = moduleForRequestType(action.requestType, `${action.extra1 || ""} ${action.extra2 || ""}`);

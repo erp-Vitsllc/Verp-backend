@@ -587,7 +587,10 @@ export async function closeAdminOfficerServiceTrackNotification({
 async function keepAdminOfficerWorkflowTask(action, adminOfficer) {
     if (!action?._id || !adminOfficer?._id) return;
     try {
-        await ensureEmployeeWorkflowTask(action, adminOfficer, action.requestedByName, { forceWorkflow: true });
+        await ensureEmployeeWorkflowTask(action, adminOfficer, action.requestedByName, {
+            forceWorkflow: true,
+            lockRequester: Boolean(personRequesterName(action.requestedByName)),
+        });
     } catch (error) {
         console.error('[VehicleService] Admin workflow task failed:', error);
     }

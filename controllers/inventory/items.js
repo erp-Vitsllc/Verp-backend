@@ -9,6 +9,7 @@ import InventoryStockEntry from '../../models/inventory/InventoryStockEntry.js';
 import DeliveryOrder from '../../models/inventory/DeliveryOrder.js';
 import { escapeRegex } from '../../utils/regexHelper.js';
 import { cleanName, httpError, listLimit, nameKey, requireName, sendError } from './http.js';
+import { holdNewRecord } from '../../utils/purchaseApproval.js';
 
 const ITEM_POPULATE = [
     { path: 'categoryId', select: 'name' },
@@ -560,10 +561,17 @@ export async function listItems(req, res) {
         const limit = listLimit(req.query.limit);
         const waiting = await waitingItemMap();
         const waitingIds = [...waiting.keys()].filter((id) => mongoose.isValidObjectId(id));
+        const pendingOnly = String(req.query.approval || '') === 'pending';
+        if (pendingOnly && !waitingIds.length) {
+            res.json({ items: [], total: 0, page, limit });
+            return;
+        }
         const constraints = [
-            waitingIds.length
-                ? { $or: [{ pendingStock: { $ne: true } }, { _id: { $in: waitingIds } }] }
-                : { pendingStock: { $ne: true } },
+            pendingOnly
+                ? { _id: { $in: waitingIds } }
+                : (waitingIds.length
+                    ? { $or: [{ pendingStock: { $ne: true } }, { _id: { $in: waitingIds } }] }
+                    : { pendingStock: { $ne: true } }),
         ];
         const filter = {};
         if (req.query.categoryId && mongoose.isValidObjectId(req.query.categoryId)) {
@@ -681,26 +689,41 @@ export async function getItem(req, res) {
     }
 }
 
+export async function storeInventoryItem(body) {
+    const catalog = await resolveItemCatalog(body);
+    const details = readItemDetails(body);
+    await assertItemIdentityAvailable(catalog);
+    await assertModelNumberAvailable(catalog.modelNumber);
+    const item = await InventoryItem.create({
+        ...details,
+        categoryId: catalog.categoryId,
+        subcategoryId: catalog.subcategoryId,
+        brandId: catalog.brandId,
+        itemOptionId: catalog.itemOptionId,
+        description: catalog.description,
+        modelNumber: catalog.modelNumber,
+        itemCode: await nextItemCode(),
+        status: details.status || 'Active',
+    });
+    const saved = await InventoryItem.findById(item._id).populate(ITEM_POPULATE).lean();
+    const onHandBySubcategory = await subcategoryOnHandMap([refId(saved.subcategoryId)]);
+    return presentItem(saved, onHandBySubcategory);
+}
+
 export async function createItem(req, res) {
     try {
-        const catalog = await resolveItemCatalog(req.body);
-        const details = readItemDetails(req.body);
-        await assertItemIdentityAvailable(catalog);
-        await assertModelNumberAvailable(catalog.modelNumber);
-        const item = await InventoryItem.create({
-            ...details,
-            categoryId: catalog.categoryId,
-            subcategoryId: catalog.subcategoryId,
-            brandId: catalog.brandId,
-            itemOptionId: catalog.itemOptionId,
-            description: catalog.description,
-            modelNumber: catalog.modelNumber,
-            itemCode: await nextItemCode(),
-            status: details.status || 'Active',
+        const title = cleanName(req.body?.itemName) || cleanName(req.body?.description) || 'Item';
+        const held = await holdNewRecord(req, {
+            kind: 'item',
+            title,
+            detail: [cleanName(req.body?.modelNumber), 'Item'].filter(Boolean).join(' · '),
+            payload: req.body,
         });
-        const saved = await InventoryItem.findById(item._id).populate(ITEM_POPULATE).lean();
-        const onHandBySubcategory = await subcategoryOnHandMap([refId(saved.subcategoryId)]);
-        res.status(201).json(presentItem(saved, onHandBySubcategory));
+        if (held) {
+            res.status(202).json(held);
+            return;
+        }
+        res.status(201).json(await storeInventoryItem(req.body));
     } catch (error) {
         sendError(res, error);
     }

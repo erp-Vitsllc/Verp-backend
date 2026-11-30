@@ -6,7 +6,8 @@ import { escapeRegex } from '../../utils/regexHelper.js';
 import { dubaiDateKey } from '../../utils/workOrderNumber.js';
 import { httpError, sendError } from './http.js';
 import { awaitAdminDeletionArchive } from '../../utils/adminDeletionArchiveRun.js';
-import { isReqUserSystemSuperUser } from '../../utils/systemSuperUser.js';
+import { isJwtSystemSuperUser, isReqUserSystemSuperUser } from '../../utils/systemSuperUser.js';
+import { cancelHeldRecord, holdNewRecord } from '../../utils/purchaseApproval.js';
 import { ensureAttachmentPersistedToS3 } from '../../utils/s3Upload.js';
 import { assertPdfAttachment } from './pdfAttachment.js';
 import {
@@ -431,15 +432,27 @@ export async function createDelivery(req, res) {
         const attachment = await readDeliveryAttachment(req.body);
         const officer = await findPurchaseOfficer();
         const purchasingOfficer = actorIsPurchaseOfficer(req, officer);
+        const direct = purchasingOfficer || isJwtSystemSuperUser(req.user);
         const submitting = payload.action === 'submit';
         if (payload.lines.length) await assertDeliverable(payload.lines, submitting);
-        if (submitting && purchasingOfficer) {
+        if (submitting && !direct) {
+            if (!officer?.empObjectId) {
+                throw httpError(400, 'Assign an active Purchase Officer on the flowchart before submitting a delivery.');
+            }
+            const held = await holdNewRecord(req, {
+                kind: 'delivery',
+                title: payload.customerName || 'Delivery',
+                detail: [payload.deliveryType, payload.projectName].filter(Boolean).join(' · ') || 'Delivery',
+                payload: { ...payload, attachment },
+            });
+            res.status(202).json(held);
+            return;
+        }
+        if (submitting && direct) {
             await changeStock(payload.lines, -1);
             reduced = true;
-        } else if (submitting && !officer) {
-            throw httpError(400, 'Assign an active Purchase Officer on the flowchart before submitting a delivery.');
         }
-        const status = !submitting ? 'Draft' : (purchasingOfficer ? 'Confirmed' : 'Submitted');
+        const status = !submitting ? 'Draft' : 'Confirmed';
         const doDate = /^\d{4}-\d{2}-\d{2}$/.test(payload.doDate) ? payload.doDate : dubaiDateKey();
         const senderName = clipLine(req.user?.name, 160);
 
@@ -463,7 +476,7 @@ export async function createDelivery(req, res) {
                     attachment,
                     lines: payload.lines,
                     stockApplied: reduced,
-                    approverName: purchasingOfficer && submitting ? (officer?.employeeName || senderName) : '',
+                    approverName: direct && submitting ? (officer?.employeeName || senderName) : '',
                     createdBy: String(req.user?.id || ''),
                     createdByName: senderName,
                 });
@@ -486,6 +499,60 @@ export async function createDelivery(req, res) {
             }
         }
         sendError(res, error);
+    }
+}
+
+export async function commitApprovedDelivery(stored, actor = {}) {
+    const payload = stored || {};
+    const attachment = payload.attachment || { name: '', mimeType: '', publicId: '', url: '' };
+    const lines = Array.isArray(payload.lines) ? payload.lines : [];
+    await assertDeliverable(lines, true);
+    let reduced = false;
+    try {
+        await changeStock(lines, -1);
+        reduced = true;
+        const doDate = /^\d{4}-\d{2}-\d{2}$/.test(payload.doDate) ? payload.doDate : dubaiDateKey();
+        const approverName = clipLine(actor.approverName, 160) || 'Purchase Officer';
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            try {
+                const deliveryNo = await allocateDeliveryNo();
+                const row = await DeliveryOrder.create({
+                    deliveryNo,
+                    deliveryType: payload.deliveryType,
+                    status: 'Confirmed',
+                    doDate,
+                    projectName: payload.projectName || '',
+                    workOrderId: payload.workOrderId || '',
+                    workOrderNo: payload.workOrderNo || '',
+                    customerId: payload.customerId || '',
+                    customerName: payload.customerName || '',
+                    deliveryAddress: payload.deliveryAddress || '',
+                    contactPersonName: payload.contactPersonName || '',
+                    contactNumber: payload.contactNumber || '',
+                    note: payload.note || '',
+                    attachment,
+                    lines,
+                    stockApplied: true,
+                    approverName,
+                    createdBy: String(actor.createdBy || ''),
+                    createdByName: clipLine(actor.createdByName, 160),
+                });
+                return presentDelivery(row);
+            } catch (error) {
+                if (error?.code === 11000 && attempt < 2) continue;
+                throw error;
+            }
+        }
+        throw httpError(500, 'Could not save this delivery.');
+    } catch (error) {
+        if (reduced) {
+            try {
+                await changeStock(lines, 1);
+            } catch (restoreError) {
+                console.error('Could not restore delivery stock:', restoreError);
+            }
+        }
+        throw error;
     }
 }
 
@@ -613,7 +680,7 @@ export async function approveDelivery(req, res) {
     try {
         if (!mongoose.isValidObjectId(req.params.id)) throw httpError(404, 'Delivery order was not found.');
         const officer = await findPurchaseOfficer();
-        if (!actorIsPurchaseOfficer(req, officer)) {
+        if (!actorIsPurchaseOfficer(req, officer) && !isJwtSystemSuperUser(req.user)) {
             throw httpError(403, 'Only the purchase officer can approve this delivery.');
         }
         const edited = await approvePendingEdit(req, officer);
@@ -659,7 +726,7 @@ export async function rejectDelivery(req, res) {
     try {
         if (!mongoose.isValidObjectId(req.params.id)) throw httpError(404, 'Delivery order was not found.');
         const officer = await findPurchaseOfficer();
-        if (!actorIsPurchaseOfficer(req, officer)) {
+        if (!actorIsPurchaseOfficer(req, officer) && !isJwtSystemSuperUser(req.user)) {
             throw httpError(403, 'Only the purchase officer can reject this delivery.');
         }
         const edited = await DeliveryOrder.findOneAndUpdate(
@@ -688,18 +755,19 @@ export async function rejectDelivery(req, res) {
 async function applyDeliveryUpdate(req, existing, payload) {
     const officer = await findPurchaseOfficer();
     const purchasingOfficer = actorIsPurchaseOfficer(req, officer);
+    const direct = purchasingOfficer || isJwtSystemSuperUser(req.user);
     const submitting = payload.action === 'submit';
     if (payload.lines.length) await assertDeliverable(payload.lines, submitting);
-    if (submitting && !officer && !purchasingOfficer) {
+    if (submitting && !officer && !direct) {
         throw httpError(400, 'Assign an active Purchase Officer on the flowchart before submitting a delivery.');
     }
     let reduced = false;
     try {
-        if (submitting && purchasingOfficer) {
+        if (submitting && direct) {
             await changeStock(payload.lines, -1);
             reduced = true;
         }
-        const status = !submitting ? 'Draft' : (purchasingOfficer ? 'Confirmed' : 'Submitted');
+        const status = !submitting ? 'Draft' : (direct ? 'Confirmed' : 'Submitted');
     const doDate = /^\d{4}-\d{2}-\d{2}$/.test(payload.doDate) ? payload.doDate : (existing.doDate || dubaiDateKey());
     existing.deliveryType = payload.deliveryType;
     existing.status = status;
@@ -718,7 +786,7 @@ async function applyDeliveryUpdate(req, existing, payload) {
     existing.stockApplied = reduced;
     existing.editPending = false;
     existing.pendingEdit = undefined;
-    if (purchasingOfficer && submitting) {
+    if (direct && submitting) {
         existing.approverName = officer?.employeeName || clipLine(req.user?.name, 160);
     }
     await existing.save();
@@ -750,12 +818,32 @@ export async function updateDelivery(req, res) {
         payload.attachment = await readDeliveryAttachment(req.body, existing.attachment);
         const officer = await findPurchaseOfficer();
         const purchasingOfficer = actorIsPurchaseOfficer(req, officer);
+        const direct = purchasingOfficer || isJwtSystemSuperUser(req.user);
         const submitting = payload.action === 'submit';
         const senderName = clipLine(req.user?.name, 160);
         if (!submitting && existing.status !== 'Draft') {
             throw httpError(400, 'Submit this edit so the purchase officer can approve it.');
         }
-        const queuesEdit = submitting && !purchasingOfficer && existing.status !== 'Draft';
+        if (submitting && existing.status === 'Draft' && !direct) {
+            if (!officer?.empObjectId) {
+                throw httpError(400, 'Assign an active Purchase Officer on the flowchart before submitting a delivery.');
+            }
+            if (payload.lines.length) await assertDeliverable(payload.lines, true);
+            const held = await holdNewRecord(req, {
+                kind: 'delivery',
+                title: payload.customerName || 'Delivery',
+                detail: [payload.deliveryType, payload.projectName].filter(Boolean).join(' · ') || 'Delivery',
+                payload,
+            });
+            const removed = await DeliveryOrder.deleteOne({ _id: existing._id, status: 'Draft' });
+            if (!removed.deletedCount) {
+                await cancelHeldRecord(held?.approvalId);
+                throw httpError(404, 'Delivery order was not found.');
+            }
+            res.status(202).json(held);
+            return;
+        }
+        const queuesEdit = submitting && !direct && existing.status !== 'Draft';
         if (queuesEdit) {
             if (!officer) throw httpError(400, 'Assign an active Purchase Officer on the flowchart before submitting a delivery.');
             if (payload.lines.length) await assertEditStock(existing, payload.lines);

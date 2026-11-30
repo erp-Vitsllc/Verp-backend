@@ -7,6 +7,7 @@ import {
     markCustomerContactPrimary,
     updateCustomerContact,
 } from '../controllers/crm/customerContacts.js';
+import { approvePurchaseApproval, listPurchaseApprovals, rejectPurchaseApproval } from '../controllers/inventory/purchaseApprovals.js';
 import {
     createCustomer,
     deleteCustomer,
@@ -27,6 +28,10 @@ const viewCustomers = checkPermission('crm', 'view');
 const createCustomers = checkPermission('crm', 'create');
 const editCustomers = checkPermission('crm', 'edit');
 const deleteCustomers = checkPermission('crm', 'delete');
+
+router.get('/purchase-approvals', protect, listPurchaseApprovals);
+router.post('/purchase-approvals/:id/approve', protect, approvePurchaseApproval);
+router.post('/purchase-approvals/:id/reject', protect, rejectPurchaseApproval);
 
 router.get('/customers/next-code', protect, viewCustomers, nextCustomerCode);
 router.get('/customers/zoho-preview', protect, viewCustomers, previewZohoCustomer);

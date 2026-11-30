@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import CrmCustomer from '../../models/crm/CrmCustomer.js';
 import CrmCustomerContact from '../../models/crm/CrmCustomerContact.js';
 import { cleanName, httpError, requireName, sendError } from '../inventory/http.js';
+import { holdNewRecord } from '../../utils/purchaseApproval.js';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -67,7 +68,7 @@ function readContactBody(body) {
 
 async function requireCustomer(id) {
     if (!mongoose.isValidObjectId(id)) throw httpError(404, 'Customer was not found.');
-    const customer = await CrmCustomer.findById(id).select('_id').lean();
+    const customer = await CrmCustomer.findById(id).select('_id name').lean();
     if (!customer) throw httpError(404, 'Customer was not found.');
     return customer;
 }
@@ -146,13 +147,30 @@ async function rememberPrimary(customerId, contact) {
     );
 }
 
+export async function storeCustomerContact(customerId, body) {
+    const customer = await requireCustomer(customerId);
+    const payload = readContactBody(body);
+    const saved = await CrmCustomerContact.create({ ...payload, customerId: customer._id, isPrimary: false });
+    const row = await CrmCustomerContact.findById(saved._id).lean();
+    return presentCustomerContact(row);
+}
+
 export async function createCustomerContact(req, res) {
     try {
         const customer = await requireCustomer(req.params.id);
         const payload = readContactBody(req.body);
-        const saved = await CrmCustomerContact.create({ ...payload, customerId: customer._id, isPrimary: false });
-        const row = await CrmCustomerContact.findById(saved._id).lean();
-        res.status(201).json(presentCustomerContact(row));
+        const held = await holdNewRecord(req, {
+            kind: 'customerContact',
+            title: payload.name,
+            detail: customer.name ? `Customer contact · ${customer.name}` : 'Customer contact',
+            parentId: String(customer._id),
+            payload: req.body,
+        });
+        if (held) {
+            res.status(202).json(held);
+            return;
+        }
+        res.status(201).json(await storeCustomerContact(customer._id, req.body));
     } catch (error) {
         sendError(res, error);
     }

@@ -66,10 +66,12 @@ export const getTaskManagerAssignees = async (req, res) => {
             return res.status(403).json({ message: "Access denied. HRM view permission is required." });
         }
 
+        const webOnly = String(req.query?.web || '') === '1';
         const employees = await EmployeeBasic.find({
             employeeId: { $ne: "VEGA-HR-0000" },
             status: { $ne: "Left User" },
             profileStatus: "active",
+            ...(webOnly ? { "loginThrough.web": true } : {}),
         })
             .select("firstName lastName employeeId")
             .sort({ firstName: 1, lastName: 1 })

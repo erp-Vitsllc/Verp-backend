@@ -79,6 +79,7 @@ const workOrderSchema = new mongoose.Schema(
         actualBoq: {
             status: { type: String, enum: ['', 'draft', 'pending', 'approved', 'rejected'], default: '' },
             tables: { type: [mongoose.Schema.Types.Mixed], default: [] },
+            tableLayout: { type: mongoose.Schema.Types.Mixed, default: null },
             requestedByName: { type: String, default: '' },
             requestedById: { type: String, default: '' },
             requestedAt: { type: Date },
@@ -193,10 +194,16 @@ const workOrderSchema = new mongoose.Schema(
             type: [
                 {
                     id: { type: String, default: '' },
+                    kind: { type: String, default: '' },
+                    title: { type: String, default: '', trim: true },
                     taskName: { type: String, default: '', trim: true },
                     assigneeId: { type: String, default: '' },
                     assigneeName: { type: String, default: '', trim: true },
                     completionDate: { type: String, default: '' },
+                    taskStatus: { type: String, enum: ['', 'pending', 'completed', 'rejected'], default: '' },
+                    pendingWithId: { type: String, default: '' },
+                    pendingWithName: { type: String, default: '', trim: true },
+                    rejectReason: { type: String, default: '', trim: true },
                 },
             ],
             default: [],

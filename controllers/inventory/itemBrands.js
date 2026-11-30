@@ -3,6 +3,7 @@ import ItemBrand from '../../models/inventory/ItemBrand.js';
 import InventoryItem from '../../models/inventory/InventoryItem.js';
 import InventoryVendorContact from '../../models/inventory/InventoryVendorContact.js';
 import { httpError, idStrings, imageIdsFromQuery, nameKey, optionalImagePatch, readImage, requireName, sendError, sendStoredImages } from './http.js';
+import { holdNewRecord } from '../../utils/purchaseApproval.js';
 
 function presentBrand(row, stats) {
     const categoryIds = idStrings(stats?.categoryIds);
@@ -58,17 +59,33 @@ export async function listBrands(_req, res) {
     }
 }
 
+export async function storeBrand(body) {
+    const name = requireName(body?.name, 'Brand name');
+    const image = readImage(body?.image, { required: false });
+    const brand = await ItemBrand.create({
+        name,
+        nameKey: nameKey(name),
+        imageData: image.imageData,
+        imageName: image.imageName,
+    });
+    return presentBrand(brand, null);
+}
+
 export async function createBrand(req, res) {
     try {
         const name = requireName(req.body?.name, 'Brand name');
-        const image = readImage(req.body?.image, { required: false });
-        const brand = await ItemBrand.create({
-            name,
-            nameKey: nameKey(name),
-            imageData: image.imageData,
-            imageName: image.imageName,
+        readImage(req.body?.image, { required: false });
+        const held = await holdNewRecord(req, {
+            kind: 'brand',
+            title: name,
+            detail: 'Brand',
+            payload: req.body,
         });
-        res.status(201).json(presentBrand(brand, null));
+        if (held) {
+            res.status(202).json(held);
+            return;
+        }
+        res.status(201).json(await storeBrand(req.body));
     } catch (error) {
         sendError(res, error);
     }

@@ -803,14 +803,12 @@ export async function stockApprovalContext(req, res) {
     try {
         const officer = await findPurchaseOfficer();
         const isPurchaseOfficer = actorIsPurchaseOfficer(req, officer);
-        const rows = isPurchaseOfficer
-            ? await InventoryStockEntry.find({
-                $or: [
-                    { status: 'pending' },
-                    { status: 'posted', editPending: true },
-                ],
-            }).sort({ updatedAt: -1 }).lean()
-            : [];
+        const rows = await InventoryStockEntry.find({
+            $or: [
+                { status: 'pending' },
+                { status: 'posted', editPending: true },
+            ],
+        }).sort({ updatedAt: -1 }).lean();
         res.json({
             isPurchaseOfficer,
             isManagement: await actorIsManagement(req),

@@ -31,6 +31,7 @@ import { listDeletedNoticeKeys, noticeKeysForRecord } from "../../utils/deletedT
 import { assignTaskNumbers, earlierTaskNumber, firstStoredTaskNumber } from "../../utils/taskNumber.js";
 import { claimTaskNumber, saveListedTaskNumbers } from "../../utils/taskNumberStore.js";
 import { alignDecidedGeneralHubTasks } from "../../utils/alignDecidedGeneralHubTasks.js";
+import { alignOpenWorkOrderKickOffTasks } from "../../utils/alignWorkOrderKickOff.js";
 import { completeFinishedSystemWorkflowTasks } from "../../utils/completeFinishedSystemWorkflowTasks.js";
 import { activityTaskKey, duplicateOverlayShouldClose, keepActivityCopy, taskMatchHints } from "../../utils/taskDuplicateKey.js";
 import { isModuleBarShare } from "../../utils/moduleBarShare.js";
@@ -38,7 +39,12 @@ import { finishedOverlayBySource, overlayForListRow } from "../../utils/finished
 import { formatTaskDisplayParts, vehicleRecordId } from "../../utils/taskDisplayName.js";
 import { billItemsByRequestId } from "../inventory/stockApproval.js";
 import { viewerIsFlowchartProjectLead } from "../../utils/projectTaskVisibility.js";
-import { activeProjectCoordinator, isWorkOrderRequestType } from "../../utils/employeeWorkflowTask.js";
+import {
+    activeProjectCoordinator,
+    employeeWorkflowType,
+    ensureEmployeeWorkflowTask,
+    isWorkOrderRequestType,
+} from "../../utils/employeeWorkflowTask.js";
 import { workOrderNoInText } from "../../utils/workOrderNumber.js";
 import { attachWorkOrderProjectNames } from "../../utils/workOrderProjectNames.js";
 import { composeTaskDescription } from "../../utils/taskDetailDescription.js";
@@ -199,9 +205,11 @@ export async function sourceRequesterNameMap(actions = []) {
     const fineIds = [];
     const vehicleServices = new Map();
     for (const action of actions) {
-        if (!action || isPersonRequester(action.requestedByName)) continue;
+        if (!action) continue;
         const requestType = String(action.requestType || "");
         const id = String(action.requestId || "");
+        const creatorRecord = /fine/i.test(requestType) || requestType === "Vehicle Service Request";
+        if (!creatorRecord && isPersonRequester(action.requestedByName)) continue;
         if (/fine/i.test(requestType) && isObjectId(id)) fineIds.push(id);
         if (requestType !== "Vehicle Service Request" || !isObjectId(id)) continue;
         const serviceId = String(dashboardMeta(action.extra3)?.serviceRecordId || "");
@@ -216,9 +224,19 @@ export async function sourceRequesterNameMap(actions = []) {
             .select("createdBy")
             .populate("createdBy", "name")
             .lean();
+        const missingCreators = [];
         for (const fine of fines) {
             const name = personRequesterName(fine.createdBy?.name);
             if (name) map.set(String(fine._id), name);
+            else if (fine.createdBy) missingCreators.push(fine);
+        }
+        if (missingCreators.length) {
+            const names = await creatorNamesById(missingCreators.map((fine) => fine.createdBy?._id || fine.createdBy));
+            for (const fine of missingCreators) {
+                const actorId = String(fine.createdBy?._id || fine.createdBy || "");
+                const name = personRequesterName(names.get(actorId));
+                if (name) map.set(String(fine._id), name);
+            }
         }
     }
     if (vehicleServices.size) {
@@ -268,6 +286,14 @@ export function preferRequesterName(...values) {
 }
 
 export function displayRequesterName(stored, action, sourceMap) {
+    const type = String(action?.requestType || "");
+    const creatorFirst = /fine/i.test(type) || type === "Vehicle Service Request";
+    if (creatorFirst) {
+        for (const key of requesterSourceKeys(action)) {
+            const found = personRequesterName(sourceMap?.get(key));
+            if (found) return found;
+        }
+    }
     const name = cleanRequester(stored);
     if (isPersonRequester(name)) return name;
     for (const key of requesterSourceKeys(action)) {
@@ -621,6 +647,91 @@ async function ensureListedFineWorkflowTasks(rows, overlaysByAction) {
             const plain = typeof task.toObject === "function" ? task.toObject() : task;
             overlaysByAction.set(String(action._id), plain);
         }
+    }
+}
+
+function samePersonName(left, right) {
+    const a = personRequesterName(left).toLowerCase();
+    const b = personRequesterName(right).toLowerCase();
+    return Boolean(a && b && a === b);
+}
+
+function creatorNameForAction(action, sourceMap) {
+    for (const key of requesterSourceKeys(action)) {
+        const found = personRequesterName(sourceMap?.get(key));
+        if (found) return found;
+    }
+    return "";
+}
+
+function tracksNotificationAssignee(requestType) {
+    const type = String(requestType || "");
+    return /^(fine|group fine request)$/i.test(type) || type === "Vehicle Service Request";
+}
+
+/**
+ * Fine and vehicle service notifications (Make Payment and the Admin track) stay one open task.
+ * Requester is the person who created the fine or the service.
+ * Assignee is the person the notification is with now.
+ */
+async function ensureOpenNotificationTasks(actions = []) {
+    const pending = (actions || []).filter((action) => {
+        if (!action?._id || !action.assignedTo) return false;
+        if (!["Pending", "On Hold"].includes(String(action.status || ""))) return false;
+        if (isModuleBarShare(action)) return false;
+        return tracksNotificationAssignee(action.requestType);
+    });
+    if (!pending.length) return;
+
+    const ids = pending.map((action) => action._id);
+    const [creators, employees, existing] = await Promise.all([
+        sourceRequesterNameMap(pending),
+        employeesForAssigneeIds(pending.map((action) => action.assignedTo)),
+        TaskManagerTask.find({
+            sourceDashboardActionId: { $in: ids },
+            status: { $ne: "Cancelled" },
+        }).select("sourceDashboardActionId status assignee assigneeEmpId requestedByName").lean(),
+    ]);
+    const byAction = new Map();
+    for (const row of existing) {
+        const key = String(row.sourceDashboardActionId || "");
+        const list = byAction.get(key) || [];
+        list.push(row);
+        byAction.set(key, list);
+    }
+
+    for (const action of pending) {
+        const employee = employees.get(String(action.assignedTo || ""));
+        if (!employee) continue;
+        const creator = creatorNameForAction(action, creators);
+        const rows = byAction.get(String(action._id)) || [];
+        const open = rows.find((row) => !["Completed", "Rejected"].includes(String(row.status || "")));
+        const assigneeMatches = open && (
+            String(open.assignee || "") === String(employee._id)
+            || (
+                open.assigneeEmpId
+                && employee.employeeId
+                && String(open.assigneeEmpId).trim().toLowerCase() === String(employee.employeeId).trim().toLowerCase()
+            )
+        );
+        if (open && assigneeMatches && (!creator || samePersonName(open.requestedByName, creator))) {
+            continue;
+        }
+
+        if (String(action.assignedTo || "") !== String(employee._id)) {
+            action.assignedTo = employee._id;
+            action.assignedToEmpId = employee.employeeId || action.assignedToEmpId || "";
+            await DashboardAction.updateOne(
+                { _id: action._id },
+                { $set: { assignedTo: employee._id, assignedToEmpId: employee.employeeId || "" } },
+            );
+        }
+        const requester = creator || personRequesterName(action.requestedByName) || "";
+        if (requester) action.requestedByName = requester;
+        await ensureEmployeeWorkflowTask(action, employee, requester, {
+            forceWorkflow: !employeeWorkflowType(action.requestType),
+            lockRequester: Boolean(creator),
+        });
     }
 }
 
@@ -1400,6 +1511,11 @@ export const getTaskManagerNotifications = async (req, res) => {
         } catch (error) {
             console.error("Utility reminder tasks:", error?.message || error);
         }
+        try {
+            await alignOpenWorkOrderKickOffTasks();
+        } catch (error) {
+            console.error("Kick off tasks:", error?.message || error);
+        }
         const flowchartHr = await flowchartHrPromise;
         const promotion = promoteDueTaskCompletions().catch((error) => {
             console.error("Promote due tasks failed:", error);
@@ -1491,6 +1607,12 @@ export const getTaskManagerNotifications = async (req, res) => {
         const thisMonth = monthKeyFromDateKey(todayKey);
         const lastMonth = shiftMonth(todayParts[0], todayParts[1], -1);
 
+        try {
+            await ensureOpenNotificationTasks(actions);
+        } catch (noticeError) {
+            console.error("Open notification tasks:", noticeError?.message || noticeError);
+        }
+
         const manualRows = await TaskManagerTask.find({})
             .select(
                 "taskType priority taskName description assignee assigneeEmpId assigneeName completionDate originalCompletionDate requestedByName requestedByUserId status createdAt updatedAt sourceDashboardActionId closeRequest history taskNumber",
@@ -1552,10 +1674,23 @@ export const getTaskManagerNotifications = async (req, res) => {
         const uniqueActions = dedupeOpenActions(collapsedTasks.rows).filter((action) => {
             if (suppressedActionIds.has(String(action._id))) return false;
             const overlay = overlayByAction.get(String(action._id));
-            if (taskInvolvesLeftUser(overlay?.assignee || action.assignedTo, overlay?.assigneeEmpId || action.assignedToEmpId)) {
+            const noticeOpen = ["Pending", "On Hold"].includes(String(action.status || ""));
+            const holderId = noticeOpen
+                ? (action.assignedTo || overlay?.assignee)
+                : (overlay?.assignee || action.assignedTo);
+            const holderCode = noticeOpen
+                ? (action.assignedToEmpId || overlay?.assigneeEmpId)
+                : (overlay?.assigneeEmpId || action.assignedToEmpId);
+            if (taskInvolvesLeftUser(holderId, holderCode)) {
                 return false;
             }
             if (String(action.requestType || "") === UTILITY_PAYMENT_REMINDER) return true;
+            if (
+                noticeOpen
+                && tracksNotificationAssignee(action.requestType)
+            ) {
+                return true;
+            }
             if (taskInvolvesLeftUser(action.subjectEmployeeId, action.subjectEmployeeId)) return false;
             return true;
         });
@@ -1631,24 +1766,31 @@ export const getTaskManagerNotifications = async (req, res) => {
                 byCode.get(String(action.assignedToEmpId || "").trim()) ||
                 null;
             const overlay = overlayForListRow(action._id, overlayByAction, finishedOverlayByAction);
-            const assigneeId = String(overlay?.assignee || action.assignedTo || "");
-            const assigneeEmpId = String(overlay?.assigneeEmpId || action.assignedToEmpId || "").trim();
+            const noticeOpen = ["Pending", "On Hold"].includes(String(action.status || ""));
+            const assigneeId = noticeOpen
+                ? String(action.assignedTo || overlay?.assignee || "")
+                : String(overlay?.assignee || action.assignedTo || "");
+            const assigneeEmpId = noticeOpen
+                ? String(action.assignedToEmpId || overlay?.assigneeEmpId || "").trim()
+                : String(overlay?.assigneeEmpId || action.assignedToEmpId || "").trim();
             const assigneeRecord = byId.get(assigneeId) || byCode.get(assigneeEmpId) || assignee;
-            const assigneeCleared = Boolean(overlay?.closeRequest?.assigneeCleared);
+            const assigneeCleared = Boolean(overlay?.closeRequest?.assigneeCleared) && !noticeOpen;
             const heldAssigneeName = assigneeCleared ? "" : String(overlay?.closeRequest?.returnAssigneeName || "").trim();
             const assigneeName = assigneeCleared
                 ? ""
-                : (heldAssigneeName || personName(assigneeRecord) || overlay?.assigneeName || String(action.assignedToEmpId || "").trim() || "Unassigned");
+                : ((noticeOpen ? "" : heldAssigneeName) || personName(assigneeRecord) || overlay?.assigneeName || String(action.assignedToEmpId || "").trim() || "Unassigned");
             const requesterBase = displayRequesterName(
                 preferRequesterName(overlay?.requestedByName, action.requestedByName),
                 action,
                 sourceRequesters,
             );
-            const originalAssigneeName = String(overlay?.closeRequest?.originalAssigneeName || "").trim();
-            const originalAssigneeId = String(overlay?.closeRequest?.originalAssigneeId || "");
+            const originalAssigneeName = noticeOpen ? "" : String(overlay?.closeRequest?.originalAssigneeName || "").trim();
+            const originalAssigneeId = noticeOpen ? "" : String(overlay?.closeRequest?.originalAssigneeId || "");
             const requesterName = requesterBase;
-            const assigneeClosed = String(overlay?.status || "") === "Completed"
-                || (Boolean(overlay?.closeRequest?.closedAt) && !overlay?.closeRequest?.reviewPending);
+            const assigneeClosed = !noticeOpen && (
+                String(overlay?.status || "") === "Completed"
+                || (Boolean(overlay?.closeRequest?.closedAt) && !overlay?.closeRequest?.reviewPending)
+            );
             const blocksDelete = assigneeBlocksDelete({
                 assigneeId: assigneeCleared ? "" : (String(overlay?.closeRequest?.returnAssigneeId || "") || assigneeId),
                 assigneeEmpId: assigneeCleared ? "" : (String(overlay?.closeRequest?.returnAssigneeEmpId || "") || assigneeEmpId),
@@ -1664,7 +1806,7 @@ export const getTaskManagerNotifications = async (req, res) => {
                 originalAssigneeId: assigneeCleared ? "" : originalAssigneeId,
                 byId,
                 photoForName,
-                closed: assigneeClosed || Boolean(overlay?.closeRequest?.reassignmentReleased),
+                closed: assigneeClosed || (!noticeOpen && Boolean(overlay?.closeRequest?.reassignmentReleased)),
             });
             const destination = moduleForRequestType(action.requestType, `${action.extra1 || ""} ${action.extra2 || ""}`);
             const category = taskCategory(action.requestType, action.extra2 || "");
@@ -1703,6 +1845,9 @@ export const getTaskManagerNotifications = async (req, res) => {
             else if (overlay?.status === "In Progress") status = "In Progress";
             else if (overlay?.status === "Pending" && overlay?.closeRequest?.reopenedAt) {
                 status = "Open";
+            }
+            if (noticeOpen && ["Completed", "Closed", "Rejected", "Cancelled"].includes(status)) {
+                status = displayStatus(action.status, action.requestType, requestedKey, todayKey);
             }
             const listedRequester = requesterForTask(action.requestType, requesterName, requesterBase);
             const actionsLocked = status === "Closed" || status === "Rejected" || status === "Cancelled";
@@ -2482,17 +2627,27 @@ export async function listProfileEmployeeTasks({ employeeId, employeeCode, emplo
             else if (overlay?.status === "Pending" && overlay?.closeRequest?.reopenedAt) {
                 status = "Open";
             }
+            const noticeOpen = ["Pending", "On Hold"].includes(String(action.status || ""));
+            if (noticeOpen && ["Completed", "Closed", "Rejected", "Cancelled"].includes(status)) {
+                status = displayStatus(action.status, action.requestType, requestedKey, todayKey);
+            }
             const requesterBase = displayRequesterName(
                 preferRequesterName(overlay?.requestedByName, action.requestedByName),
                 action,
                 sourceRequesters,
             );
-            const originalAssigneeName = String(overlay?.closeRequest?.originalAssigneeName || "").trim();
+            const originalAssigneeName = noticeOpen ? "" : String(overlay?.closeRequest?.originalAssigneeName || "").trim();
             const requesterName = requesterBase;
             const rawAssignee = action.assignedTo;
-            const assigneeId = String(overlay?.assignee || assigneeIdOf(rawAssignee) || "");
-            const assigneeEmpId = String(overlay?.assigneeEmpId || action.assignedToEmpId || rawAssignee?.employeeId || "").trim();
-            const assigneeName = String(overlay?.assigneeName || assigneeNameOf(rawAssignee) || "").trim();
+            const assigneeId = noticeOpen
+                ? String(assigneeIdOf(rawAssignee) || overlay?.assignee || "")
+                : String(overlay?.assignee || assigneeIdOf(rawAssignee) || "");
+            const assigneeEmpId = noticeOpen
+                ? String(action.assignedToEmpId || rawAssignee?.employeeId || overlay?.assigneeEmpId || "").trim()
+                : String(overlay?.assigneeEmpId || action.assignedToEmpId || rawAssignee?.employeeId || "").trim();
+            const assigneeName = noticeOpen
+                ? String(assigneeNameOf(rawAssignee) || overlay?.assigneeName || "").trim()
+                : String(overlay?.assigneeName || assigneeNameOf(rawAssignee) || "").trim();
             const requesterMatch = leaveRequestedByEmployee(action, { id, code, nameKey });
             const originalHold = holdsOriginal(overlay, { id, code, nameKey });
             const reassignedRequester = Boolean(originalAssigneeName) && personKey(cleanRequester(requesterBase)) === nameKey;

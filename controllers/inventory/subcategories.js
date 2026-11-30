@@ -4,6 +4,7 @@ import ItemSubcategory from '../../models/inventory/ItemSubcategory.js';
 import ItemOption from '../../models/inventory/ItemOption.js';
 import InventoryItem from '../../models/inventory/InventoryItem.js';
 import { httpError, idStrings, imageIdsFromQuery, nameKey, optionalImagePatch, readImage, requireName, sendError, sendStoredImages } from './http.js';
+import { holdNewRecord } from '../../utils/purchaseApproval.js';
 
 function readReservationQuantity(value) {
     if (value == null || value === '') return null;
@@ -78,6 +79,27 @@ export async function listSubcategories(req, res) {
     }
 }
 
+export async function storeSubcategory(body) {
+    const name = requireName(body?.name, 'Subcategory name');
+    const categoryId = body?.categoryId;
+    if (!categoryId || !mongoose.isValidObjectId(categoryId)) {
+        throw httpError(400, 'Category is required.');
+    }
+    const category = await ItemCategory.findById(categoryId).select('_id name');
+    if (!category) throw httpError(400, 'Category was not found.');
+    const image = readImage(body?.image, { required: false });
+    const reservationQuantity = readReservationQuantity(body?.reservationQuantity);
+    const row = await ItemSubcategory.create({
+        categoryId,
+        name,
+        nameKey: nameKey(name),
+        imageData: image.imageData,
+        imageName: image.imageName,
+        reservationQuantity,
+    });
+    return presentSubcategory(row, null);
+}
+
 export async function createSubcategory(req, res) {
     try {
         const name = requireName(req.body?.name, 'Subcategory name');
@@ -85,19 +107,22 @@ export async function createSubcategory(req, res) {
         if (!categoryId || !mongoose.isValidObjectId(categoryId)) {
             throw httpError(400, 'Category is required.');
         }
-        const category = await ItemCategory.findById(categoryId).select('_id');
+        const category = await ItemCategory.findById(categoryId).select('_id name');
         if (!category) throw httpError(400, 'Category was not found.');
-        const image = readImage(req.body?.image, { required: false });
-        const reservationQuantity = readReservationQuantity(req.body?.reservationQuantity);
-        const row = await ItemSubcategory.create({
-            categoryId,
-            name,
-            nameKey: nameKey(name),
-            imageData: image.imageData,
-            imageName: image.imageName,
-            reservationQuantity,
+        readImage(req.body?.image, { required: false });
+        readReservationQuantity(req.body?.reservationQuantity);
+        const held = await holdNewRecord(req, {
+            kind: 'subcategory',
+            title: name,
+            detail: category.name ? `Subcategory · ${category.name}` : 'Subcategory',
+            parentId: String(categoryId),
+            payload: req.body,
         });
-        res.status(201).json(presentSubcategory(row, null));
+        if (held) {
+            res.status(202).json(held);
+            return;
+        }
+        res.status(201).json(await storeSubcategory(req.body));
     } catch (error) {
         sendError(res, error);
     }

@@ -5,6 +5,7 @@ import InventoryItem from '../../models/inventory/InventoryItem.js';
 import ItemCategory from '../../models/inventory/ItemCategory.js';
 import ItemBrand from '../../models/inventory/ItemBrand.js';
 import { cleanName, httpError, requireName, sendError } from './http.js';
+import { holdNewRecord } from '../../utils/purchaseApproval.js';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -126,7 +127,7 @@ async function readContactBody(body) {
 
 async function requireVendor(id) {
     if (!mongoose.isValidObjectId(id)) throw httpError(404, 'Vendor was not found.');
-    const vendor = await InventoryVendor.findById(id).select('_id').lean();
+    const vendor = await InventoryVendor.findById(id).select('_id name').lean();
     if (!vendor) throw httpError(404, 'Vendor was not found.');
     return vendor;
 }
@@ -177,13 +178,30 @@ function isZohoContactId(value) {
     return String(value || '').startsWith('zoho-');
 }
 
+export async function storeVendorContact(vendorId, body) {
+    const vendor = await requireVendor(vendorId);
+    const payload = await readContactBody(body);
+    const saved = await InventoryVendorContact.create({ ...payload, vendorId: vendor._id, isPrimary: false });
+    const row = await InventoryVendorContact.findById(saved._id).lean();
+    return presentContact(row);
+}
+
 export async function createVendorContact(req, res) {
     try {
         const vendor = await requireVendor(req.params.id);
         const payload = await readContactBody(req.body);
-        const saved = await InventoryVendorContact.create({ ...payload, vendorId: vendor._id, isPrimary: false });
-        const row = await InventoryVendorContact.findById(saved._id).lean();
-        res.status(201).json(presentContact(row));
+        const held = await holdNewRecord(req, {
+            kind: 'vendorContact',
+            title: payload.name,
+            detail: vendor.name ? `Vendor contact · ${vendor.name}` : 'Vendor contact',
+            parentId: String(vendor._id),
+            payload: req.body,
+        });
+        if (held) {
+            res.status(202).json(held);
+            return;
+        }
+        res.status(201).json(await storeVendorContact(vendor._id, req.body));
     } catch (error) {
         sendError(res, error);
     }

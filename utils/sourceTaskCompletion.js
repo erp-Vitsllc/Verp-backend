@@ -27,6 +27,7 @@ import {
     combineSourceStatus,
     expiryFollowUpState,
     isDocumentExpiryRequest,
+    pendingVehicleServiceNotice,
     serviceStageState,
     sourceGateApplies,
 } from "./sourceTaskCompletionRules.js";
@@ -288,6 +289,7 @@ async function resolveStatus(action, task) {
             oldDocs: docs.old,
         });
     }
+    if (pendingVehicleServiceNotice(action)) return "Pending";
     if (type === "Vehicle Service Request") return loadServiceState(action);
     const recordStatus = await loadRecordStatus(action);
     return combineSourceStatus(recordStatus, action?.status);

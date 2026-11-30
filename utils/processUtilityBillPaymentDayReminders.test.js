@@ -7,8 +7,10 @@ import {
     entryMonthHasUnpaidBill,
     simCreatedBeforeBillMonth,
     unpaidMonthsSinceSimCreated,
+    entryMonthBillNotCreated,
     utilityTypeNoticeId,
     utilityTypePaymentMessage,
+    utilityVendorUnpaidMessage,
     previousCalendarMonthKey,
     previousMonthPayReminderDue,
     utilityMonthBillIsInZoho,
@@ -71,6 +73,30 @@ test('only the utility-type bell is a task, not each SIM or account', () => {
         }),
         false,
     );
+});
+
+test('please pay the bill is only when the bill was not created', () => {
+    assert.equal(entryMonthBillNotCreated([]), true);
+    assert.equal(entryMonthBillNotCreated([{ status: 'Rejected', amount: 50 }]), true);
+    assert.equal(entryMonthBillNotCreated([{ status: 'Approved', amount: 108.87 }]), false);
+    assert.equal(entryMonthBillNotCreated([{ status: 'Paid', amount: 50 }]), false);
+    assert.equal(
+        entryMonthBillNotCreated([{ status: 'Approved', amount: 108.87, zohoBillStatus: 'open' }]),
+        false,
+    );
+});
+
+test('an unpaid vendor payment is separate from a missing bill', () => {
+    const createdUnpaid = [{ status: 'Approved', amount: 108.87, zohoBillStatus: 'open' }];
+    assert.equal(entryMonthHasUnpaidBill(createdUnpaid), true);
+    assert.equal(entryMonthBillNotCreated(createdUnpaid), false);
+    assert.equal(entryMonthHasUnpaidBill([]), false);
+    assert.equal(
+        utilityVendorUnpaidMessage('SIM cards', '2026-07'),
+        'July vendor payment — SIM cards, vendor payment not paid',
+    );
+    assert.equal(utilityTypeNoticeId('SIM cards', 'vendor-unpaid'), 'utility-type:sim cards:vendor-unpaid');
+    assert.notEqual(utilityTypeNoticeId('SIM cards', 'vendor-unpaid'), utilityTypeNoticeId('SIM cards'));
 });
 
 test('the 1st notice is one per utility, not one per SIM number', () => {

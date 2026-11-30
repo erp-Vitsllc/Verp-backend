@@ -537,9 +537,10 @@ export const syncDashboardAction = async (data) => {
             if (isLeaveAttendanceTaskType(requestType)) {
                 await ensureOwnRequestTask(separateSaved, assignee);
             }
-            if (employeeWorkflowType(requestType)) {
+            if (employeeWorkflowType(requestType) || requestType === "Vehicle Service Request" || requestType === "Purchase Approval") {
                 await ensureEmployeeWorkflowTask(separateSaved, assignee, requestedByName, {
-                    lockRequester: fineInboxType,
+                    forceWorkflow: requestType === "Vehicle Service Request" || requestType === "Purchase Approval",
+                    lockRequester: fineInboxType || requestType === "Purchase Approval",
                 });
             }
             return;
@@ -641,11 +642,12 @@ export const syncDashboardAction = async (data) => {
             const fresh = await DashboardAction.findById(keptId);
             await ensureOwnRequestTask(fresh, assignee);
         }
-        if (keptId && employeeWorkflowType(requestType)) {
+        if (keptId && (employeeWorkflowType(requestType) || requestType === "Vehicle Service Request" || requestType === "Purchase Approval")) {
             const fresh = await DashboardAction.findById(keptId);
-            if (fresh && String(fresh.status || "") === "Pending") {
+            if (fresh && ["Pending", "On Hold"].includes(String(fresh.status || ""))) {
                 await ensureEmployeeWorkflowTask(fresh, assignee, requestedByName, {
-                    lockRequester: fineInboxType,
+                    forceWorkflow: requestType === "Vehicle Service Request" || requestType === "Purchase Approval",
+                    lockRequester: fineInboxType || requestType === "Purchase Approval",
                 });
             }
         }

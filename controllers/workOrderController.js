@@ -21,7 +21,7 @@ import {
     sendWorkOrderLpoNotFilledEmail,
 } from '../utils/sendWorkOrderLpoEmail.js';
 import { syncDashboardAction } from '../utils/syncDashboard.js';
-import { getDepartmentHOD } from '../utils/getDepartmentHOD.js';
+import { momCompletionIsDue, momRowIdOf } from '../utils/momRow.js';
 import { listedProjectTaskNumber, sendProjectCoordinatorTaskEmail } from '../utils/sendProjectTaskEmail.js';
 import { oneTaskNumber } from '../utils/taskNumberStore.js';
 import DashboardAction from '../models/DashboardAction.js';
@@ -76,16 +76,45 @@ function cleanText(value, max) {
         .slice(0, max);
 }
 
-function cleanMomRows(rows) {
+function cleanMomRows(rows, existing = []) {
     if (!Array.isArray(rows)) return [];
+    const prior = new Map((Array.isArray(existing) ? existing : []).map((row) => {
+        const plain = row?.toObject ? row.toObject() : row;
+        return [String(plain?.id || ''), plain];
+    }));
     return rows.slice(0, 100).map((row, index) => {
+        const id = cleanText(row?.id, 40) || `mom-${index + 1}`;
+        if (String(row?.kind || '').trim() === 'header') {
+            return {
+                id,
+                kind: 'header',
+                title: cleanText(row?.title || row?.taskName, 200),
+                taskName: '',
+                assigneeId: '',
+                assigneeName: '',
+                completionDate: '',
+                taskStatus: '',
+                pendingWithId: '',
+                pendingWithName: '',
+                rejectReason: '',
+            };
+        }
+        const previous = prior.get(id);
+        const taskStatus = ['pending', 'completed', 'rejected'].includes(previous?.taskStatus) ? previous.taskStatus : '';
+        const locked = taskStatus === 'pending' || taskStatus === 'completed';
         const date = cleanText(row?.completionDate, 10);
         return {
-            id: cleanText(row?.id, 40) || `mom-${index + 1}`,
+            id,
+            kind: '',
+            title: '',
             taskName: cleanText(row?.taskName, 200),
             assigneeId: cleanText(row?.assigneeId, 40),
             assigneeName: cleanText(row?.assigneeName, 160),
             completionDate: /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '',
+            taskStatus,
+            pendingWithId: locked ? cleanText(previous?.pendingWithId, 40) : cleanText(row?.pendingWithId, 40),
+            pendingWithName: locked ? cleanText(previous?.pendingWithName, 160) : cleanText(row?.pendingWithName, 160),
+            rejectReason: cleanText(previous?.rejectReason, 1000),
         };
     });
 }
@@ -567,23 +596,25 @@ async function ensureCoordinatorProjectTask(order) {
 
 async function ensureSalesKickOffTask(order, senderName) {
     if (!order?._id) return { emailed: false, message: '' };
-    const officer = await getDepartmentHOD('admincontroller');
-    const officerName = [officer?.firstName, officer?.lastName].filter(Boolean).join(' ').trim();
-    if (!officer?._id) {
+    const coordinator = await findProjectCoordinator();
+    const coordinatorName = [coordinator?.firstName, coordinator?.lastName].filter(Boolean).join(' ').trim()
+        || await projectCoordinatorName();
+    if (!coordinator?._id) {
         return {
             emailed: false,
-            message: 'Sales kick off was not assigned. No active Admin Officer is set on the flowchart.',
+            message: 'Kick off was not assigned. No active Project Coordinator is set on the flowchart.',
         };
     }
     const number = order.workOrderNo || 'this work order';
+    await alignOpenWorkOrderKickOffTasks(order._id);
     await syncDashboardAction({
         requestId: order._id,
         requestType: CHECKLIST_REQUEST,
-        assignedTo: officer._id,
+        assignedTo: coordinator._id,
         status: 'Pending',
         subjectName: order.customer || '',
-        requestedByName: senderName || '',
-        extra1: 'Sales kick off',
+        requestedByName: senderName || coordinatorName,
+        extra1: 'Kick off',
         extra2: number,
         extra3: JSON.stringify({
             checklistId: 'sales',
@@ -591,22 +622,22 @@ async function ensureSalesKickOffTask(order, senderName) {
         }),
     });
     const notice = {
-        extra1: 'Sales kick off',
-        extra2: `Sales kick off for ${number} is assigned to ${officerName || 'the admin officer'}.`,
-        subject: `${number}: sales kick off`,
-        message: `Sales kick off for ${number} is assigned to ${officerName || 'the admin officer'}.`,
+        extra1: 'Kick off',
+        extra2: `Kick off for ${number} is pending with ${coordinatorName || 'the project coordinator'}.`,
+        subject: `${number}: kick off`,
+        message: `Kick off for ${number} is pending with ${coordinatorName || 'the project coordinator'}.`,
     };
     try {
         const sent = await sendWorkOrderFollowUpEmail({
-            employee: officer,
+            employee: coordinator,
             notice,
             workOrderId: String(order._id),
             section: 'workflow',
         });
         return { emailed: Boolean(sent.emailed), message: sent.message || notice.message };
     } catch (error) {
-        console.error('Sales kick off email failed:', error);
-        return { emailed: false, message: 'Email could not be sent. The sales kick off task was still saved.' };
+        console.error('Kick off email failed:', error);
+        return { emailed: false, message: 'Email could not be sent. The kick off task was still saved.' };
     }
 }
 
@@ -1115,7 +1146,85 @@ function cleanBoqLine(row) {
     next.countryOfOrigin = cleanText(row?.countryOfOrigin, 120);
     const reservation = Number(row?.reservationQuantity);
     if (Number.isFinite(reservation) && reservation >= 0) next.reservationQuantity = reservation;
+    const clientKey = cleanBoqClientKey(row?.clientKey);
+    if (clientKey) next.clientKey = clientKey;
+    const rowHeight = cleanBoqRowHeight(row?.rowHeight);
+    if (rowHeight) next.rowHeight = rowHeight;
     return next;
+}
+
+const BOQ_LAYOUT_COLUMNS = [
+    'drag', 'category', 'subcategory', 'item', 'brand', 'modelNo', 'description',
+    'availableStock', 'quantity', 'unitPrice', 'total', 'vendorName', 'paymentTerms', 'actions',
+];
+
+function cleanBoqClientKey(value) {
+    const key = cleanText(value, 40);
+    return /^[a-z0-9-]{6,40}$/i.test(key) ? key : '';
+}
+
+function cleanBoqRowHeight(value) {
+    const height = Math.round(Number(value));
+    if (!Number.isFinite(height) || height < 28 || height > 720) return 0;
+    return height;
+}
+
+function cleanActualBoqLayout(raw) {
+    const source = raw?.columns && typeof raw.columns === 'object' ? raw.columns : {};
+    const columns = {};
+    BOQ_LAYOUT_COLUMNS.forEach((key) => {
+        const width = Math.round(Number(source[key]));
+        if (Number.isFinite(width) && width >= 24 && width <= 900) columns[key] = width;
+    });
+    const rowSource = raw?.rows && typeof raw.rows === 'object' && !Array.isArray(raw.rows) ? raw.rows : {};
+    const rows = {};
+    Object.entries(rowSource).slice(0, 800).forEach(([key, value]) => {
+        const id = cleanBoqClientKey(key);
+        const height = cleanBoqRowHeight(value);
+        if (id && height) rows[id] = height;
+    });
+    const savedAt = Number(raw?.savedAt);
+    const orderedHeights = (Array.isArray(raw?.orderedHeights) ? raw.orderedHeights : [])
+        .slice(0, 800)
+        .map((value) => cleanBoqRowHeight(value));
+    return {
+        columns,
+        rows,
+        orderedHeights,
+        savedAt: Number.isFinite(savedAt) && savedAt > 0 ? savedAt : Date.now(),
+    };
+}
+
+function cleanBoqRowStamps(raw) {
+    return (Array.isArray(raw) ? raw : []).slice(0, 800).map((row) => ({
+        key: cleanBoqClientKey(row?.key),
+        height: cleanBoqRowHeight(row?.height),
+    })).filter((row) => row.key);
+}
+
+function applyBoqRowStamps(tables, stamps) {
+    const list = Array.isArray(tables) ? tables : [];
+    const marks = cleanBoqRowStamps(stamps);
+    const byKey = new Map(marks.map((row) => [row.key, row]));
+    const flatCount = list.reduce((count, table) => count + (Array.isArray(table?.rows) ? table.rows.length : 0), 0);
+    const align = flatCount > 0 && flatCount === marks.length;
+    let index = 0;
+    return list.map((table) => {
+        const source = plainMixed(table) || {};
+        return {
+            ...source,
+            rows: (Array.isArray(source.rows) ? source.rows : []).map((raw) => {
+                const row = plainMixed(raw) || {};
+                const stamp = (row.clientKey && byKey.get(row.clientKey)) || (align ? marks[index] : null);
+                index += 1;
+                if (!stamp?.key) return row;
+                const next = { ...row, clientKey: stamp.key };
+                if (stamp.height) next.rowHeight = stamp.height;
+                else delete next.rowHeight;
+                return next;
+            }),
+        };
+    });
 }
 
 const REQUIRED_BOQ_COLUMNS = [
@@ -1162,7 +1271,13 @@ function cleanBoqTables(raw) {
         rows: (Array.isArray(table?.rows) ? table.rows : []).slice(0, 400).map((row) => {
             if (row?.kind === 'header') {
                 const title = cleanText(row?.title, 120);
-                return title ? { kind: 'header', title } : null;
+                if (!title) return null;
+                const header = { kind: 'header', title };
+                const clientKey = cleanBoqClientKey(row?.clientKey);
+                if (clientKey) header.clientKey = clientKey;
+                const rowHeight = cleanBoqRowHeight(row?.rowHeight);
+                if (rowHeight) header.rowHeight = rowHeight;
+                return header;
             }
             return cleanBoqLine(row);
         }).filter(Boolean),
@@ -1261,6 +1376,7 @@ async function saveActualBoq(req, res, order, actorName) {
         decidedByName: '',
         decidedAt: null,
         updates: Array.isArray(order.actualBoq?.updates) ? order.actualBoq.updates : [],
+        tableLayout: order.actualBoq?.tableLayout || null,
     };
     order.markModified('actualBoq');
     await order.save();
@@ -1274,10 +1390,10 @@ async function saveActualBoq(req, res, order, actorName) {
     const notice = submitting
         ? (pendingNewItems
             ? {
-                extra1: `Approve the actual BOQ on ${order.workOrderNo}`,
-                extra2: `${actorName} added a new item. Approve that item on Item Master first, then approve the actual BOQ.`,
-                subject: `${order.workOrderNo}: actual BOQ approval`,
-                message: `New items are pending for ${purchaserName}. Approve them on Item Master before the actual BOQ.`,
+                extra1: `Approve each new item on ${order.workOrderNo}`,
+                extra2: `${actorName} submitted ${pendingNewItems} new item${pendingNewItems === 1 ? '' : 's'} on the actual BOQ. Approve or reject each item on its own. There is no approval for all of them together.`,
+                subject: `${order.workOrderNo}: new item approval`,
+                message: `${pendingNewItems} new item${pendingNewItems === 1 ? ' is' : 's are'} pending for ${purchaserName}. Each one is approved or rejected on its own.`,
             }
             : {
                 extra1: `Approve the actual BOQ on ${order.workOrderNo}`,
@@ -1655,7 +1771,7 @@ function boqItemKey(row) {
         .join('|');
 }
 
-const PURCHASER_NEW_ITEM_MESSAGE = 'purchasor have a task on itemmaster new item is added approve that first';
+const PURCHASER_NEW_ITEM_MESSAGE = 'Approve or reject each new item on its own. The actual BOQ can be approved after every new item is decided.';
 
 function boqLines(tables) {
     const lines = [];
@@ -2055,7 +2171,6 @@ export const listBoqNewItems = async (req, res) => {
     try {
         const officer = await findPurchaseOfficer();
         const isOfficer = isJwtSystemSuperUser(req.user) || actorIsPurchaseOfficer(req, officer);
-        if (!isOfficer) return res.status(200).json({ isPurchaseOfficer: false, items: [] });
         const orders = await WorkOrder.find({ 'actualBoq.status': 'pending' })
             .select('workOrderNo actualBoq.tables')
             .lean();
@@ -2071,7 +2186,7 @@ export const listBoqNewItems = async (req, res) => {
                 items.push(presentBoqNewItem(order, row, itemKey));
             });
         });
-        return res.status(200).json({ isPurchaseOfficer: true, items });
+        return res.status(200).json({ isPurchaseOfficer: isOfficer, items });
     } catch (error) {
         console.error('BOQ new items failed:', error);
         return res.status(500).json({ message: 'Could not load new items' });
@@ -2119,7 +2234,11 @@ export const decideBoqNewItem = async (req, res) => {
             })).filter((table) => (table.rows || []).some((row) => row?.kind !== 'header'));
             order.markModified('actualBoq');
             await order.save();
-            return res.status(200).json({ message: 'Item rejected', status: 'rejected' });
+            return res.status(200).json({
+                message: 'Item rejected',
+                status: 'rejected',
+                workOrder: await presentedForViewer(order, req),
+            });
         }
         let draft = null;
         if (req.body?.item) {
@@ -2170,6 +2289,7 @@ export const decideBoqNewItem = async (req, res) => {
             message: decision === 'approve' ? 'Item approved' : 'BOQ updated',
             status: decision === 'approve' ? 'approved' : 'pending',
             item: presentBoqNewItem(order, savedRow, itemKey),
+            workOrder: await presentedForViewer(order, req),
         });
     } catch (error) {
         console.error('BOQ new item decision failed:', error);
@@ -2707,6 +2827,7 @@ function salesChecklistId(action) {
 
 async function salesKickOffAction(order) {
     if (!order?._id) return null;
+    await alignOpenWorkOrderKickOffTasks(order._id);
     const actions = await DashboardAction.find({
         requestId: order._id,
         requestType: CHECKLIST_REQUEST,
@@ -2714,9 +2835,10 @@ async function salesKickOffAction(order) {
         .select('status extra1 extra3 assignedTo actionedDate')
         .sort({ createdAt: -1 })
         .lean();
-    const matches = actions.filter((row) => (
-        salesChecklistId(row) === 'sales' || String(row.extra1 || '').trim() === 'Sales kick off'
-    ));
+    const matches = actions.filter((row) => {
+        const label = String(row.extra1 || '').trim();
+        return salesChecklistId(row) === 'sales' || label === 'Kick off' || label === 'Sales kick off';
+    });
     return matches.find((row) => row.status === 'Pending') || matches[0] || null;
 }
 
@@ -3095,8 +3217,8 @@ export const createWorkOrder = async (req, res) => {
                         emailSent = Boolean(kickoff.emailed);
                         emailMessage = kickoff.message || '';
                     } catch (error) {
-                        console.error('Sales kick off task was not created:', error);
-                        emailMessage = 'The work order was created. The sales kick off task could not be assigned.';
+                        console.error('Kick off task was not created:', error);
+                        emailMessage = 'The work order was created. The kick off task could not be assigned.';
                     }
                 }
                 if (!intentDraft && lpoMode === 'not_required') {
@@ -3373,20 +3495,60 @@ export const applyWorkOrderQuotationChanges = async (req, res) => {
     }
 };
 
+async function momActionIds(order, rowId = '') {
+    if (!order?._id) return [];
+    const actions = await DashboardAction.find({
+        requestId: order._id,
+        requestType: MOM_REQUEST,
+        status: { $in: ['Pending', 'On Hold'] },
+    }).select('_id extra3');
+    return actions
+        .filter((action) => (rowId ? momRowIdOf(action) === rowId : !momRowIdOf(action)))
+        .map((action) => action._id);
+}
+
 async function closeMomNotice(order, status, comment) {
-    if (!order?._id) return;
+    const ids = await momActionIds(order);
+    if (!ids.length) return [];
     await DashboardAction.updateMany(
-        { requestId: order._id, requestType: MOM_REQUEST, status: 'Pending' },
+        { _id: { $in: ids } },
         { $set: { status, actionedDate: new Date(), comment: comment || '' } },
     );
+    return ids;
+}
+
+async function closeMomRowNotice(order, rowId, status, comment, actorName) {
+    const ids = await momActionIds(order, rowId);
+    if (!ids.length) return;
+    await DashboardAction.updateMany(
+        { _id: { $in: ids } },
+        { $set: { status, actionedDate: new Date(), comment: comment || '' } },
+    );
+    await finishWorkflowTasksForActions(ids, {
+        taskStatus: status === 'Approved' ? 'Completed' : status === 'Rejected' ? 'Rejected' : 'Cancelled',
+        event: status === 'Approved' ? 'Approved' : status === 'Rejected' ? 'Rejected' : 'Cancelled',
+        detail: comment || '',
+        actorName: actorName || '',
+    });
+}
+
+async function closeRemovedMomRows(order, previous, actorName) {
+    const kept = new Set((order?.mom || []).map((row) => String(row?.id || '')));
+    for (const row of previous || []) {
+        if (row?.taskStatus !== 'pending') continue;
+        const id = String(row.id || '');
+        if (!id || kept.has(id)) continue;
+        await closeMomRowNotice(order, id, 'Dismissed', 'MOM task removed', actorName);
+    }
 }
 
 async function markMomProjectTask(orderId) {
-    const action = await DashboardAction.findOne({
+    const actions = await DashboardAction.find({
         requestId: orderId,
         requestType: MOM_REQUEST,
         status: 'Pending',
-    }).select('_id').lean();
+    }).select('_id extra3').lean();
+    const action = actions.find((row) => !momRowIdOf(row));
     if (!action?._id) return;
     const task = await TaskManagerTask.findOne({
         sourceDashboardActionId: action._id,
@@ -3398,7 +3560,7 @@ async function markMomProjectTask(orderId) {
 }
 
 function storeMomRows(order, raw) {
-    order.mom = cleanMomRows(raw);
+    order.mom = cleanMomRows(raw, order.mom);
     order.momReady = true;
     order.markModified('mom');
 }
@@ -3424,8 +3586,8 @@ async function submitMom(req, res, order, actorName) {
         order.momDecidedAt = new Date();
         order.momReason = '';
         await order.save();
-        await closeMomNotice(order, 'Approved', 'MOM approved by the project manager');
-        await finishEmployeeWorkflowTasks(order._id, MOM_REQUEST, {
+        const closedIds = await closeMomNotice(order, 'Approved', 'MOM approved by the project manager');
+        await finishWorkflowTasksForActions(closedIds, {
             taskStatus: 'Completed',
             event: 'Approved',
             detail: 'MOM approved.',
@@ -3500,8 +3662,8 @@ async function decideMom(req, res, order, actorName) {
     order.momDecidedAt = new Date();
     await order.save();
     const closed = decision === 'approve' ? 'Approved' : 'Rejected';
-    await closeMomNotice(order, closed, reason || 'MOM approved');
-    await finishEmployeeWorkflowTasks(order._id, MOM_REQUEST, {
+    const closedIds = await closeMomNotice(order, closed, reason || 'MOM approved');
+    await finishWorkflowTasksForActions(closedIds, {
         taskStatus: decision === 'approve' ? 'Completed' : 'Rejected',
         event: closed,
         detail: decision === 'approve' ? 'MOM approved.' : reason,
@@ -3514,6 +3676,142 @@ async function decideMom(req, res, order, actorName) {
     });
 }
 
+function momRowsSnapshot(order) {
+    return (order?.mom || []).map((row) => (row?.toObject ? row.toObject() : { ...row }));
+}
+
+function findMomTask(order, rowId) {
+    return (order?.mom || []).find((row) => String(row?.id || '') === rowId && String(row?.kind || '') !== 'header') || null;
+}
+
+async function completeMomRow(req, res, order, actorName) {
+    const rowId = cleanText(req.body?.completeMomRow, 40);
+    if (!rowId) return res.status(400).json({ message: 'Choose a MOM task to complete' });
+    const previous = momRowsSnapshot(order);
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'mom')) storeMomRows(order, req.body.mom);
+    const row = findMomTask(order, rowId);
+    if (!row?.taskName) return res.status(400).json({ message: 'Add a name before completing this MOM task' });
+    if (!momCompletionIsDue(row.completionDate, dubaiDateKey())) {
+        return res.status(400).json({ message: 'Complete is available on the completion date.' });
+    }
+    if (row.taskStatus === 'pending') {
+        return res.status(400).json({ message: 'This task is already waiting for the project manager' });
+    }
+    if (row.taskStatus === 'completed') {
+        return res.status(400).json({ message: 'This task is already completed' });
+    }
+    const manager = await findProjectManager();
+    if (!manager?._id) {
+        return res.status(400).json({ message: 'Assign an active Project Manager on the flowchart before completing this task.' });
+    }
+    const managerName = [manager.firstName, manager.lastName].filter(Boolean).join(' ').trim() || 'the project manager';
+    row.taskStatus = 'pending';
+    row.rejectReason = '';
+    row.pendingWithId = String(manager._id);
+    row.pendingWithName = managerName;
+    order.markModified('mom');
+    await order.save();
+    await closeRemovedMomRows(order, previous, actorName);
+    const number = order.workOrderNo || 'this work order';
+    const notice = {
+        extra1: row.taskName,
+        extra2: `${actorName} asked you to approve completion of ${row.taskName} on ${number}.`,
+        subject: `${number}: MOM completion`,
+        message: `Approve completion of ${row.taskName} on ${number}.`,
+    };
+    await syncDashboardAction({
+        requestId: order._id,
+        requestType: MOM_REQUEST,
+        assignedTo: manager._id,
+        status: 'Pending',
+        subjectName: order.customer || '',
+        requestedByName: actorName,
+        extra1: notice.extra1,
+        extra2: notice.extra2,
+        extra3: JSON.stringify({
+            momRowId: rowId,
+            path: workOrderDetailsPath(order._id, 'mom'),
+        }),
+    });
+    let emailMessage = `${row.taskName} is waiting for ${managerName}.`;
+    try {
+        const sent = await sendWorkOrderFollowUpEmail({
+            employee: manager,
+            notice,
+            workOrderId: String(order._id),
+            section: 'mom',
+        });
+        emailMessage = sent.message || emailMessage;
+    } catch (error) {
+        console.error('MOM completion email failed:', error);
+        emailMessage = 'Email could not be sent. The approval was still saved.';
+    }
+    return res.status(200).json({
+        workOrder: await presentedForViewer(order, req),
+        emailMessage,
+        momSaved: true,
+    });
+}
+
+async function decideMomRow(req, res, order, actorName) {
+    const allowed = await isProjectManager(req) || isJwtSystemSuperUser(req.user);
+    if (!allowed) return res.status(403).json({ message: 'Only the project manager can approve this MOM task' });
+    const rowId = cleanText(req.body?.momRowId, 40);
+    const row = findMomTask(order, rowId);
+    if (!row || row.taskStatus !== 'pending') {
+        return res.status(400).json({ message: 'This MOM task is not waiting for approval' });
+    }
+    const decision = req.body?.decideMomRow === 'reject' ? 'reject' : 'approve';
+    const reason = cleanText(req.body?.rejectReason, 1000);
+    if (decision === 'reject' && !reason) {
+        return res.status(400).json({ message: 'A reason is required to reject this MOM task' });
+    }
+    if (decision === 'approve') {
+        row.taskStatus = 'completed';
+        row.pendingWithId = '';
+        row.pendingWithName = 'Completed';
+        row.rejectReason = '';
+    } else {
+        row.taskStatus = 'rejected';
+        row.rejectReason = reason;
+    }
+    order.markModified('mom');
+    await order.save();
+    await closeMomRowNotice(
+        order,
+        rowId,
+        decision === 'approve' ? 'Approved' : 'Rejected',
+        decision === 'approve' ? 'MOM task completed.' : reason,
+        actorName,
+    );
+    return res.status(200).json({
+        workOrder: await presentedForViewer(order, req),
+        emailMessage: decision === 'approve' ? 'MOM task completed.' : '',
+        momSaved: true,
+    });
+}
+
+async function saveActualBoqLayout(req, res, order) {
+    const layout = cleanActualBoqLayout(req.body?.actualBoqLayout);
+    if (!order.actualBoq) {
+        order.actualBoq = { status: '', tables: [], updates: [], tableLayout: null };
+    }
+    if (Array.isArray(order.actualBoq.tables) && order.actualBoq.tables.length) {
+        order.actualBoq.tables = applyBoqRowStamps(order.actualBoq.tables, req.body?.actualBoqLayout?.mainRows);
+    }
+    const updates = Array.isArray(order.actualBoq.updates) ? order.actualBoq.updates : [];
+    for (let index = updates.length - 1; index >= 0; index -= 1) {
+        if (updates[index]?.status === 'approved') continue;
+        updates[index].tables = applyBoqRowStamps(updates[index].tables, req.body?.actualBoqLayout?.updateRows);
+        order.actualBoq.updates = updates;
+        break;
+    }
+    order.actualBoq.tableLayout = layout;
+    order.markModified('actualBoq');
+    await order.save();
+    return res.status(200).json({ workOrder: await presentedForViewer(order, req) });
+}
+
 export const updateWorkOrder = async (req, res) => {
     try {
         const { id } = req.params;
@@ -3523,6 +3821,9 @@ export const updateWorkOrder = async (req, res) => {
         const order = await WorkOrder.findById(id);
         if (!order) return res.status(404).json({ message: 'Work order was not found' });
         const actorName = cleanText(req.user?.name, 120) || 'An employee';
+        if (req.body?.saveActualBoqLayout) {
+            return saveActualBoqLayout(req, res, order);
+        }
         if (req.body?.saveActualBoqDraft || req.body?.submitActualBoq) {
             return saveActualBoq(req, res, order, actorName);
         }
@@ -3538,11 +3839,13 @@ export const updateWorkOrder = async (req, res) => {
         if (req.body?.completeSalesKickOff) return completeSalesKickOff(req, res, order, actorName);
         if (req.body?.submitMom) return submitMom(req, res, order, actorName);
         if (req.body?.decideMom) return decideMom(req, res, order, actorName);
+        if (req.body?.completeMomRow) return completeMomRow(req, res, order, actorName);
+        if (req.body?.decideMomRow) return decideMomRow(req, res, order, actorName);
         if (Object.prototype.hasOwnProperty.call(req.body || {}, 'mom')) {
-            order.mom = cleanMomRows(req.body.mom);
-            order.momReady = true;
-            order.markModified('mom');
+            const previous = momRowsSnapshot(order);
+            storeMomRows(order, req.body.mom);
             await order.save();
+            await closeRemovedMomRows(order, previous, actorName);
             return res.status(200).json({ workOrder: await presentedForViewer(order, req) });
         }
         if (req.body?.createMaterialRequest) {

@@ -9,6 +9,7 @@ import { listErpVendorZohoBills, pendingErpBillCounts } from '../../utils/erpVen
 import { withZohoOrganization } from '../../utils/zohoOrgContext.js';
 import { presentContact, withSinglePrimary } from './vendorContacts.js';
 import { cleanName, httpError, listLimit, nameKey, sendError } from './http.js';
+import { holdNewRecord } from '../../utils/purchaseApproval.js';
 import { escapeRegex } from '../../utils/regexHelper.js';
 
 const STATUSES = ['Active', 'Inactive'];
@@ -453,18 +454,33 @@ async function saveModalPrimaryContact(vendorId, edits) {
     });
 }
 
+export async function storeVendor(body) {
+    const fields = await vendorFromZoho(body?.zohoContactId);
+    const vendorCode = await allocateVendorCode();
+    const edits = readVendorEdits({ ...body, vendorCode }, { ...fields, vendorCode });
+    const saved = await InventoryVendor.create({
+        ...fields,
+        ...edits,
+        zohoContactId: fields.zohoContactId,
+    });
+    await saveModalPrimaryContact(saved._id, edits);
+    return presentVendor(saved);
+}
+
 export async function createVendor(req, res) {
     try {
         const fields = await vendorFromZoho(req.body?.zohoContactId);
-        const vendorCode = await allocateVendorCode();
-        const edits = readVendorEdits({ ...req.body, vendorCode }, { ...fields, vendorCode });
-        const saved = await InventoryVendor.create({
-            ...fields,
-            ...edits,
-            zohoContactId: fields.zohoContactId,
+        const held = await holdNewRecord(req, {
+            kind: 'vendor',
+            title: fields.name || 'Vendor',
+            detail: 'Vendor',
+            payload: req.body,
         });
-        await saveModalPrimaryContact(saved._id, edits);
-        res.status(201).json(presentVendor(saved));
+        if (held) {
+            res.status(202).json(held);
+            return;
+        }
+        res.status(201).json(await storeVendor(req.body));
     } catch (error) {
         if (error?.code === 11000) {
             sendError(res, duplicateVendorMessage(error));

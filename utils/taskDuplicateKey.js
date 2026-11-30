@@ -100,6 +100,10 @@ export function activityLane(requestType, extra3) {
         const id = String(meta?.checklistId || "").trim();
         return id ? `checklist:${id}` : "";
     }
+    if (type === "Work Order MOM") {
+        const id = String(meta?.momRowId || "").trim();
+        return id ? `mom:${id}` : "";
+    }
     return "";
 }
 
@@ -110,6 +114,7 @@ export function activityExtra3Lock(requestType, extra3) {
     const type = String(requestType || "");
     if (type === "Vehicle Disposition Request" || type === "Vehicle Inspection") return raw;
     if (type === "Work Order Checklist" && activityLane(type, raw)) return raw;
+    if (type === "Work Order MOM" && activityLane(type, raw)) return raw;
     if (type === "Vehicle Service Request" && activityLane(type, raw)) return raw;
     return "";
 }
