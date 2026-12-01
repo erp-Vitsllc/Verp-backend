@@ -137,6 +137,7 @@ describe('buildOffDayWorkInboxItems', () => {
                 punch('2026-10-24'),
                 punch('2026-10-22', { flexibleOtStatus: 'approved', flexibleOtApprovedHours: 9 }),
                 punch('2026-10-25', { employeeMongoId: 'e1', statusKey: 'sick_leave', _id: 'sick' }),
+                punch('2026-10-18', { offDayWorkNoticeDismissed: true, _id: 'dismissed-sunday' }),
             ],
             employees,
             holidays,

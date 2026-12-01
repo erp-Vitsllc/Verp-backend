@@ -23,6 +23,7 @@ import {
     salaryEnrollmentWaitingMessage,
 } from '../../utils/salaryEnrollmentApprovalNotify.js';
 import { SALARY_DMF_REQUEST_TYPE, salaryMonthBellStillOpen } from '../../utils/salaryDmfApproval.js';
+import { SALARY_MONTH_OPEN, syncSalaryMonthOpenTasks } from '../../utils/salaryMonthOpenTasks.js';
 import { syncPendingHrSalarySlotBells, syncSalaryMonthRoleBells } from '../../utils/salaryDmfNotify.js';
 import { isPendingEnrollmentReminder, syncPendingSalaryEnrollmentTasks } from '../../utils/syncPendingSalaryEnrollmentTasks.js';
 import { omitEnrollmentTaskDuplicates } from '../../utils/pendingEnrollmentReminder.js';
@@ -230,13 +231,16 @@ export const getPendingSalaryDashboardInbox = async (req, res) => {
         await syncSalaryMonthRoleBells();
         await syncPendingHrSalarySlotBells();
         await syncPendingSalaryEnrollmentTasks();
+        await syncSalaryMonthOpenTasks().catch((error) => {
+            console.error('Salary month tasks:', error?.message || error);
+        });
         const deletedKeys = new Set(await listDeletedNoticeKeys());
         const items = [];
 
         if (assigneeClauses.length > 0) {
             const rows = await DashboardAction.find({
                 status: 'Pending',
-                requestType: { $in: [SALARY_ENROLLMENT_REQUEST_TYPE, SALARY_DMF_REQUEST_TYPE] },
+                requestType: { $in: [SALARY_ENROLLMENT_REQUEST_TYPE, SALARY_DMF_REQUEST_TYPE, SALARY_MONTH_OPEN] },
                 $or: assigneeClauses,
             })
                 .sort({ requestedDate: -1 })
@@ -261,10 +265,12 @@ export const getPendingSalaryDashboardInbox = async (req, res) => {
             const liveById = { ...profileById, ...monthDmfById };
             const reminderRows = [];
             const slotRows = [];
+            const monthOpenRows = [];
             const linkedRows = [];
             for (const da of rows) {
                 if (isPendingEnrollmentReminder(da)) reminderRows.push(da);
                 else if (isSalarySlotNotice(da)) slotRows.push(da);
+                else if (String(da.requestType || '') === SALARY_MONTH_OPEN) monthOpenRows.push(da);
                 else linkedRows.push(da);
             }
             const slotIds = slotRows.map((row) => String(row.requestId || '')).filter(Boolean);
@@ -277,6 +283,7 @@ export const getPendingSalaryDashboardInbox = async (req, res) => {
             const liveRows = [
                 ...reminderRows,
                 ...slotRows,
+                ...monthOpenRows,
                 ...(await purgeOrphanDashboardActionRows(linkedRows, liveById)),
             ];
 
@@ -308,6 +315,10 @@ export const getPendingSalaryDashboardInbox = async (req, res) => {
                         if (da._id) idsToDismiss.push(da._id);
                         continue;
                     }
+                    actionableRows.push(da);
+                    continue;
+                }
+                if (type === SALARY_MONTH_OPEN) {
                     actionableRows.push(da);
                     continue;
                 }

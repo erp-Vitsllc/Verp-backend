@@ -210,23 +210,57 @@ async function reviseExistingItem(source, identity, quantity, price, itemName) {
         itemOptionId: optionId,
         brandId: identity.brandId,
     });
-    const saved = await InventoryItem.findByIdAndUpdate(
-        source._id,
-        {
-            $set: {
-                categoryId: identity.categoryId,
-                subcategoryId: identity.subcategoryId,
-                brandId: identity.brandId,
-                itemOptionId: optionId,
-                modelNumber,
-                description,
-                lastStockPrice: price,
-            },
-            $inc: { availableQuantity: quantity },
+    const inc = Math.round(Number(quantity) * 100) / 100;
+    if (!Number.isFinite(inc)) throw httpError(400, 'Quantity must be a valid amount.');
+    const update = {
+        $set: {
+            categoryId: identity.categoryId,
+            subcategoryId: identity.subcategoryId,
+            brandId: identity.brandId,
+            itemOptionId: optionId,
+            modelNumber,
+            description,
+            lastStockPrice: price,
         },
-        { new: true, runValidators: true },
-    ).populate(STOCK_POPULATE).lean();
-    if (!saved) throw httpError(404, 'Item was not found.');
+    };
+    if (inc !== 0) update.$inc = { availableQuantity: inc };
+    const query = { _id: source._id };
+    if (inc < 0) query.availableQuantity = { $gte: Math.round(-inc * 100) / 100 };
+    const saved = await InventoryItem.findOneAndUpdate(query, update, { new: true, runValidators: true })
+        .populate(STOCK_POPULATE)
+        .lean();
+    if (!saved) {
+        throw httpError(
+            inc < 0 ? 400 : 404,
+            inc < 0
+                ? 'This bill cannot be edited because available stock is lower than the quantity being removed.'
+                : 'Item was not found.',
+        );
+    }
+    return saved;
+}
+
+const BILL_EDIT_STOCK_ERROR = 'This bill cannot be edited because available stock is lower than the quantity being removed.';
+
+export async function adjustBilledItemStock(itemId, body = {}, quantityDelta = 0, { updatePrice = true } = {}) {
+    if (!mongoose.isValidObjectId(itemId)) throw httpError(404, 'Item was not found.');
+    const delta = Math.round(Number(quantityDelta) * 100) / 100;
+    if (!Number.isFinite(delta)) throw httpError(400, 'Quantity must be a valid amount.');
+    const source = await InventoryItem.findById(itemId).lean();
+    if (!source) throw httpError(404, 'Item was not found.');
+    const identity = readIdentity(body, source);
+    const price = updatePrice ? readAmount(body?.price, 'Price') : Number(source.lastStockPrice) || 0;
+    if (body?.keepItem && !sameIdentity(identity, source)) {
+        return reviseExistingItem(source, identity, delta, price, body.itemName);
+    }
+    const update = {};
+    if (updatePrice) update.$set = { lastStockPrice: price };
+    if (delta !== 0) update.$inc = { availableQuantity: delta };
+    if (!update.$set && !update.$inc) return source;
+    const query = { _id: source._id };
+    if (delta < 0) query.availableQuantity = { $gte: Math.round(-delta * 100) / 100 };
+    const saved = await InventoryItem.findOneAndUpdate(query, update, { new: true, runValidators: true }).lean();
+    if (!saved) throw httpError(400, BILL_EDIT_STOCK_ERROR);
     return saved;
 }
 

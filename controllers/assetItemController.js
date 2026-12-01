@@ -49,6 +49,7 @@ import {
     isFleetHandoverTrackingViewerRole,
     closeFleetHandoverDashboardActions,
     healNoChangeHandoverHrSkip,
+    restoreMissingFleetHandoverNotices,
     markHandoverLifecycleOnHistory,
     HANDOVER_LIFECYCLE,
     buildFleetHandoverDisplayLabels,
@@ -20716,6 +20717,7 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
                 requestType: 'Vehicle Service Request',
                 extra3: { $regex: '"adminOfficerServiceTrack"\\s*:\\s*true', $options: 'i' },
             });
+            assigneeClauses.push({ requestType: 'Vehicle Access Fuel Reminder' });
         }
         if (isAccountsRoleHolder) {
             // Cash oil Make Payment / quote — keep visible for flowchart Accounts even if
@@ -20803,7 +20805,9 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
             await healStaleOilServicePendingDashboardActions();
         }
         if (scope !== 'tools') {
-            await scheduleInboxMaintenance(() => syncVehicleAccessFuelReminder());
+            await syncVehicleAccessFuelReminder().catch((err) => {
+                console.error('[VehicleFuel] access fuel reminder sync failed:', err?.message || err);
+            });
         }
         // Admin Officer bell: one notice per service the fleet list still shows as Pending,
         // from create/initiate until that service is completed.
@@ -20812,6 +20816,9 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
         }
         // Accounts bell (including skipSync sidebar loads): put Make Payment tasks back
         // before the inbox query, so open Make Payment cards show for the current Accounts person.
+        if (scope === 'vehicle') {
+            await restoreMissingFleetHandoverNotices();
+        }
         if (isAccountsRoleHolder && scope !== 'tools') {
             await restoreMissingOilAccountsMakePaymentNotifications();
             const { restoreMissingShopMakePaymentNotifications } = await import(
@@ -20839,6 +20846,13 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
         }
 
         let dashboardPendingItems = await DashboardAction.find(match).sort({ requestedDate: -1 }).limit(200).lean();
+        if (scope === 'vehicle' && dashboardPendingItems.length) {
+            import('../utils/ensureOpenNoticeTasks.js')
+                .then(({ ensureOpenNoticeTasks }) => ensureOpenNoticeTasks(dashboardPendingItems))
+                .catch((error) => {
+                    console.warn('[vehicle notice tasks]', error?.message || error);
+                });
+        }
         if (scope !== 'tools') {
             try {
                 const { dropStaleVehicleWarrantyExpiryInboxRows } = await import(

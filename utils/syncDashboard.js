@@ -22,6 +22,7 @@ import {
     pushTaskHistory,
     requesterNameForActor,
 } from "./employeeWorkflowTask.js";
+import { ensureOpenNoticeTasks } from "./ensureOpenNoticeTasks.js";
 
 function rowMeta(extra3) {
     if (!extra3) return null;
@@ -549,6 +550,9 @@ export const syncDashboardAction = async (data) => {
                     lockRequester: fineInboxType || purchaserWorkflow(requestType) || requestType === "Inventory Bill Draft",
                 });
             }
+            await ensureOpenNoticeTasks([separateSaved]).catch((error) => {
+                console.warn("[notice task]", error?.message || error);
+            });
             return;
         }
 
@@ -656,6 +660,11 @@ export const syncDashboardAction = async (data) => {
                     lockRequester: fineInboxType || purchaserWorkflow(requestType) || requestType === "Inventory Bill Draft",
                 });
             }
+        }
+        if (keptId) {
+            await ensureOpenNoticeTasks([{ _id: keptId, ...updateDoc }]).catch((error) => {
+                console.warn("[notice task]", error?.message || error);
+            });
         }
 
     } catch (error) {

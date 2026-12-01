@@ -64,6 +64,26 @@ test("the current attendance hand is the task assignee", () => {
     }), "raseel");
 });
 
+test("a fleet handover stays on the vehicle module", () => {
+    assert.equal(
+        moduleForRequestType(
+            "Asset Assignment",
+            'VEGA-VHCL-009 — SUNNY {"isFleetVehicle":true,"handoverViewerRole":"actor"}',
+        ).module,
+        "vehicle",
+    );
+    assert.equal(moduleForRequestType("Asset Assignment", "Toolbox").module, "tools");
+    assert.equal(moduleForRequestType("Vehicle Service Request").module, "vehicle");
+    assert.equal(
+        moduleForRequestType(
+            "Purchase Approval",
+            '{"path":"/inventory/item-master?tab=brand&approval=pending&recordId=abc"}',
+        ).path,
+        "/inventory/item-master?tab=brand&approval=pending&recordId=abc",
+    );
+    assert.equal(moduleForRequestType("Inventory Bill Draft").path, "/inventory/bills");
+});
+
 test("leave stays on leave, and attendance requests stay on attendance", () => {
     assert.equal(moduleForRequestType("Employee Leave Request").module, "leave");
     assert.equal(moduleForRequestType("Attendance Leave Request").module, "attendance");

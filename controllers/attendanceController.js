@@ -28,8 +28,10 @@ import {
     repairBlankNonWorkingRows,
     restoreClearedAttendance,
 } from '../utils/attendanceNonWorkingDay.js';
-import { loadOffDayWorkInboxItems } from '../utils/offDayWorkNotice.js';
+import { loadOffDayWorkInboxItems, OFF_DAY_WORK_REQUEST_TYPE } from '../utils/offDayWorkNotice.js';
 import { ensureAttendanceRequestTasks } from '../utils/ensureOpenLeaveAttendanceTasks.js';
+import { closeLeaveAttendanceRequest } from '../utils/ensureRequestTask.js';
+import DashboardAction from '../models/DashboardAction.js';
 import { isNextDayPresentMark, nonHrMarkableDateKeys } from '../utils/nonHrMarkWindow.js';
 import { attendanceMarkRoute, yellowMarkHours } from '../utils/attendanceMarkPolicy.js';
 import {
@@ -3957,6 +3959,81 @@ export async function getAttendancePendingInbox(req, res) {
     } catch (error) {
         console.error('[getAttendancePendingInbox]', error);
         return res.status(500).json({ message: error.message || 'Failed to fetch pending attendance.' });
+    }
+}
+
+function viewerIsAttendanceAdmin(user) {
+    return Boolean(
+        user?.isAdmin
+        || ['Admin', 'CEO', 'Director', 'General Manager'].includes(String(user?.role || '')),
+    );
+}
+
+/**
+ * POST /api/Attendance/dashboard/off-day-work/dismiss
+ * Removes one Sunday, weekly off, or holiday work notification and closes its task.
+ * Body: { id } — attendance id for that day only.
+ */
+export async function dismissOffDayWorkNotice(req, res) {
+    try {
+        if (mongoose.connection.readyState !== 1) {
+            return res.status(503).json({ message: 'Database not connected.' });
+        }
+
+        const actor = await resolveLinkedEmployee(req);
+        if (!actor) {
+            return res.status(404).json({ message: 'No linked employee profile found for this user.' });
+        }
+
+        const id = String(req.body?.id || req.body?.attendanceId || '').trim();
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ message: 'Attendance day is required.' });
+        }
+
+        const row = await Attendance.findById(id)
+            .select('_id employeeMongoId date offDayWorkNoticeDismissed')
+            .lean();
+        if (!row) {
+            return res.status(404).json({ message: 'Attendance day not found.' });
+        }
+
+        const employee = row.employeeMongoId
+            ? await EmployeeBasic.findById(row.employeeMongoId).select('primaryReportee').lean()
+            : null;
+        const reporteeId = String(employee?.primaryReportee || '');
+        const assigned = await DashboardAction.findOne({
+            requestId: row._id,
+            requestType: OFF_DAY_WORK_REQUEST_TYPE,
+            status: { $in: ['Pending', 'On Hold'] },
+            assignedTo: actor._id,
+        }).select('_id').lean();
+        const allowed = viewerIsAttendanceAdmin(req.user)
+            || (reporteeId && reporteeId === String(actor._id))
+            || Boolean(assigned);
+        if (!allowed) {
+            return res.status(403).json({ message: 'Only the primary reportee can remove this notification.' });
+        }
+
+        if (!row.offDayWorkNoticeDismissed) {
+            await Attendance.updateOne(
+                { _id: row._id },
+                { $set: { offDayWorkNoticeDismissed: true } },
+            );
+        }
+        await closeLeaveAttendanceRequest({
+            requestId: row._id,
+            requestType: OFF_DAY_WORK_REQUEST_TYPE,
+            status: 'Dismissed',
+            actorId: actor._id,
+        });
+
+        return res.status(200).json({
+            message: 'Notification removed.',
+            ok: true,
+        });
+    } catch (error) {
+        console.error('[dismissOffDayWorkNotice]', error);
+        return res.status(500).json({ message: error.message || 'Could not remove this notification.' });
     }
 }
 

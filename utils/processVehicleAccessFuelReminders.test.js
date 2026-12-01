@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { noticeKeysForRecord } from './deletedTaskNotice.js';
 import {
     accessFuelEmailSubject,
     accessFuelInboxMessage,
@@ -31,5 +32,21 @@ describe('Access Fuel monthly reminder copy', () => {
             '1 vehicle has to add August 2026 monthly limit',
         );
         assert.equal(accessFuelMonthLabel('2026-08', 'short'), 'Aug');
+    });
+
+    it('keeps each month its own task after an older month was removed', () => {
+        const november = noticeKeysForRecord({
+            requestType: 'Vehicle Access Fuel Reminder',
+            requestId: '674a1b2c3d4e5f6789012345',
+            extra1: '2 vehicles have to add November 2026 monthly limit',
+            extra2: '2026-11',
+        });
+        const december = noticeKeysForRecord({
+            requestType: 'Vehicle Access Fuel Reminder',
+            requestId: '674a1b2c3d4e5f6789012345',
+            extra1: '2 vehicles have to add December 2026 monthly limit',
+            extra2: '2026-12',
+        });
+        assert.equal(november.some((key) => december.includes(key)), false);
     });
 });

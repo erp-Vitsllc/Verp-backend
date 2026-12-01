@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import CrmCustomer from '../../models/crm/CrmCustomer.js';
 import CrmCustomerContact from '../../models/crm/CrmCustomerContact.js';
 import { cleanName, httpError, requireName, sendError } from '../inventory/http.js';
+import PurchaseApproval from '../../models/inventory/PurchaseApproval.js';
 import { holdNewRecord } from '../../utils/purchaseApproval.js';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -155,6 +156,53 @@ export async function storeCustomerContact(customerId, body) {
     return presentCustomerContact(row);
 }
 
+async function requireExistingCustomerContact(customerId, contactId) {
+    if (isZohoContactId(contactId)) {
+        const copied = await CrmCustomerContact.findOne({ customerId, zohoPersonId: contactId }).select('_id').lean();
+        if (copied) return;
+        const { findVisibleZohoContact } = await import('./customers.js');
+        const snapshot = await findVisibleZohoContact(customerId, contactId);
+        if (!snapshot) throw httpError(404, 'Contact was not found.');
+        return;
+    }
+    if (!mongoose.isValidObjectId(contactId)) throw httpError(404, 'Contact was not found.');
+    const row = await CrmCustomerContact.findOne({ _id: contactId, customerId }).select('_id').lean();
+    if (!row) throw httpError(404, 'Contact was not found.');
+}
+
+async function assertNoPendingContactEdit(kind, parentId, contactId) {
+    const pending = await PurchaseApproval.findOne({
+        kind,
+        parentId: String(parentId),
+        status: 'pending',
+        'payload.action': 'update',
+        'payload.contactId': String(contactId),
+    }).select('_id').lean();
+    if (pending) {
+        throw httpError(400, 'This contact already has an edit waiting for the purchase officer.');
+    }
+}
+
+export async function applyCustomerContactUpdate(customerId, contactId, body) {
+    const customer = await requireCustomer(customerId);
+    let id = contactId;
+    if (isZohoContactId(id)) {
+        const copied = await localCopyOfZoho(customer._id, id);
+        id = copied._id;
+    } else if (!mongoose.isValidObjectId(id)) {
+        throw httpError(404, 'Contact was not found.');
+    }
+    const payload = readContactBody(body);
+    const row = await CrmCustomerContact.findOneAndUpdate(
+        { _id: id, customerId: customer._id },
+        payload,
+        { new: true },
+    ).lean();
+    if (!row) throw httpError(404, 'Contact was not found.');
+    if (row.isPrimary) await rememberPrimary(customer._id, row);
+    return presentCustomerContact(row);
+}
+
 export async function createCustomerContact(req, res) {
     try {
         const customer = await requireCustomer(req.params.id);
@@ -179,22 +227,22 @@ export async function createCustomerContact(req, res) {
 export async function updateCustomerContact(req, res) {
     try {
         const customer = await requireCustomer(req.params.id);
-        let contactId = req.params.contactId;
-        if (isZohoContactId(contactId)) {
-            const copied = await localCopyOfZoho(customer._id, contactId);
-            contactId = copied._id;
-        } else if (!mongoose.isValidObjectId(contactId)) {
-            throw httpError(404, 'Contact was not found.');
-        }
+        const contactId = String(req.params.contactId || '');
+        await requireExistingCustomerContact(customer._id, contactId);
         const payload = readContactBody(req.body);
-        const row = await CrmCustomerContact.findOneAndUpdate(
-            { _id: contactId, customerId: customer._id },
-            payload,
-            { new: true },
-        ).lean();
-        if (!row) throw httpError(404, 'Contact was not found.');
-        if (row.isPrimary) await rememberPrimary(customer._id, row);
-        res.json(presentCustomerContact(row));
+        await assertNoPendingContactEdit('customerContact', customer._id, contactId);
+        const held = await holdNewRecord(req, {
+            kind: 'customerContact',
+            title: payload.name,
+            detail: customer.name ? `Customer contact edit · ${customer.name}` : 'Customer contact edit',
+            parentId: String(customer._id),
+            payload: { ...req.body, contactId, action: 'update' },
+        });
+        if (held) {
+            res.status(202).json(held);
+            return;
+        }
+        res.json(await applyCustomerContactUpdate(customer._id, contactId, req.body));
     } catch (error) {
         sendError(res, error);
     }

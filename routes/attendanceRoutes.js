@@ -14,6 +14,7 @@ import {
     getAttendanceTeamTree,
     markTeamAttendance,
     getAttendancePendingInbox,
+    dismissOffDayWorkNotice,
     approveAttendancePending,
     requestAttendanceLeave,
     requestAttendanceYellow,
@@ -80,6 +81,7 @@ router.post('/team/mark', markTeamAttendance);
 
 // Leave-request inbox is scoped to the viewer's reportees (no HR module permission required)
 router.get('/dashboard/pending-inbox', getAttendancePendingInbox);
+router.post('/dashboard/off-day-work/dismiss', dismissOffDayWorkNotice);
 router.post('/dashboard/approve-pending', approveAttendancePending);
 router.post('/change-request/decide', decideAttendanceChangeRequest);
 router.get('/open-target', getAttendanceOpenTarget);

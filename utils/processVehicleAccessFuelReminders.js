@@ -14,6 +14,7 @@ import {
     getScheduledEmailTimeZone,
 } from './scheduleDailyAtMidnight.js';
 import { resolveAdminOfficerEmployee } from './vehicleHandoverApprovalFlow.js';
+import { ensureOpenNoticeTasks } from './ensureOpenNoticeTasks.js';
 
 export const ACCESS_FUEL_REMINDER_REQUEST_TYPE = 'Vehicle Access Fuel Reminder';
 export const ACCESS_FUEL_PANEL_PATH = '/HRM/Asset/Vehicle?access=fuel';
@@ -159,33 +160,37 @@ export async function syncVehicleAccessFuelReminder(now = new Date()) {
         status: 'Pending',
     }).select('_id');
 
-    if (existing) {
-        await DashboardAction.updateOne(
-            { _id: existing._id },
+    const saved = existing
+        ? await DashboardAction.findByIdAndUpdate(
+            existing._id,
             {
                 $set: {
                     extra1,
                     extra3,
                     subjectName: 'Access Fuel',
                     assignedToEmpId: adminOfficer.employeeId || '',
+                    status: 'Pending',
                 },
             },
-        );
-        return { monthKey, missingCount, adminOfficer };
+            { new: true },
+        )
+        : await DashboardAction.create({
+            assignedTo: adminOfficer._id,
+            assignedToEmpId: adminOfficer.employeeId || '',
+            requestId: adminOfficer._id,
+            requestType: ACCESS_FUEL_REMINDER_REQUEST_TYPE,
+            status: 'Pending',
+            requestedByName: 'System',
+            subjectName: 'Access Fuel',
+            extra1,
+            extra2: monthKey,
+            extra3,
+        });
+    if (saved) {
+        await ensureOpenNoticeTasks([saved]).catch((error) => {
+            console.warn('[fuel notice task]', error?.message || error);
+        });
     }
-
-    await DashboardAction.create({
-        assignedTo: adminOfficer._id,
-        assignedToEmpId: adminOfficer.employeeId || '',
-        requestId: adminOfficer._id,
-        requestType: ACCESS_FUEL_REMINDER_REQUEST_TYPE,
-        status: 'Pending',
-        requestedByName: 'System',
-        subjectName: 'Access Fuel',
-        extra1,
-        extra2: monthKey,
-        extra3,
-    });
     return { monthKey, missingCount, adminOfficer };
 }
 

@@ -251,7 +251,13 @@ export async function syncOffDayWorkTasks({ items = [], assigneeId = "", dismiss
         if (!have.has(requestId)) missing.push({ ...item, requestId });
     }
 
-    for (const batch of chunk(missing, 8)) {
+    const dismissedIds = await dismissedOffDayAttendanceIds([
+        ...missing.map((item) => item.requestId),
+        ...pending.map((action) => action.requestId),
+    ]);
+    const toCreate = missing.filter((item) => !dismissedIds.has(String(item.requestId)));
+
+    for (const batch of chunk(toCreate, 8)) {
         await Promise.all(batch.map((item) => syncDashboardAction({
             requestId: item.requestId,
             requestType: OFF_DAY_WORK_REQUEST_TYPE,
@@ -279,12 +285,32 @@ export async function syncOffDayWorkTasks({ items = [], assigneeId = "", dismiss
     }
 
     const stale = dismissSettled ? pending.filter((action) => !live.has(String(action.requestId))) : [];
-    if (!stale.length) return;
+    const removed = pending.filter((action) => dismissedIds.has(String(action.requestId)));
+    const removedKeys = new Set(removed.map((action) => String(action._id)));
+    const settled = stale.filter((action) => !removedKeys.has(String(action._id)));
+    if (removed.length) {
+        await DashboardAction.updateMany(
+            { _id: { $in: removed.map((action) => action._id) }, status: { $in: OPEN_DASHBOARD } },
+            { $set: { status: "Dismissed", actionedDate: new Date(), comment: "Off-day work notification was removed" } },
+        );
+        await completeOwnRequestTasks(removed.map((action) => action._id), "Dismissed");
+    }
+    if (!settled.length) return;
     await DashboardAction.updateMany(
-        { _id: { $in: stale.map((action) => action._id) }, status: { $in: OPEN_DASHBOARD } },
+        { _id: { $in: settled.map((action) => action._id) }, status: { $in: OPEN_DASHBOARD } },
         { $set: { status: "Approved", actionedDate: new Date(), comment: "Off-day work was settled" } },
     );
-    await completeOwnRequestTasks(stale.map((action) => action._id), "Approved");
+    await completeOwnRequestTasks(settled.map((action) => action._id), "Approved");
+}
+
+async function dismissedOffDayAttendanceIds(ids = []) {
+    const unique = [...new Set(ids.map((id) => String(id || "").trim()).filter(isObjectId))];
+    if (!unique.length) return new Set();
+    const rows = await Attendance.find({
+        _id: { $in: unique },
+        offDayWorkNoticeDismissed: true,
+    }).select("_id").lean();
+    return new Set((rows || []).map((row) => String(row._id)));
 }
 
 export async function ensureHubLeaveTasks(hubItems = []) {

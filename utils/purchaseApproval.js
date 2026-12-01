@@ -3,6 +3,7 @@ import PurchaseApproval from '../models/inventory/PurchaseApproval.js';
 import { actorIsPurchaseOfficer, findPurchaseOfficer } from '../controllers/inventory/stockApproval.js';
 import { httpError } from '../controllers/inventory/http.js';
 import { requesterNameForActor, finishEmployeeWorkflowTasks } from './employeeWorkflowTask.js';
+import { listPendingCatalogRecords } from './catalogRecordApproval.js';
 import { syncDashboardAction } from './syncDashboard.js';
 import { isJwtSystemSuperUser } from './systemSuperUser.js';
 import {
@@ -10,6 +11,7 @@ import {
     isPurchaseApprovalKind,
     purchaseApprovalLabel,
     purchaseApprovalPath,
+    purchaseApprovalWaitingText,
     requiredRejectReason,
 } from './purchaseApprovalKinds.js';
 
@@ -95,7 +97,7 @@ async function openNotice(row, officer) {
     const path = purchaseApprovalPath(row.kind, { parentId: row.parentId, approvalId: row._id });
     const label = purchaseApprovalLabel(row.kind);
     const title = row.title || label;
-    const summary = `${row.requestedByName || 'An employee'} added ${label.toLowerCase()} "${title}" and it is waiting for your approval.`;
+    const summary = purchaseApprovalWaitingText(row);
     await syncDashboardAction({
         requestId: row._id,
         requestType: PURCHASE_APPROVAL_TYPE,
@@ -199,11 +201,16 @@ export async function listHeldPurchaseApprovals(req) {
     if (kinds.length) filter.kind = { $in: kinds };
     if (parentId) filter.parentId = parentId;
     const officer = await findPurchaseOfficer();
-    const viewerCanDecide = isJwtSystemSuperUser(req.user) || actorIsPurchaseOfficer(req, officer);
+    const isPurchaseOfficer = actorIsPurchaseOfficer(req, officer);
+    const viewerCanDecide = isJwtSystemSuperUser(req.user) || isPurchaseOfficer;
     const rows = await PurchaseApproval.find(filter).sort({ createdAt: -1 }).limit(100).lean();
+    const catalogKinds = (kinds.length ? kinds : ['category', 'subcategory', 'brand', 'item'])
+        .filter((kind) => ['category', 'subcategory', 'brand', 'item'].includes(kind));
+    const catalogRecords = await listPendingCatalogRecords(catalogKinds);
     return {
         viewerCanDecide,
-        approvals: rows.map(presentApproval),
+        isPurchaseOfficer,
+        approvals: [...catalogRecords, ...rows.map(presentApproval)],
     };
 }
 
@@ -230,7 +237,10 @@ async function applyApproval(row, actor = {}) {
         return storeVendor(body);
     }
     if (row.kind === 'vendorContact') {
-        const { storeVendorContact } = await import('../controllers/inventory/vendorContacts.js');
+        const { applyVendorContactUpdate, storeVendorContact } = await import('../controllers/inventory/vendorContacts.js');
+        if (body.action === 'update' && body.contactId) {
+            return applyVendorContactUpdate(row.parentId, body.contactId, body);
+        }
         return storeVendorContact(row.parentId, body);
     }
     if (row.kind === 'customer') {
@@ -238,7 +248,10 @@ async function applyApproval(row, actor = {}) {
         return storeCustomer(body);
     }
     if (row.kind === 'customerContact') {
-        const { storeCustomerContact } = await import('../controllers/crm/customerContacts.js');
+        const { applyCustomerContactUpdate, storeCustomerContact } = await import('../controllers/crm/customerContacts.js');
+        if (body.action === 'update' && body.contactId) {
+            return applyCustomerContactUpdate(row.parentId, body.contactId, body);
+        }
         return storeCustomerContact(row.parentId, body);
     }
     if (row.kind === 'delivery') {

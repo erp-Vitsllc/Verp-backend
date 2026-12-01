@@ -4,6 +4,7 @@ import {
     PURCHASE_APPROVAL_TYPE,
     purchaseApprovalLabel,
     purchaseApprovalPath,
+    purchaseApprovalWaitingText,
     requiredRejectReason,
 } from './purchaseApprovalKinds.js';
 
@@ -23,6 +24,26 @@ test('purchase approval labels and pages stay on the matching module', () => {
         '/CRM/Customer?approvalId=abc',
     );
     assert.equal(purchaseApprovalPath('delivery', { approvalId: 'do 1' }), '/inventory/delivery?approvalId=do%201');
+});
+
+test('a contact edit tells the purchase officer it was edited', () => {
+    assert.equal(
+        purchaseApprovalWaitingText({
+            kind: 'vendorContact',
+            title: 'Rinshad',
+            requestedByName: 'Raseem',
+            payload: { action: 'update' },
+        }),
+        'Raseem edited vendor contact "Rinshad" and it is waiting for your approval.',
+    );
+    assert.equal(
+        purchaseApprovalWaitingText({
+            kind: 'customerContact',
+            title: 'Rinshad',
+            requestedByName: 'Raseem',
+        }),
+        'Raseem added customer contact "Rinshad" and it is waiting for your approval.',
+    );
 });
 
 test('rejecting a purchase approval requires a reason', () => {

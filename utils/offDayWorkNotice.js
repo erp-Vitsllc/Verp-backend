@@ -131,6 +131,7 @@ export function buildOffDayWorkInboxItems({ rows, employees, holidays, workingTi
     const items = [];
     for (const row of rows || []) {
         if (!hasFinishedOffDayShift(row) || offDayWorkSettled(row)) continue;
+        if (row?.offDayWorkNoticeDismissed) continue;
         if (NOT_WORKED_STATUS.has(String(row?.statusKey || '').trim())) continue;
         const employee = people.get(String(row?.employeeMongoId || ''));
         if (!employee) continue;
@@ -214,9 +215,10 @@ export async function loadOffDayWorkInboxItems(reporteeIds) {
         timeIn: { $nin: ['', 'OT', null] },
         timeOut: { $nin: ['', 'OT', null] },
         statusKey: { $nin: [...NOT_WORKED_STATUS] },
+        offDayWorkNoticeDismissed: { $ne: true },
     })
         .select(
-            'date employeeMongoId employeeId employeeName statusKey timeIn timeOut flexibleOtStatus flexibleOtApprovedHours flexibleOtNextDayDate flexibleFromOtDate',
+            'date employeeMongoId employeeId employeeName statusKey timeIn timeOut flexibleOtStatus flexibleOtApprovedHours flexibleOtNextDayDate flexibleFromOtDate offDayWorkNoticeDismissed',
         )
         .lean()
         .maxTimeMS(8000);

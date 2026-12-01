@@ -1455,7 +1455,7 @@ async function buildDetail(target, viewer) {
     }
     let destination = manual
         ? moduleForText(task.taskName, task.description, task.taskType)
-        : moduleForRequestType(action.requestType, `${action.extra1 || ""} ${action.extra2 || ""}`);
+        : moduleForRequestType(action.requestType, `${action.extra1 || ""} ${action.extra2 || ""} ${action.extra3 || ""}`);
     const assigneeCleared = Boolean(task?.closeRequest?.assigneeCleared);
     const cardAssignee = contactCard(assigneeCleared ? null : assigneeEmp);
     if (assigneeCleared) {
@@ -2069,13 +2069,13 @@ export const updateTaskManagerTask = async (req, res) => {
                     task.history.push(historyEntry("Reassigned", `Assignee changed to ${assigneeName}.`, viewer.name));
                 }
             }
-            await emailTaskHistory(task, {
-                event: assigning ? "Assigned" : assigneeChanged ? "Reassigned" : "Edited",
-                detail: assigning || assigneeChanged
-                    ? `Assigned to ${assigneeName}.`
-                    : "Task details were updated.",
-                actorName: viewer.name,
-            });
+            if (!assigning && !assigneeChanged) {
+                await emailTaskHistory(task, {
+                    event: "Edited",
+                    detail: "Task details were updated.",
+                    actorName: viewer.name,
+                });
+            }
             saved = await task.save();
             await syncManualTaskNotification(saved);
         } else {
@@ -2106,15 +2106,17 @@ export const updateTaskManagerTask = async (req, res) => {
                 ));
             }
             overlay.history.push(historyEntry(
-                assigning ? "Assigned" : "Edited",
-                assigning ? `Assigned to ${assigneeName}.` : "Task details were updated.",
+                assigning ? "Assigned" : assigneeChanged ? "Reassigned" : "Edited",
+                assigning || assigneeChanged ? `Assigned to ${assigneeName}.` : "Task details were updated.",
                 viewer.name,
             ));
-            await emailTaskHistory(overlay, {
-                event: assigning ? "Assigned" : "Edited",
-                detail: assigning ? `Assigned to ${assigneeName}.` : "Task details were updated.",
-                actorName: viewer.name,
-            });
+            if (!assigning && !assigneeChanged) {
+                await emailTaskHistory(overlay, {
+                    event: "Edited",
+                    detail: "Task details were updated.",
+                    actorName: viewer.name,
+                });
+            }
             saved = await overlay.save();
             action.extra1 = taskName;
             action.assignedTo = assignee._id;
@@ -2145,9 +2147,16 @@ export const updateTaskManagerTask = async (req, res) => {
                     toEmp: assignee,
                     taskName,
                     taskNumber: await taskNumberFor(target),
-                    reason: assigning
+                    description: saved.description || description,
+                    status: saved.status || "Pending",
+                    createdAt: saved.createdAt,
+                    assignedBy: viewer.name,
+                    assignedTo: assigneeName,
+                    updatedBy: viewer.name,
+                    remarks: assigning
                         ? "The requester assigned this task to you."
                         : "The task was updated and assigned to you.",
+                    heading: assigning ? "Task Assigned" : "Task Reassigned",
                     modulePath: destination.path,
                     taskPath: taskOpenPath(taskRecordKey(target, saved)),
                     requesterName: saved.requestedByName,
@@ -2310,7 +2319,7 @@ export const reassignTaskManagerTask = async (req, res) => {
             }
             taskName = overlay.taskName || action.extra1 || action.requestType;
             requesterName = overlay.requestedByName || action.requestedByName || "";
-            const destination = moduleForRequestType(action.requestType, `${action.extra1 || ""} ${action.extra2 || ""}`);
+            const destination = moduleForRequestType(action.requestType, `${action.extra1 || ""} ${action.extra2 || ""} ${action.extra3 || ""}`);
             modulePath = destination.path;
             moduleName = destination.module;
             noticeTask = overlay;
@@ -2354,7 +2363,14 @@ export const reassignTaskManagerTask = async (req, res) => {
                 toEmp: assignee,
                 taskName,
                 taskNumber: await taskNumberFor(target),
-                reason,
+                description: noticeTask?.description || "",
+                status: noticeTask?.status || "Pending",
+                createdAt: noticeTask?.createdAt,
+                assignedBy: viewer.name,
+                assignedTo: assigneeName,
+                updatedBy: viewer.name,
+                remarks: reason,
+                heading: "Task Reassigned",
                 modulePath,
                 taskPath: openPath,
                 requesterName,
@@ -2767,7 +2783,7 @@ export const submitTaskCompletion = async (req, res) => {
         await task.save();
         const destination = target.kind === "manual"
             ? moduleForText(task.taskName, task.description, task.taskType)
-            : moduleForRequestType(target.action?.requestType, `${target.action?.extra1 || ""} ${target.action?.extra2 || ""}`);
+            : moduleForRequestType(target.action?.requestType, `${target.action?.extra1 || ""} ${target.action?.extra2 || ""} ${target.action?.extra3 || ""}`);
         if (original?._id) {
             try {
                 await upsertTaskNotice(task, {
@@ -3375,7 +3391,7 @@ export const recallTaskCompletion = async (req, res) => {
             try {
                 const destination = target.kind === "manual"
                     ? moduleForText(task.taskName, task.description, task.taskType)
-                    : moduleForRequestType(target.action?.requestType, `${target.action?.extra1 || ""} ${target.action?.extra2 || ""}`);
+                    : moduleForRequestType(target.action?.requestType, `${target.action?.extra1 || ""} ${target.action?.extra2 || ""} ${target.action?.extra3 || ""}`);
                 await upsertTaskNotice(task, {
                     employeeId: original._id,
                     empId: original.employeeId || saved.originalAssigneeEmpId || "",
@@ -4437,7 +4453,7 @@ export const addTaskManagerUpdate = async (req, res) => {
         }
         const destination = target.kind === "manual"
             ? moduleForText(task.taskName, task.description, task.taskType)
-            : moduleForRequestType(target.action?.requestType, `${target.action?.extra1 || ""} ${target.action?.extra2 || ""}`);
+            : moduleForRequestType(target.action?.requestType, `${target.action?.extra1 || ""} ${target.action?.extra2 || ""} ${target.action?.extra3 || ""}`);
         const accessPath = accessPathFor(
             destination,
             target.kind === "manual" ? "" : target.action?.requestId,
@@ -4598,7 +4614,7 @@ async function buildTaskWorkflow(target, viewer) {
     const assigneeName = stepPerson(assigneeEmp, manual ? task?.assigneeName : action?.subjectName || "Unassigned").personName;
     const destination = manual
         ? moduleForText(task?.taskName, task?.description, task?.taskType)
-        : moduleForRequestType(action?.requestType, `${action?.extra1 || ""} ${action?.extra2 || ""}`);
+        : moduleForRequestType(action?.requestType, `${action?.extra1 || ""} ${action?.extra2 || ""} ${action?.extra3 || ""}`);
     const category = manual
         ? (displayTaskType(task?.taskType) || "General Task")
         : categoryFromRequestType(action?.requestType, action?.extra2 || "");
@@ -4725,7 +4741,7 @@ async function nextRoleAssignee(target) {
     const action = target.action;
     const destination = manual
         ? moduleForText(task?.taskName, task?.description, task?.taskType)
-        : moduleForRequestType(action?.requestType, `${action?.extra1 || ""} ${action?.extra2 || ""}`);
+        : moduleForRequestType(action?.requestType, `${action?.extra1 || ""} ${action?.extra2 || ""} ${action?.extra3 || ""}`);
     const category = manual
         ? (displayTaskType(task?.taskType) || "General Task")
         : categoryFromRequestType(action?.requestType, action?.extra2 || "");
@@ -4833,11 +4849,6 @@ export const decideTaskManagerWorkflow = async (req, res) => {
                 task.assigneeName = assigneeName;
                 task.status = "In Progress";
                 task.history.push(historyEntry("Approved", `${viewer.name} accepted. Sent to ${assigneeName}.`, viewer.name));
-                await emailTaskHistory(task, {
-                    event: "Approved",
-                    detail: `${viewer.name} accepted. Sent to ${assigneeName}.`,
-                    actorName: viewer.name,
-                });
                 await task.save();
                 await syncManualTaskNotification(task);
                 const destination = moduleForText(task.taskName, task.description, task.taskType);
@@ -4856,7 +4867,15 @@ export const decideTaskManagerWorkflow = async (req, res) => {
                     await sendTaskReassignedEmail({
                         toEmp: assignee,
                         taskName: task.taskName,
-                        reason: `${viewer.name} accepted this task. It is now with you.`,
+                        taskNumber: await taskNumberFor(target),
+                        description: task.description || "",
+                        status: task.status || "In Progress",
+                        createdAt: task.createdAt,
+                        assignedBy: viewer.name,
+                        assignedTo: assigneeName,
+                        updatedBy: viewer.name,
+                        remarks: `${viewer.name} accepted this task. It is now with you.`,
+                        heading: "Task Assigned",
                         modulePath: workflow.modulePath,
                         taskPath: taskOpenPath(taskRecordKey(target, task)),
                         requesterName: task.requestedByName,

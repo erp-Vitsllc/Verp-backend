@@ -3,6 +3,7 @@ import EmployeeBasic from "../models/EmployeeBasic.js";
 import Flowchart from "../models/Flowchart.js";
 import TaskManagerTask from "../models/TaskManagerTask.js";
 import { isGeneralHubRequestType } from "./employeeHubRequestTypes.js";
+import { noticeSkipsTaskManager } from "./taskManagerExcludedNotices.js";
 import { personRequesterName } from "./vehicleServiceNotificationCopy.js";
 
 /** Draft and approval rows that stay one workflow task for the employee who started them. */
@@ -24,8 +25,8 @@ export const EMPLOYEE_WORKFLOW_TYPES = new Set([
 
 export function employeeWorkflowType(requestType) {
     const type = String(requestType || "").trim();
-    if (EMPLOYEE_WORKFLOW_TYPES.has(type)) return true;
-    return /^Work Order MR \d+$/.test(type);
+    if (noticeSkipsTaskManager(type)) return false;
+    return EMPLOYEE_WORKFLOW_TYPES.has(type);
 }
 
 /** A work order step belongs on the Project Task board. */
@@ -50,7 +51,7 @@ function clean(value) {
 /** A workflow request that moves from one employee to the next on the same task. */
 export function isAutomaticWorkflowHandoff(requestType) {
     const type = String(requestType || "").trim();
-    if (!type || type === "Task Manager") return false;
+    if (!type || noticeSkipsTaskManager(type)) return false;
     if (isGeneralHubRequestType(type)) return false;
     if (/expiry|not renew|card deleted|value missing|asset overdue|profile incomplete|payment reminder|fuel reminder|images missing|submit reminder/i.test(type)) return false;
     return true;
@@ -163,6 +164,7 @@ export async function requesterNamesByActorIds(ids = []) {
  */
 export async function ensureEmployeeWorkflowTask(action, assignee, requestedByName, options = {}) {
     if (!action?._id || !action.assignedTo) return null;
+    if (noticeSkipsTaskManager(action.requestType)) return null;
     const forceWorkflow = Boolean(options?.forceWorkflow);
     if (!forceWorkflow && !employeeWorkflowType(action.requestType)) return null;
 

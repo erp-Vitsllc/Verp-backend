@@ -360,6 +360,49 @@ export function heldItemView(row) {
     };
 }
 
+const CATALOG_KINDS = new Set(CATALOG_MODELS.map(([kind]) => kind));
+
+/** Pending category, subcategory, brand, and item records for the item bell. */
+export async function listPendingCatalogRecords(kinds = []) {
+    const wanted = (Array.isArray(kinds) ? kinds : []).filter((kind) => CATALOG_KINDS.has(kind));
+    if (!wanted.length) return [];
+    const records = [];
+    for (const [kind, Model] of CATALOG_MODELS) {
+        if (!wanted.includes(kind)) continue;
+        const rows = await Model.find({ approvalStatus: 'pending' })
+            .select('name itemCode itemName description categoryId requestedByUserId requestedByName updatedAt createdAt')
+            .sort({ updatedAt: -1 })
+            .limit(100)
+            .lean();
+        for (const row of rows) {
+            const label = purchaseApprovalLabel(kind);
+            const title = recordTitle(row, kind);
+            records.push({
+                id: String(row._id),
+                kind,
+                catalogRecord: {
+                    _id: String(row._id),
+                    name: row.name || row.itemName || title,
+                    itemName: row.itemName || '',
+                    description: row.description || '',
+                    categoryId: row.categoryId ? String(row.categoryId) : '',
+                    approvalStatus: 'pending',
+                    requestedByUserId: row.requestedByUserId || '',
+                    requestedByName: row.requestedByName || '',
+                },
+                kindLabel: label,
+                title,
+                detail: 'Pending for approval',
+                requestedByName: row.requestedByName || '',
+                requestedByUserId: row.requestedByUserId || '',
+                createdAt: row.updatedAt || row.createdAt || null,
+                path: catalogTaskPath(kind, row._id),
+            });
+        }
+    }
+    return records;
+}
+
 export async function backfillCatalogApprovalTasks() {
     const officer = await findPurchaseOfficer();
     if (!officer?.empObjectId) return;

@@ -141,6 +141,25 @@ test("one fine, loan, or advance keeps every approval on the same task", () => {
     assert.equal(activityTaskKey(advanceHr), activityTaskKey(advanceAccounts));
 });
 
+test("each handover viewer keeps their own task", () => {
+    const row = (role) => ({
+        requestType: "Asset Assignment",
+        requestId: "vehicle-1",
+        extra3: JSON.stringify({
+            isFleetVehicle: true,
+            handoverViewerRole: role,
+            historyId: "hist-1",
+        }),
+    });
+    assert.notEqual(activityTaskKey(row("actor")), activityTaskKey(row("assigner")));
+    assert.notEqual(activityTaskKey(row("actor")), activityTaskKey(row("adminOfficer")));
+    assert.equal(activityTaskKey(row("actor")), activityTaskKey(row("actor")));
+    assert.equal(
+        activityTaskKey({ requestType: "Asset Assignment", requestId: "vehicle-1", extra3: "" }),
+        "activity|Asset Assignment|vehicle-1",
+    );
+});
+
 test("a second service or the admin track is its own task", () => {
     const service = (id, extra3) => ({
         requestType: "Vehicle Service Request",

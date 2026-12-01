@@ -34,9 +34,12 @@ import { claimTaskNumber, saveListedTaskNumbers } from "../../utils/taskNumberSt
 import { alignDecidedGeneralHubTasks } from "../../utils/alignDecidedGeneralHubTasks.js";
 import { alignOpenWorkOrderKickOffTasks } from "../../utils/alignWorkOrderKickOff.js";
 import { ensureOpenPurchaserTasks } from "../../utils/ensureOpenPurchaserTasks.js";
+import { ensureOpenNoticeTasks } from "../../utils/ensureOpenNoticeTasks.js";
+import { restoreMissingFleetHandoverNotices } from "../../utils/vehicleHandoverApprovalFlow.js";
 import { completeFinishedSystemWorkflowTasks } from "../../utils/completeFinishedSystemWorkflowTasks.js";
 import { activityTaskKey, duplicateOverlayShouldClose, keepActivityCopy, taskMatchHints } from "../../utils/taskDuplicateKey.js";
 import { isModuleBarShare } from "../../utils/moduleBarShare.js";
+import { noticeSkipsTaskManager } from "../../utils/taskManagerExcludedNotices.js";
 import { finishedOverlayBySource, overlayForListRow } from "../../utils/finishedTaskOverlay.js";
 import { formatTaskDisplayParts, vehicleRecordId } from "../../utils/taskDisplayName.js";
 import { billItemsByRequestId } from "../inventory/stockApproval.js";
@@ -54,9 +57,13 @@ import { attendanceFactsByActionId } from "../../utils/loadAttendanceTaskFacts.j
 import { attachHoldSteps } from "../../utils/taskWaitingSteps.js";
 import { finishedParticipants } from "../../utils/taskActionTracks.js";
 import { syncPendingSalaryEnrollmentTasks } from "../../utils/syncPendingSalaryEnrollmentTasks.js";
+import { syncSalaryMonthOpenTasks } from "../../utils/salaryMonthOpenTasks.js";
 import { ensurePendingUtilityReminderTasks, UTILITY_PAYMENT_REMINDER } from "../../utils/utilityReminderTask.js";
+import { processVehicleAccessFuelReminders } from "../../utils/processVehicleAccessFuelReminders.js";
+import { processUtilityBillPaymentDayReminders } from "../../utils/processUtilityBillPaymentDayReminders.js";
 import { alignOpenLeaveAttendanceAssignees } from "../../utils/ensureOpenLeaveAttendanceTasks.js";
 import { ensureNotificationTasks, flowchartHrOwnsTask, loadFlowchartHr } from "../../utils/syncNotificationTasks.js";
+import { viewerOwnsSharedBell } from "../../utils/sharedBellTask.js";
 import { getDepartmentHOD } from "../../utils/getDepartmentHOD.js";
 import { getManagementHOD } from "../../utils/getManagementHOD.js";
 import {
@@ -1258,7 +1265,7 @@ function dedupeOpenActions(actions) {
     const uniqueActions = [];
     const seenRequest = new Map();
     for (const action of actions) {
-        if (action.requestType === "Task Manager") continue;
+        if (noticeSkipsTaskManager(action.requestType)) continue;
         const key = actionDuplicateKey(action);
         if (!key) {
             uniqueActions.push(action);
@@ -1293,7 +1300,7 @@ function overlayWasCopied(overlay) {
 export async function collapseDuplicateDashboardTasks(actions = [], overlays = null, { preferId = "" } = {}) {
     const pending = (actions || []).filter((action) => (
         action
-        && action.requestType !== "Task Manager"
+        && !noticeSkipsTaskManager(action.requestType)
         && ["Pending", "On Hold"].includes(String(action.status || ""))
         && String(action.comment || "") !== DUPLICATE_TASK_COMMENT
         && !isModuleBarShare(action)
@@ -1502,14 +1509,24 @@ export const getTaskManagerNotifications = async (req, res) => {
         }
         const viewer = await resolveTaskViewer(req);
         const flowchartHrPromise = loadFlowchartHr().catch(() => null);
+        const accountsHolderPromise = getDepartmentHOD("finance").catch(() => null);
+        const adminHolderPromise = getDepartmentHOD("admincontroller").catch(() => null);
+        const assetControllerHolderPromise = getDepartmentHOD("assetcontroller").catch(() => null);
         await syncPendingSalaryEnrollmentTasks();
         try {
+            await syncSalaryMonthOpenTasks();
+        } catch (error) {
+            console.error("Salary month tasks:", error?.message || error);
+        }
+        try {
+            await processUtilityBillPaymentDayReminders();
+            await processVehicleAccessFuelReminders();
             await Promise.all([
                 ensurePendingUtilityReminderTasks(),
                 ensureNotificationTasks(),
             ]);
         } catch (error) {
-            console.error("Utility reminder tasks:", error?.message || error);
+            console.error("Month-start reminder tasks:", error?.message || error);
         }
         try {
             await alignOpenWorkOrderKickOffTasks();
@@ -1521,10 +1538,27 @@ export const getTaskManagerNotifications = async (req, res) => {
         } catch (error) {
             console.error("Purchaser tasks:", error?.message || error);
         }
-        const flowchartHr = await flowchartHrPromise;
+        const [flowchartHr, accountsHolder, adminHolder, assetControllerHolder] = await Promise.all([
+            flowchartHrPromise,
+            accountsHolderPromise,
+            adminHolderPromise,
+            assetControllerHolderPromise,
+        ]);
+        const bellHolders = {
+            hr: flowchartHr,
+            accounts: accountsHolder,
+            admin: adminHolder,
+            assetController: assetControllerHolder,
+        };
         const promotion = promoteDueTaskCompletions().catch((error) => {
             console.error("Promote due tasks failed:", error);
         });
+
+        try {
+            await restoreMissingFleetHandoverNotices();
+        } catch (error) {
+            console.error("Handover notices:", error?.message || error);
+        }
 
         const [actions, people] = await Promise.all([
             DashboardAction.find({})
@@ -1614,6 +1648,7 @@ export const getTaskManagerNotifications = async (req, res) => {
 
         try {
             await ensureOpenNotificationTasks(actions);
+            await ensureOpenNoticeTasks(actions);
         } catch (noticeError) {
             console.error("Open notification tasks:", noticeError?.message || noticeError);
         }
@@ -1813,7 +1848,7 @@ export const getTaskManagerNotifications = async (req, res) => {
                 photoForName,
                 closed: assigneeClosed || (!noticeOpen && Boolean(overlay?.closeRequest?.reassignmentReleased)),
             });
-            const destination = moduleForRequestType(action.requestType, `${action.extra1 || ""} ${action.extra2 || ""}`);
+            const destination = moduleForRequestType(action.requestType, `${action.extra1 || ""} ${action.extra2 || ""} ${action.extra3 || ""}`);
             const category = taskCategory(action.requestType, action.extra2 || "");
             const priority = category === "System Task" ? "High" : (overlay?.priority || priorityFor(status, action.requestType));
             const copy = taskTitleAndDescription({
@@ -1984,6 +2019,7 @@ export const getTaskManagerNotifications = async (req, res) => {
                                 || (isGeneralHubRequestType(action.requestType) && ["Approved", "Completed", "Closed"].includes(String(action.status || ""))),
                         })
                         || flowchartHrOwnsTask(viewer, action, flowchartHr)
+                        || viewerOwnsSharedBell(viewer, action, bellHolders)
                     ),
                 ...closeWaitFlags(overlay?.closeRequest, overlay?.status),
                 displayStatus: status,
@@ -2009,8 +2045,9 @@ export const getTaskManagerNotifications = async (req, res) => {
                 if (hiddenOverlayIds.has(String(row._id))) return false;
                 const sourceId = String(row.sourceDashboardActionId || "");
                 if (sourceId && suppressedActionIds.has(sourceId)) return false;
+                const source = sourceId ? actionById.get(sourceId) : null;
+                if (noticeSkipsTaskManager(source?.requestType)) return false;
                 if (!sourceId || listedActionIds.has(sourceId)) return false;
-                const source = actionById.get(sourceId);
                 const sourceKey = source ? actionDuplicateKey(source) : "";
                 if (sourceKey && listedTaskKeys.has(sourceKey)) return false;
                 return true;
@@ -3040,6 +3077,7 @@ export async function countOpenTasksForAssignee(viewer) {
         if (collapsedOpen.hiddenOverlayIds.has(String(row._id))) continue;
         const sourceId = String(row.sourceDashboardActionId);
         if (countedActions.has(sourceId)) continue;
+        if (noticeSkipsTaskManager(sourceById.get(sourceId)?.requestType)) continue;
         const sourceKey = actionDuplicateKey(sourceById.get(sourceId) || {});
         if (sourceKey && keptKeys.has(sourceKey)) continue;
         if (!OPEN_MANUAL_STATUSES.has(row.status || "Pending")) continue;

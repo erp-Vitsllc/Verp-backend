@@ -624,10 +624,6 @@ function writePendingOnto(existing, pending, approverName) {
 }
 
 async function approvePendingEdit(req, officer) {
-    const current = await DeliveryOrder.findById(req.params.id).select('status stockApplied editPending');
-    if (current?.editPending && deliveryIsDelivered(current)) {
-        throw httpError(400, 'A delivered delivery cannot be edited.');
-    }
     const previous = await DeliveryOrder.findOneAndUpdate(
         { _id: req.params.id, editPending: true },
         { $set: { editPending: false } },
@@ -811,13 +807,13 @@ export async function updateDelivery(req, res) {
         if (!mongoose.isValidObjectId(req.params.id)) throw httpError(404, 'Delivery order was not found.');
         const existing = await DeliveryOrder.findById(req.params.id);
         if (!existing || existing.status === 'Confirming') throw httpError(404, 'Delivery order was not found.');
-        if (deliveryIsDelivered(existing)) {
+        const officer = await findPurchaseOfficer();
+        const purchasingOfficer = actorIsPurchaseOfficer(req, officer);
+        if (deliveryIsDelivered(existing) && !purchasingOfficer) {
             throw httpError(400, 'A delivered delivery cannot be edited.');
         }
         const payload = readDelivery(req.body);
         payload.attachment = await readDeliveryAttachment(req.body, existing.attachment);
-        const officer = await findPurchaseOfficer();
-        const purchasingOfficer = actorIsPurchaseOfficer(req, officer);
         const direct = purchasingOfficer || isJwtSystemSuperUser(req.user);
         const submitting = payload.action === 'submit';
         const senderName = clipLine(req.user?.name, 160);

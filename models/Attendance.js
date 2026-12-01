@@ -353,6 +353,8 @@ const attendanceSchema = new mongoose.Schema(
         flexibleOtReason: { type: String, default: '', trim: true },
         flexibleOtNextDayDate: { type: String, default: '', trim: true },
         flexibleFromOtDate: { type: String, default: '', trim: true },
+        /** Primary reportee removed the Sunday, weekly off, or holiday work task for this day. */
+        offDayWorkNoticeDismissed: { type: Boolean, default: false },
         /** Hour approval: unauth early go / late / mispunch / leave → approved hours only. */
         hourAdjustStatus: {
             type: String,

@@ -5,6 +5,7 @@ import InventoryItem from '../../models/inventory/InventoryItem.js';
 import ItemCategory from '../../models/inventory/ItemCategory.js';
 import ItemBrand from '../../models/inventory/ItemBrand.js';
 import { cleanName, httpError, requireName, sendError } from './http.js';
+import PurchaseApproval from '../../models/inventory/PurchaseApproval.js';
 import { holdNewRecord } from '../../utils/purchaseApproval.js';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -186,6 +187,52 @@ export async function storeVendorContact(vendorId, body) {
     return presentContact(row);
 }
 
+async function requireExistingVendorContact(vendorId, contactId) {
+    if (isZohoContactId(contactId)) {
+        const copied = await InventoryVendorContact.findOne({ vendorId, zohoPersonId: contactId }).select('_id').lean();
+        if (copied) return;
+        const { findVisibleZohoContact } = await import('./vendors.js');
+        const snapshot = await findVisibleZohoContact(vendorId, contactId);
+        if (!snapshot) throw httpError(404, 'Contact was not found.');
+        return;
+    }
+    if (!mongoose.isValidObjectId(contactId)) throw httpError(404, 'Contact was not found.');
+    const row = await InventoryVendorContact.findOne({ _id: contactId, vendorId }).select('_id').lean();
+    if (!row) throw httpError(404, 'Contact was not found.');
+}
+
+async function assertNoPendingContactEdit(kind, parentId, contactId) {
+    const pending = await PurchaseApproval.findOne({
+        kind,
+        parentId: String(parentId),
+        status: 'pending',
+        'payload.action': 'update',
+        'payload.contactId': String(contactId),
+    }).select('_id').lean();
+    if (pending) {
+        throw httpError(400, 'This contact already has an edit waiting for the purchase officer.');
+    }
+}
+
+export async function applyVendorContactUpdate(vendorId, contactId, body) {
+    const vendor = await requireVendor(vendorId);
+    let id = contactId;
+    if (isZohoContactId(id)) {
+        const copied = await localCopyOfZoho(vendor._id, id);
+        id = copied._id;
+    } else if (!mongoose.isValidObjectId(id)) {
+        throw httpError(404, 'Contact was not found.');
+    }
+    const payload = await readContactBody(body);
+    const row = await InventoryVendorContact.findOneAndUpdate(
+        { _id: id, vendorId: vendor._id },
+        payload,
+        { new: true },
+    ).lean();
+    if (!row) throw httpError(404, 'Contact was not found.');
+    return presentContact(row);
+}
+
 export async function createVendorContact(req, res) {
     try {
         const vendor = await requireVendor(req.params.id);
@@ -210,21 +257,22 @@ export async function createVendorContact(req, res) {
 export async function updateVendorContact(req, res) {
     try {
         const vendor = await requireVendor(req.params.id);
-        let contactId = req.params.contactId;
-        if (isZohoContactId(contactId)) {
-            const copied = await localCopyOfZoho(vendor._id, contactId);
-            contactId = copied._id;
-        } else if (!mongoose.isValidObjectId(contactId)) {
-            throw httpError(404, 'Contact was not found.');
-        }
+        const contactId = String(req.params.contactId || '');
+        await requireExistingVendorContact(vendor._id, contactId);
         const payload = await readContactBody(req.body);
-        const row = await InventoryVendorContact.findOneAndUpdate(
-            { _id: contactId, vendorId: vendor._id },
-            payload,
-            { new: true },
-        ).lean();
-        if (!row) throw httpError(404, 'Contact was not found.');
-        res.json(presentContact(row));
+        await assertNoPendingContactEdit('vendorContact', vendor._id, contactId);
+        const held = await holdNewRecord(req, {
+            kind: 'vendorContact',
+            title: payload.name,
+            detail: vendor.name ? `Vendor contact edit · ${vendor.name}` : 'Vendor contact edit',
+            parentId: String(vendor._id),
+            payload: { ...req.body, contactId, action: 'update' },
+        });
+        if (held) {
+            res.status(202).json(held);
+            return;
+        }
+        res.json(await applyVendorContactUpdate(vendor._id, contactId, req.body));
     } catch (error) {
         sendError(res, error);
     }

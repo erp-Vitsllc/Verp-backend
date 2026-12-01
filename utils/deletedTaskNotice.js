@@ -70,6 +70,10 @@ export function noticeKeysForRecord(record) {
         const serviceId = String(meta.serviceRecordId || "").trim();
         if (id && serviceId) keys.push(`TASK|${type}|${id}|${serviceId}`);
         else if (id) keys.push(`TASK|${type}|${id}`);
+    } else if (type === "Vehicle Access Fuel Reminder") {
+        const month = String(record?.extra2 || meta.monthKey || "").trim();
+        if (id && month) keys.push(`TASK|${type}|${id}|${month}`);
+        else if (month) keys.push(`TASK|${type}|${month}`);
     } else if (!isExpiryNoticeType(type)) {
         const noticeType = workflowNoticeType(type);
         if (id) keys.push(`TASK|${noticeType}|${id}`);

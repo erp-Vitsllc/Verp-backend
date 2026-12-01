@@ -78,6 +78,7 @@ const workOrderSchema = new mongoose.Schema(
         lpoLocked: { type: Boolean, default: false },
         actualBoq: {
             status: { type: String, enum: ['', 'draft', 'pending', 'approved', 'rejected'], default: '' },
+            approvalStage: { type: String, enum: ['', 'purchaser', 'manager'], default: '' },
             tables: { type: [mongoose.Schema.Types.Mixed], default: [] },
             tableLayout: { type: mongoose.Schema.Types.Mixed, default: null },
             requestedByName: { type: String, default: '' },

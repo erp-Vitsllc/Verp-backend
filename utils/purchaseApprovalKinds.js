@@ -20,6 +20,15 @@ export function purchaseApprovalLabel(kind) {
     return PURCHASE_APPROVAL_LABELS[kind] || 'Record';
 }
 
+/** Sentence on the purchase officer bell and task for a held add or edit. */
+export function purchaseApprovalWaitingText(row = {}) {
+    const label = purchaseApprovalLabel(row.kind);
+    const title = row.title || label;
+    const verb = row?.payload?.action === 'update' ? 'edited' : 'added';
+    const who = row.requestedByName || 'An employee';
+    return `${who} ${verb} ${label.toLowerCase()} "${title}" and it is waiting for your approval.`;
+}
+
 export function purchaseApprovalPath(kind, { parentId = '', approvalId = '' } = {}) {
     const parent = String(parentId || '').trim();
     const query = approvalId ? `?approvalId=${encodeURIComponent(approvalId)}` : '';

@@ -5,7 +5,8 @@ import { ensureAttachmentPersistedToS3 } from '../../utils/s3Upload.js';
 import { assertPdfAttachment } from './pdfAttachment.js';
 import { cleanName, httpError, sendError } from './http.js';
 import InventoryItem from '../../models/inventory/InventoryItem.js';
-import { applyItemStock, createPendingItemRecord } from './itemStock.js';
+import { adjustBilledItemStock, applyItemStock, createPendingItemRecord } from './itemStock.js';
+import { billEditStockBlocked } from '../../utils/billEditStock.js';
 import { resolveItemCatalog } from './items.js';
 import { awaitAdminDeletionArchive } from '../../utils/adminDeletionArchiveRun.js';
 import {
@@ -170,6 +171,128 @@ async function reversePostedStock(quantities) {
         }
         throw error;
     }
+}
+
+const BILL_EDIT_STOCK_ERROR = 'This bill cannot be edited because available stock is lower than the quantity being removed.';
+
+function itemIdOf(line) {
+    const id = line?.itemId ? String(line.itemId) : '';
+    return mongoose.isValidObjectId(id) ? id : '';
+}
+
+function totalsByItemId(lines) {
+    const totals = new Map();
+    for (const line of lines || []) {
+        const quantity = Number(line.quantity) || 0;
+        if (quantity <= 0) continue;
+        const id = itemIdOf(line);
+        if (!id) continue;
+        totals.set(id, roundMoney((totals.get(id) || 0) + quantity));
+    }
+    return totals;
+}
+
+async function resolveLooseItemId(line) {
+    const model = String(line?.modelNumber || '').trim();
+    if (!model) return '';
+    const query = { modelNumber: { $regex: new RegExp(`^${escapeRegex(model)}$`, 'i') } };
+    if (line.brandId && mongoose.isValidObjectId(String(line.brandId))) query.brandId = line.brandId;
+    if (line.categoryId && mongoose.isValidObjectId(String(line.categoryId))) query.categoryId = line.categoryId;
+    const found = await InventoryItem.find(query).select('_id').limit(2).lean();
+    if (found.length !== 1) return '';
+    return String(found[0]._id);
+}
+
+async function attachResolvedItemIds(lines) {
+    const prepared = [];
+    for (const line of lines || []) {
+        const id = itemIdOf(line);
+        if (id) {
+            prepared.push({ ...line, itemId: id });
+            continue;
+        }
+        const resolved = await resolveLooseItemId(line);
+        prepared.push({ ...line, itemId: resolved || line.itemId || null });
+    }
+    return prepared;
+}
+
+function lineStockBody(line) {
+    return {
+        price: line.unitPrice,
+        keepItem: Boolean(line.keepItem),
+        categoryId: line.categoryId,
+        subcategoryId: line.subcategoryId,
+        brandId: line.brandId,
+        modelNumber: line.modelNumber,
+        itemName: line.itemName,
+    };
+}
+
+async function applyPostedQuantityDeltas(previous, preparedLines, applied) {
+    const nextTotals = totalsByItemId(preparedLines);
+    const lineByItem = new Map();
+    for (const line of preparedLines) {
+        const id = itemIdOf(line);
+        if (id) lineByItem.set(id, line);
+    }
+    for (const [id, oldQty] of previous.totals) {
+        const nextQty = nextTotals.get(id) || 0;
+        const delta = roundMoney(nextQty - oldQty);
+        const line = lineByItem.get(id);
+        if (line) {
+            await adjustBilledItemStock(id, lineStockBody(line), delta);
+        } else if (delta !== 0) {
+            await adjustBilledItemStock(id, { keepItem: false }, delta, { updatePrice: false });
+        }
+        if (delta !== 0) applied.push({ id, delta });
+    }
+}
+
+async function undoAppliedDeltas(applied) {
+    for (const edit of [...(applied || [])].reverse()) {
+        await InventoryItem.updateOne({ _id: edit.id }, { $inc: { availableQuantity: roundMoney(-edit.delta) } });
+    }
+}
+
+async function undoPostedQuantities(lines) {
+    for (const [id, quantity] of totalsByItemId(lines)) {
+        if (quantity > 0) {
+            await InventoryItem.updateOne({ _id: id }, { $inc: { availableQuantity: -quantity } });
+        }
+    }
+}
+
+async function rollbackRepost(tracker) {
+    await undoPostedQuantities(tracker?.freshPosted);
+    await undoAppliedDeltas(tracker?.applied);
+}
+
+async function repostPreparedLines(req, entry, previous, preparedLines, tracker) {
+    const oldIds = new Set(previous?.totals ? [...previous.totals.keys()] : []);
+    if (previous?.totals?.size) await applyPostedQuantityDeltas(previous, preparedLines, tracker.applied);
+    const fresh = preparedLines.filter((line) => {
+        const id = itemIdOf(line);
+        return !(id && oldIds.has(id));
+    });
+    if (fresh.length) {
+        entry.postedCount = 0;
+        entry.lines = fresh.map((line) => ({ ...line }));
+        entry.markModified('lines');
+        try {
+            tracker.freshPosted = await postLines(req, entry, entry.lines);
+        } catch (error) {
+            tracker.freshPosted = (entry.lines || []).slice(0, entry.postedCount || 0);
+            throw error;
+        }
+    }
+    const freshQueue = [...(tracker.freshPosted || [])];
+    return preparedLines.map((line) => {
+        const id = itemIdOf(line);
+        if (id && oldIds.has(id)) return plainLines([line])[0];
+        const posted = freshQueue.shift();
+        return posted ? { ...posted } : plainLines([line])[0];
+    });
 }
 
 function clipNote(value) {
@@ -653,39 +776,68 @@ export async function saveStockEntry(req, res) {
                 ? (entry.pendingEdit?.toObject?.() || entry.pendingEdit)
                 : null;
             const hasQuantity = previousLines.some((line) => Number(line.quantity) > 0);
-            if (hasQuantity && stockDeleteBlockReason(previous)) {
-                throw httpError(400, 'This bill cannot be edited because available stock is lower than the quantity it added.');
-            }
-            if (hasQuantity) await reversePostedStock(previous);
-            try {
-                Object.assign(entry, payload, { postedCount: 0, editPending: false });
-                entry.pendingEdit = undefined;
-                entry.markModified('lines');
-                entry.markModified('pendingEdit');
-                if (!posting) {
+            const preparedLines = await attachResolvedItemIds(lines);
+            if (!posting) {
+                if (hasQuantity && stockDeleteBlockReason(previous)) {
+                    throw httpError(400, 'This bill cannot be moved back to draft because available stock is lower than the quantity it added.');
+                }
+                if (hasQuantity) await reversePostedStock(previous);
+                try {
+                    Object.assign(entry, payload, { postedCount: 0, editPending: false, lines: preparedLines });
+                    entry.pendingEdit = undefined;
+                    entry.markModified('lines');
+                    entry.markModified('pendingEdit');
                     entry.status = 'draft';
                     entry.postedAt = null;
                     await entry.save();
                     await notifyDraftBill({ entry, actorId: req.user?.id });
                     res.json(presentEntry(entry));
                     return;
+                } catch (error) {
+                    if (previous?.totals) {
+                        for (const [id, quantity] of previous.totals) {
+                            await InventoryItem.updateOne({ _id: id }, { $inc: { availableQuantity: quantity } });
+                        }
+                    }
+                    entry.status = 'posted';
+                    entry.lines = previousLines;
+                    entry.postedCount = previousLines.length;
+                    if (keptEdit) {
+                        entry.editPending = true;
+                        entry.pendingEdit = keptEdit;
+                        entry.markModified('pendingEdit');
+                    }
+                    entry.markModified('lines');
+                    await entry.save().catch(() => {});
+                    throw error;
                 }
+            }
+            if (hasQuantity && !previous) {
+                throw httpError(400, 'This bill cannot be edited because its items cannot be matched to stock.');
+            }
+            if (hasQuantity && billEditStockBlocked(previous, totalsByItemId(preparedLines))) {
+                throw httpError(400, BILL_EDIT_STOCK_ERROR);
+            }
+            const tracker = { applied: [], freshPosted: [] };
+            try {
+                Object.assign(entry, payload, { postedCount: 0, editPending: false, lines: preparedLines });
+                entry.pendingEdit = undefined;
+                entry.markModified('lines');
+                entry.markModified('pendingEdit');
                 entry.status = 'posting';
                 await entry.save();
-                const postedLines = await postLines(req, entry, lines);
+                const postedLines = await repostPreparedLines(req, entry, previous, preparedLines, tracker);
                 entry.lines = postedLines;
+                entry.postedCount = postedLines.length;
                 entry.status = 'posted';
                 entry.postedAt = entry.postedAt || new Date();
+                entry.markModified('lines');
                 await entry.save();
                 await closeDraftBill(entry._id, req.user?.employeeObjectId);
                 res.json(presentEntry(entry));
                 return;
             } catch (error) {
-                if (previous?.totals) {
-                    for (const [id, quantity] of previous.totals) {
-                        await InventoryItem.updateOne({ _id: id }, { $inc: { availableQuantity: quantity } });
-                    }
-                }
+                await rollbackRepost(tracker).catch(() => {});
                 entry.status = 'posted';
                 entry.lines = previousLines;
                 entry.postedCount = previousLines.length;
@@ -827,11 +979,16 @@ async function approvePostedBillEdit(req, officer) {
     const pending = existing.pendingEdit.toObject?.() || existing.pendingEdit;
     const previousLines = plainLines(existing.lines);
     const previous = await billItemQuantities(existing.lines);
+    const nextLines = plainLines(pending.lines);
+    const preparedLines = await attachResolvedItemIds(nextLines);
     const hasQuantity = previousLines.some((line) => Number(line.quantity) > 0);
-    if (hasQuantity && stockDeleteBlockReason(previous)) {
-        throw httpError(400, 'This bill cannot be edited because available stock is lower than the quantity it added.');
+    if (hasQuantity && !previous) {
+        throw httpError(400, 'This bill cannot be edited because its items cannot be matched to stock.');
     }
-    if (hasQuantity) await reversePostedStock(previous);
+    if (hasQuantity && billEditStockBlocked(previous, totalsByItemId(preparedLines))) {
+        throw httpError(400, BILL_EDIT_STOCK_ERROR);
+    }
+    const tracker = { applied: [], freshPosted: [] };
     try {
         existing.purchaseSource = pending.purchaseSource === 'manual' ? 'manual' : 'vendor';
         existing.vendorId = pending.vendorId || null;
@@ -840,7 +997,7 @@ async function approvePostedBillEdit(req, officer) {
         existing.lpoNo = pending.lpoNo || '';
         existing.note = pending.note || '';
         existing.attachment = pending.attachment || { name: '', mimeType: '', publicId: '', url: '' };
-        existing.lines = plainLines(pending.lines);
+        existing.lines = preparedLines;
         existing.postedCount = 0;
         existing.editPending = false;
         existing.pendingEdit = undefined;
@@ -849,8 +1006,9 @@ async function approvePostedBillEdit(req, officer) {
         existing.markModified('lines');
         existing.markModified('pendingEdit');
         await existing.save();
-        const postedLines = await postLines(req, existing, plainLines(pending.lines));
+        const postedLines = await repostPreparedLines(req, existing, previous, preparedLines, tracker);
         existing.lines = postedLines;
+        existing.postedCount = postedLines.length;
         existing.status = 'posted';
         existing.postedAt = existing.postedAt || new Date();
         existing.markModified('lines');
@@ -859,11 +1017,7 @@ async function approvePostedBillEdit(req, officer) {
         await closeDraftBill(existing._id, req.user?.employeeObjectId);
         return existing;
     } catch (error) {
-        if (previous?.totals) {
-            for (const [id, quantity] of previous.totals) {
-                await InventoryItem.updateOne({ _id: id }, { $inc: { availableQuantity: quantity } });
-            }
-        }
+        await rollbackRepost(tracker).catch(() => {});
         existing.status = 'posted';
         existing.lines = previousLines;
         existing.postedCount = previousLines.length;

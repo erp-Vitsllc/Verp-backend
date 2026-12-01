@@ -4,6 +4,8 @@ import User from '../models/User.js';
 import DashboardAction from '../models/DashboardAction.js';
 import Flowchart from '../models/Flowchart.js';
 import AssetHistory from '../models/AssetHistory.js';
+import AssetItem from '../models/AssetItem.js';
+import { ensureOpenNoticeTasks } from './ensureOpenNoticeTasks.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
 import { resolveAssetControllerEmployee, getResolvedFleetHrEmployee } from './assetApprovalHelpers.js';
 import { emailFrontendUrl } from './resolveFrontendBaseUrl.js';
@@ -950,7 +952,7 @@ export async function upsertHandoverDashboardAction({
         extra2: stageLabel,
         extra3: buildHandoverDashboardExtra3(asset._id, historyId, { viewerRole: 'actor' }),
     });
-    await DashboardAction.findOneAndUpdate(
+    const saved = await DashboardAction.findOneAndUpdate(
         {
             requestId: asset._id,
             requestType: 'Asset Assignment',
@@ -974,6 +976,71 @@ export async function upsertHandoverDashboardAction({
         },
         { upsert: true, new: true, setDefaultsOnInsert: true },
     );
+    if (saved) {
+        await ensureOpenNoticeTasks([saved]).catch((error) => {
+            console.warn('[handover notice task]', error?.message || error);
+        });
+    }
+    return saved;
+}
+
+/**
+ * HR is still waiting on this handover, so the vehicle bell must show that row.
+ * A missing or stale assignee is written back to the current flowchart HR.
+ */
+export async function restoreMissingFleetHandoverNotices() {
+    const hr = await resolveHrEmployee();
+    if (!hr?._id) return { restored: 0 };
+
+    const assets = await AssetItem.find({
+        'pendingActionDetails.vehicleHandoverFlow.stage': { $in: ['hr', 'management', 'hod'] },
+        'pendingActionDetails.vehicleHandoverFlow.historyId': { $exists: true, $nin: [null, ''] },
+    })
+        .select('assetId name pendingActionDetails actionRequiredBy')
+        .limit(40)
+        .lean();
+    if (!assets.length) return { restored: 0 };
+
+    const pending = await DashboardAction.find({
+        requestId: { $in: assets.map((asset) => asset._id) },
+        requestType: 'Asset Assignment',
+        status: 'Pending',
+        ...HANDOVER_ACTOR_ROW_FILTER,
+    })
+        .select('_id requestId assignedTo extra1 extra2 extra3 requestedByName requestedDate assignedToEmpId requestType status')
+        .lean();
+
+    let restored = 0;
+    for (const asset of assets) {
+        const historyId = String(asset.pendingActionDetails?.vehicleHandoverFlow?.historyId || '');
+        const row = pending.find((item) => String(item.requestId) === String(asset._id));
+        let meta = {};
+        try {
+            meta = JSON.parse(row?.extra3 || '{}');
+        } catch {
+            meta = {};
+        }
+        const sameHistory = row && String(meta.historyId || '') === historyId;
+        const sameHr = row && String(row.assignedTo || '') === String(hr._id);
+        if (sameHistory && sameHr) {
+            await ensureOpenNoticeTasks([row]).catch(() => null);
+            continue;
+        }
+        if (String(asset.actionRequiredBy || '') !== String(hr._id)) {
+            await AssetItem.updateOne({ _id: asset._id }, { $set: { actionRequiredBy: hr._id } });
+        }
+        await upsertHandoverDashboardAction({
+            asset,
+            actor: hr,
+            assigner: null,
+            historyId,
+            stageLabel: 'HR Approval',
+            subjectName: asset.name || '',
+            subjectEmpId: asset.assetId || '',
+        });
+        restored += 1;
+    }
+    return { restored };
 }
 
 /** Outgoing task for the admin/assigner — stays pending until HR final approval. */

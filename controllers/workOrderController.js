@@ -1373,6 +1373,7 @@ async function saveActualBoq(req, res, order, actorName) {
 
     order.actualBoq = {
         status: submitting ? 'pending' : 'draft',
+        approvalStage: submitting ? (pendingNewItems ? 'purchaser' : 'manager') : '',
         tables: storedTables,
         requestedByName: actorName,
         requestedById: String(actor._id),
@@ -1714,62 +1715,6 @@ function persistMrBatches(order, batches) {
     order.markModified('materialRequest');
 }
 
-async function openMaterialRequest(order, actorName) {
-    const officer = await findPurchaseOfficer();
-    const employee = officer?.empObjectId
-        ? await EmployeeBasic.findById(officer.empObjectId)
-            .select('firstName lastName companyEmail workEmail status profileStatus employeeId primaryReportee')
-            .populate('primaryReportee', 'companyEmail workEmail status profileStatus')
-            .lean()
-        : null;
-    const purchaserName = String(officer?.employeeName || [employee?.firstName, employee?.lastName].filter(Boolean).join(' ') || '').trim();
-    order.materialRequest = {
-        status: 'open',
-        built: false,
-        createdAt: new Date(),
-        purchaserName,
-        purchaserId: officer?.empObjectId ? String(officer.empObjectId) : '',
-        tables: [],
-    };
-    order.markModified('materialRequest');
-    if (!officer?.empObjectId) {
-        return { message: 'Actual BOQ approved. Assign an active Purchase Officer on the flowchart so the material request can be assigned.' };
-    }
-    const notice = {
-        extra1: `Create the MR for ${order.workOrderNo}`,
-        extra2: `${actorName} approved the actual BOQ. Create the material request from these lines.`,
-        subject: `${order.workOrderNo}: create the material request`,
-        message: `Create the material request for ${order.workOrderNo}`,
-    };
-    await syncDashboardAction({
-        requestId: order._id,
-        requestType: MATERIAL_REQUEST,
-        assignedTo: officer.empObjectId,
-        status: 'Pending',
-        subjectName: order.customer || '',
-        requestedByName: actorName,
-        extra1: notice.extra1,
-        extra2: notice.extra2,
-        extra3: JSON.stringify({ path: `${workOrderDetailsPath(order._id, 'mr')}` }),
-    });
-    const companyEmail = String(officer.companyEmail || employee?.companyEmail || '').trim();
-    if (!companyEmail) {
-        return { message: `Material request assigned to ${purchaserName || 'the purchase officer'}. No company email is set, so the email was not sent.` };
-    }
-    try {
-        const sent = await sendWorkOrderFollowUpEmail({
-            employee: employee ? { ...employee, companyEmail, workEmail: '' } : { companyEmail, firstName: purchaserName, status: 'Active', profileStatus: 'Active' },
-            notice,
-            workOrderId: String(order._id),
-            section: 'mr',
-        });
-        return { message: sent.message || `Email sent to ${companyEmail}.` };
-    } catch (error) {
-        console.error('Material request email failed:', error);
-        return { message: 'The material request task was saved. Email could not be sent.' };
-    }
-}
-
 function boqItemKey(row) {
     return ['category', 'subcategory', 'item', 'brand', 'modelNo']
         .map((key) => String(row?.[key] || '').trim().toLowerCase())
@@ -2098,9 +2043,63 @@ function storedItemNote(created) {
     return `${count} new item${count === 1 ? '' : 's'} stored with the other items as Out of Stock.`;
 }
 
+function actualBoqStage(order) {
+    const stored = String(order?.actualBoq?.approvalStage || '');
+    if (stored === 'purchaser' || stored === 'manager') return stored;
+    return boqTablesHavePurchaserItems(order?.actualBoq?.tables) ? 'purchaser' : 'manager';
+}
+
+async function forwardActualBoqToManager(req, res, order, actorName) {
+    const manager = await findProjectManager();
+    if (!manager?._id) {
+        return res.status(400).json({ message: 'Assign an active Project Manager on the flowchart before sending the actual BOQ.' });
+    }
+    order.actualBoq.approvalStage = 'manager';
+    order.actualBoq.status = 'pending';
+    order.markModified('actualBoq');
+    await order.save();
+    const managerName = [manager.firstName, manager.lastName].filter(Boolean).join(' ').trim() || 'the project manager';
+    const notice = {
+        extra1: `Approve the actual BOQ on ${order.workOrderNo}`,
+        extra2: `${actorName} approved the actual BOQ. Approve it, or reject with a description.`,
+        subject: `${order.workOrderNo}: actual BOQ approval`,
+        message: `Approve the actual BOQ on ${order.workOrderNo}`,
+    };
+    await syncDashboardAction({
+        requestId: order._id,
+        requestType: ACTUAL_BOQ_REQUEST,
+        assignedTo: manager._id,
+        status: 'Pending',
+        subjectName: order.customer || '',
+        requestedByName: actorName,
+        extra1: notice.extra1,
+        extra2: notice.extra2,
+        extra3: JSON.stringify({ path: `${workOrderDetailsPath(order._id, 'actual-boq')}` }),
+    });
+    await markActualBoqProjectTask(order._id);
+    let emailMessage = `Waiting for ${managerName}.`;
+    try {
+        const sent = await sendWorkOrderFollowUpEmail({
+            employee: manager,
+            notice,
+            workOrderId: String(order._id),
+            section: 'actual-boq',
+        });
+        emailMessage = sent.message || emailMessage;
+    } catch (error) {
+        console.error('Actual BOQ project manager email failed:', error);
+        emailMessage = `The task was sent to ${managerName}. Email could not be sent.`;
+    }
+    return res.status(200).json({
+        workOrder: await presentedForViewer(order, req),
+        emailMessage,
+        actualBoqSaved: true,
+    });
+}
+
 async function decideActualBoq(req, res, order, actorName) {
-    const gated = boqTablesHavePurchaserItems(order.actualBoq?.tables);
-    if (gated) {
+    const stage = actualBoqStage(order);
+    if (stage === 'purchaser') {
         const officer = await findPurchaseOfficer();
         const allowed = isJwtSystemSuperUser(req.user) || actorIsPurchaseOfficer(req, officer);
         if (!allowed) return res.status(403).json({ message: 'Only the purchaser can approve this actual BOQ' });
@@ -2123,6 +2122,9 @@ async function decideActualBoq(req, res, order, actorName) {
         const gaps = boqTableGaps(order.actualBoq?.tables);
         if (gaps) return res.status(400).json({ message: gaps });
     }
+    if (decision === 'approve' && stage === 'purchaser') {
+        return forwardActualBoqToManager(req, res, order, actorName);
+    }
     let storedNote = '';
     if (decision === 'approve') {
         try {
@@ -2135,14 +2137,11 @@ async function decideActualBoq(req, res, order, actorName) {
         }
     }
     order.actualBoq.status = decision === 'approve' ? 'approved' : 'rejected';
+    order.actualBoq.approvalStage = '';
     order.actualBoq.reason = decision === 'reject' ? reason : '';
     order.actualBoq.decidedByName = actorName;
     order.actualBoq.decidedAt = new Date();
     order.markModified('actualBoq');
-    let mrMessage = '';
-    if (decision === 'approve') {
-        mrMessage = (await openMaterialRequest(order, actorName)).message;
-    }
     await order.save();
     const closed = decision === 'approve' ? 'Approved' : 'Rejected';
     await closeActualBoqNotice(order, closed, reason || 'Actual BOQ approved');
@@ -2154,7 +2153,7 @@ async function decideActualBoq(req, res, order, actorName) {
     });
     return res.status(200).json({
         workOrder: await presentedForViewer(order, req),
-        emailMessage: decision === 'approve' ? [storedNote, mrMessage].filter(Boolean).join(' ') : '',
+        emailMessage: decision === 'approve' ? storedNote : '',
         actualBoqSaved: true,
     });
 }

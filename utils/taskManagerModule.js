@@ -6,8 +6,8 @@ import EmployeeBasic from "../models/EmployeeBasic.js";
 import TaskManagerTask from "../models/TaskManagerTask.js";
 import EmployeeContact from "../models/EmployeeContact.js";
 import { emailFrontendUrl } from "./resolveFrontendBaseUrl.js";
+import { taskAssignmentEmail } from "./taskAssignmentEmail.js";
 import { workOrderDetailsPath } from "./workOrderPath.js";
-import { resolveEmployeeEmailWithReporteeLoaded } from "./resolveEmployeeEmail.js";
 import { isReqUserSystemSuperUser } from "./systemSuperUser.js";
 import { buildEmployeeExpiryAccessPath, buildEmployeePathWithFocus } from "./notificationFocusNavigation.js";
 import {
@@ -86,6 +86,22 @@ export function moduleForText(...parts) {
     return { module: "general", label: "Task Manager", path: "/task-manager" };
 }
 
+function pathFromExtra(extraText = "") {
+    const match = /"path"\s*:\s*"([^"]+)"/.exec(String(extraText || ""));
+    const path = match ? match[1].replace(/\\\//g, "/") : "";
+    if (!path.startsWith("/") || path.startsWith("//")) return "";
+    return path;
+}
+
+function fleetVehicleNotice(requestType, extraText = "") {
+    const type = String(requestType || "");
+    if (!/asset/i.test(type)) return false;
+    const extra = String(extraText || "");
+    return /"isFleetVehicle"\s*:\s*true/i.test(extra)
+        || /handoverViewerRole/i.test(extra)
+        || /\bvhcl-\d+/i.test(extra);
+}
+
 export function moduleForRequestType(requestType, extraText = "") {
     const type = String(requestType || "");
     const low = type.toLowerCase();
@@ -108,13 +124,23 @@ export function moduleForRequestType(requestType, extraText = "") {
         return { module: "loan", label: "Loan and Advance", path: "/HRM/LoanAndAdvance" };
     }
     if (low.includes("reward")) return { module: "reward", label: "Reward", path: "/HRM/Reward" };
+    if (low === "salary month open") {
+        const path = pathFromExtra(extraText);
+        return { module: "salary", label: "Salary", path: path || "/HRM/Salary" };
+    }
     if (low.includes("salary")) return { module: "salary", label: "Salary", path: "/HRM/Salary" };
     if (low.includes("utility")) return { module: "utility", label: "Utility Bills", path: "/HRM/Asset/UtilityBills" };
-    if (low.includes("purchase approval")) return { module: "inventory", label: "Inventory", path: "/inventory/item-master" };
+    if (low.includes("purchase approval")) {
+        const path = pathFromExtra(extraText);
+        return { module: "inventory", label: "Inventory", path: path || "/inventory/item-master" };
+    }
     if (low.includes("inventory bill")) return { module: "inventory", label: "Bills", path: "/inventory/bills" };
     if (low.includes("work order")) return { module: "workorder", label: "Work Order", path: "/production/work-order" };
     if (low.includes("payment")) return { module: "payment", label: "Payments", path: "/Accounts/Payments" };
     if (low.includes("company")) return { module: "company", label: "Company", path: "/Company" };
+    if (fleetVehicleNotice(type, extraText)) {
+        return { module: "vehicle", label: "Vehicle", path: "/HRM/Asset/Vehicle" };
+    }
     if (low.includes("asset") || low.includes("tool")) {
         return { module: "tools", label: "Tools Asset", path: "/HRM/Asset" };
     }
@@ -995,44 +1021,76 @@ export async function deleteReassignmentNotices(task) {
     await DashboardAction.deleteMany({ requestId: { $in: ids }, requestType: "Task Manager" });
 }
 
-export async function sendTaskReassignedEmail({ toEmp, taskName, taskNumber, reason, modulePath, taskPath = "", requesterName, recordId = "" }) {
+async function companyEmailAddress(emp) {
+    const direct = String(emp?.companyEmail || "").trim();
+    if (direct) return direct;
+    if (!emp?._id && !emp?.employeeId) return "";
+    const query = emp._id
+        ? EmployeeBasic.findById(emp._id)
+        : EmployeeBasic.findOne({ employeeId: emp.employeeId });
+    const row = await query.select("companyEmail status").lean();
+    if (!row || String(row.status || "") === "Left User") return "";
+    return String(row.companyEmail || "").trim();
+}
+
+export async function sendTaskReassignedEmail({
+    toEmp,
+    taskName,
+    taskNumber,
+    reason,
+    description = "",
+    status = "Pending",
+    createdAt = "",
+    assignedBy = "",
+    assignedTo = "",
+    updatedBy = "",
+    updatedAt = "",
+    remarks = "",
+    heading = "Task Reassigned",
+    modulePath,
+    taskPath = "",
+    requesterName,
+    recordId = "",
+    emailType = "Task reassigned",
+} = {}) {
     const mail = mailTransport();
-    const resolved = await resolveEmployeeEmailWithReporteeLoaded(toEmp);
-    const to = resolved?.email;
+    const to = await companyEmailAddress(toEmp);
     if (!mail || !to) return { sent: false };
     const base = emailFrontendUrl();
     const path = taskPath || modulePath || "/task-manager";
     const link = path.startsWith("http") ? path : `${base}${path.startsWith("/") ? path : `/${path}`}`;
-    const escapeHtml = (value) =>
-        String(value || "")
-            .replace(/&/g, "&amp;")
-            .replace(/</g, "&lt;")
-            .replace(/>/g, "&gt;");
-    const who = escapeHtml(personName(toEmp) || "there");
-    const subject = `Task reassigned to you: ${taskName || taskNumber || "Task"}`;
-    const html = `
-            <p>Hello ${who},</p>
-            <p>This task has been reassigned to you.</p>
-            <p><strong>${escapeHtml(taskNumber || "Task")}</strong> — ${escapeHtml(taskName || "Task")}</p>
-            ${reason ? `<p><strong>Reason:</strong> ${escapeHtml(reason)}</p>` : ""}
-            ${requesterName ? `<p><strong>Requested by:</strong> ${escapeHtml(requesterName)}</p>` : ""}
-            <p><a href="${escapeHtml(link)}">Open Task</a></p>
-        `;
+    const assigneeName = assignedTo || personName(toEmp);
+    const actor = assignedBy || requesterName || "";
+    const note = remarks || reason || "";
+    const card = taskAssignmentEmail({
+        heading,
+        taskNumber,
+        status,
+        taskName,
+        description,
+        createdAt,
+        assignedBy: actor,
+        assignedTo: assigneeName,
+        updatedBy: updatedBy || actor,
+        updatedAt: updatedAt || new Date(),
+        remarks: note,
+        link,
+    });
     await mail.transporter.sendMail({
         from: mail.from,
         to,
-        subject,
-        html,
+        subject: card.subject,
+        html: card.html,
     });
     if (recordId) {
         await rememberSentEmail({
             from: mail.from,
             to: [to],
-            subject,
-            html,
+            subject: card.subject,
+            html: card.html,
             recordId,
             module: "Task Manager",
-            emailType: "Task reassigned",
+            emailType,
         });
     }
     return { sent: true, to };

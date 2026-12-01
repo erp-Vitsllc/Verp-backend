@@ -85,6 +85,11 @@ export function activityLane(requestType, extra3) {
     const meta = parsedMeta(extra3);
     const role = viewerRole(meta);
     if (role && /activation|asset approval|asset loss damage/i.test(type)) return `role:${role}`;
+    if (type === "Asset Assignment" || type === "Asset Assignment Escalation") {
+        const handoverRole = String(meta?.handoverViewerRole || "").trim();
+        const historyId = String(meta?.historyId || "").trim();
+        if (handoverRole || historyId) return `handover:${handoverRole}:${historyId}`;
+    }
     if (type === "Vehicle Service Request") {
         if (meta?.adminOfficerServiceTrack) return "admin-track";
         const serviceId = String(meta?.serviceRecordId || "").trim();

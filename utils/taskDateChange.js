@@ -24,6 +24,7 @@ function uniqueAddresses(list) {
 }
 
 /** Company addresses for one step of a completion-date change. */
+
 export function dateChangeMailTargets(event, parties = {}) {
     const requester = parties.requester;
     const assignee = parties.assignee;
