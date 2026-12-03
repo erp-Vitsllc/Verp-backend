@@ -75,15 +75,15 @@ test('only the utility-type bell is a task, not each SIM or account', () => {
     );
 });
 
-test('every 1st stays open until the previous month is paid', () => {
+test('every 1st stays open only until a bill is created', () => {
     assert.equal(entryMonthNeedsBillPayment([]), true);
     assert.equal(entryMonthNeedsBillPayment([{ status: 'Rejected', amount: 50 }]), true);
-    assert.equal(entryMonthNeedsBillPayment([{ status: 'Approved', amount: 50 }]), true);
+    assert.equal(entryMonthNeedsBillPayment([{ status: 'Approved', amount: 50 }]), false);
     assert.equal(
         entryMonthNeedsBillPayment([
             { status: 'Approved', amount: 108.87, zohoBillId: 'zb-1', zohoBillStatus: 'open' },
         ]),
-        true,
+        false,
     );
     assert.equal(entryMonthNeedsBillPayment([{ status: 'Paid', amount: 50 }]), false);
     assert.equal(

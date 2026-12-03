@@ -209,7 +209,7 @@ export function utilityTypeNoticeId(utilityType, noticeKind = 'missing-bill') {
     return `utility-type:${type}`;
 }
 
-/** "July — 2 SIM cards pending for payment" when that many bills are not uploaded. */
+/** "July — 2 SIM cards pending for payment" when that many bills are not created. */
 export function utilityTypePaymentMessage(utilityType, billMonth, count = 0) {
     const monthName = monthNameFromBillMonth(billMonth) || 'This';
     const type = String(utilityType || 'utility').trim() || 'utility';
@@ -351,15 +351,15 @@ export function entryMonthBillNotUploaded(bills = []) {
 }
 
 /**
- * Open on the 1st of every month while this number's previous month is not paid.
- * No bill counts as not paid. An uploaded bill that is still unpaid stays open.
- * Paid in ERP or Zoho closes it.
+ * Open while this number has no bill created for the month.
+ * A created bill is not pending, whether or not the vendor is paid yet.
+ * Rejected bills do not count as created.
  */
 export function entryMonthNeedsBillPayment(bills = []) {
     const rows = (Array.isArray(bills) ? bills : []).filter(
         (bill) => String(bill?.status || '') !== 'Rejected',
     );
-    return !utilityMonthBillIsSettled(rows);
+    return rows.length === 0;
 }
 
 /** @deprecated Use entryMonthNeedsBillPayment. A missing bill stays pending. */
@@ -879,9 +879,8 @@ async function openUtilityMonthNotices({
 /**
  * Daily at midnight, and when Accounts opens the utility bell or Task Manager:
  * 1) On the 1st of every month, Accounts is notified for the previous month
- *    when that bill is not paid. The same notice stays open until every number
- *    for that utility and month is paid. No bill counts as not paid. Next
- *    month's 1st opens the next previous month the same way.
+ *    when that bill has not been created. A created bill closes the notice.
+ *    Next month's 1st opens the next previous month the same way.
  * 2) A number is checked from the month it was created through the previous month.
  * 3) One email, one Accounts notification, and one Task Manager task per utility
  *    per month. Not one message per SIM.
@@ -929,7 +928,7 @@ async function runUtilityBillPaymentDayReminders() {
 
         const previousBillMonth = previousCalendarMonthKey(dubaiParts.year, dubaiParts.month);
         const activeEntries = await UtilityEntry.find({ status: 'Active' })
-            .select('createdAt status type values.monthlyRental')
+            .select('createdAt status type values.monthlyRental values.accountNumber values.accountNo')
             .lean();
         const billableEntries = activeEntries.filter((entry) =>
             entryHasBillableMonthlyRental(entry?.values || {}),
@@ -975,23 +974,50 @@ async function runUtilityBillPaymentDayReminders() {
             });
         }
 
-        const bills = entryIds.length && monthsToLoad.size
-            ? await UtilityBillPayment.find({
-                entryId: { $in: entryIds },
+        const accountToEntryId = new Map();
+        const accountNos = [];
+        for (const entry of billableEntries) {
+            const entryId = String(entry._id || '').trim();
+            if (!entryId) continue;
+            for (const raw of [entry?.values?.accountNumber, entry?.values?.accountNo]) {
+                const account = String(raw || '').trim();
+                const key = account.replace(/\s+/g, '').toLowerCase();
+                if (!account || !key) continue;
+                accountNos.push(account);
+                if (!accountToEntryId.has(key)) accountToEntryId.set(key, entryId);
+            }
+        }
+        const billQuery = monthsToLoad.size
+            ? {
                 billMonth: { $in: [...monthsToLoad] },
                 status: { $ne: 'Rejected' },
-            })
+                $or: [
+                    ...(entryIds.length ? [{ entryId: { $in: entryIds } }] : []),
+                    ...(accountNos.length ? [{ accountNo: { $in: accountNos } }] : []),
+                ],
+            }
+            : null;
+        const bills = billQuery && billQuery.$or.length
+            ? await UtilityBillPayment.find(billQuery)
                 .select(
-                    'entryId billMonth status amount zohoBillId zohoBillIds zohoBillNumber zohoBillStatus zohoLineItems zohoSyncedAt',
+                    'entryId accountNo billMonth status amount zohoBillId zohoBillIds zohoBillNumber zohoBillStatus zohoLineItems zohoSyncedAt',
                 )
                 .lean()
             : [];
         const billsByEntryMonth = new Map();
-        for (const bill of bills) {
-            const key = `${String(bill.entryId || '').trim()}|${normalizeUtilityBillMonth(bill.billMonth)}`;
+        const pushBill = (entryId, ym, bill) => {
+            if (!entryId || !ym) return;
+            const key = `${entryId}|${ym}`;
             const list = billsByEntryMonth.get(key) || [];
+            if (list.some((row) => String(row._id || '') === String(bill._id || ''))) return;
             list.push(bill);
             billsByEntryMonth.set(key, list);
+        };
+        for (const bill of bills) {
+            const ym = normalizeUtilityBillMonth(bill.billMonth);
+            pushBill(String(bill.entryId || '').trim(), ym, bill);
+            const accountKey = String(bill.accountNo || '').replace(/\s+/g, '').trim().toLowerCase();
+            pushBill(accountToEntryId.get(accountKey), ym, bill);
         }
 
         const monthRows = (check, ym) =>
