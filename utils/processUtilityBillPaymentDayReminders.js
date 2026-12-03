@@ -209,7 +209,7 @@ export function utilityTypeNoticeId(utilityType, noticeKind = 'missing-bill') {
     return `utility-type:${type}`;
 }
 
-/** "July — 2 SIM cards pending for payment" when that many bills are not created. */
+/** "July — 2 SIM cards pending for payment" is not used for a Not updated month. */
 export function utilityTypePaymentMessage(utilityType, billMonth, count = 0) {
     const monthName = monthNameFromBillMonth(billMonth) || 'This';
     const type = String(utilityType || 'utility').trim() || 'utility';
@@ -351,15 +351,11 @@ export function entryMonthBillNotUploaded(bills = []) {
 }
 
 /**
- * Open while this number has no bill created for the month.
- * A created bill is not pending, whether or not the vendor is paid yet.
- * Rejected bills do not count as created.
+ * Not updated means no bill was entered for that month.
+ * That is not a pending payment, so it does not open a reminder.
  */
-export function entryMonthNeedsBillPayment(bills = []) {
-    const rows = (Array.isArray(bills) ? bills : []).filter(
-        (bill) => String(bill?.status || '') !== 'Rejected',
-    );
-    return rows.length === 0;
+export function entryMonthNeedsBillPayment() {
+    return false;
 }
 
 /** @deprecated Use entryMonthNeedsBillPayment. A missing bill stays pending. */
@@ -878,9 +874,7 @@ async function openUtilityMonthNotices({
 
 /**
  * Daily at midnight, and when Accounts opens the utility bell or Task Manager:
- * 1) On the 1st of every month, Accounts is notified for the previous month
- *    when that bill has not been created. A created bill closes the notice.
- *    Next month's 1st opens the next previous month the same way.
+ * 1) A month with no bill is Not updated. It does not open a payment reminder.
  * 2) A number is checked from the month it was created through the previous month.
  * 3) One email, one Accounts notification, and one Task Manager task per utility
  *    per month. Not one message per SIM.

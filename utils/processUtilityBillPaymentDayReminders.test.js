@@ -75,9 +75,9 @@ test('only the utility-type bell is a task, not each SIM or account', () => {
     );
 });
 
-test('every 1st stays open only until a bill is created', () => {
-    assert.equal(entryMonthNeedsBillPayment([]), true);
-    assert.equal(entryMonthNeedsBillPayment([{ status: 'Rejected', amount: 50 }]), true);
+test('a not updated month does not open a payment reminder', () => {
+    assert.equal(entryMonthNeedsBillPayment([]), false);
+    assert.equal(entryMonthNeedsBillPayment([{ status: 'Rejected', amount: 50 }]), false);
     assert.equal(entryMonthNeedsBillPayment([{ status: 'Approved', amount: 50 }]), false);
     assert.equal(
         entryMonthNeedsBillPayment([
