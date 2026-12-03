@@ -1,5 +1,6 @@
 import DashboardAction from "../models/DashboardAction.js";
 import EmployeeBasic from "../models/EmployeeBasic.js";
+import { isLeftUserStatus } from "./applyEmployeeLeftUserStatus.js";
 import { syncDashboardAction } from "./syncDashboard.js";
 import { resolvePortalActorId } from "./resolvePortalActorId.js";
 
@@ -47,6 +48,20 @@ export async function notifyProfileHrSubmitReminder({
         if (!requestId || !assignedTo) return { sent: false, reason: "MISSING_ACTOR" };
 
         const kind = entityKind === "company" ? "company" : "employee";
+        if (kind === "employee" && isLeftUserStatus(subject?.status)) {
+            return { sent: false, reason: "LEFT_USER" };
+        }
+        if (kind === "employee") {
+            const code = String(subject?.employeeId || "").trim();
+            const requestKey = String(requestId || "").trim();
+            let existing = null;
+            if (code) {
+                existing = await EmployeeBasic.findOne({ employeeId: code }).select("status").lean();
+            } else if (/^[0-9a-fA-F]{24}$/.test(requestKey)) {
+                existing = await EmployeeBasic.findById(requestKey).select("status").lean();
+            }
+            if (isLeftUserStatus(existing?.status)) return { sent: false, reason: "LEFT_USER" };
+        }
         const name = `${subject?.firstName || ""} ${subject?.lastName || ""}`.trim()
             || subject?.name
             || subject?.employeeId

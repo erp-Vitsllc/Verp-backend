@@ -8,6 +8,7 @@ import { fetchCustomerInvoices, fetchVendorContact, getZohoOrganizationId } from
 import { escapeRegex } from '../../utils/zohoListQuery.js';
 import { dubaiDateKey } from '../../utils/workOrderNumber.js';
 import { priceDeliveries } from '../inventory/deliveries.js';
+import { approvalStamp, enrichDeliverySigners } from '../../utils/deliveryNoteSigners.js';
 import { cleanName, httpError, listLimit, nameKey, sendError } from '../inventory/http.js';
 import { holdNewRecord } from '../../utils/purchaseApproval.js';
 import {
@@ -702,29 +703,37 @@ export async function listCustomerDeliveries(req, res) {
             })
                 .sort({ createdAt: -1 })
                 .limit(200)
-                .select('deliveryNo deliveryType status doDate projectName workOrderNo customerName deliveryAddress contactPersonName contactNumber note lines stockApplied createdAt')
+                .select('deliveryNo deliveryType status doDate projectName workOrderNo customerName deliveryAddress contactPersonName contactNumber note lines stockApplied createdBy createdByName approverName approvedBy approvedAt createdAt updatedAt')
                 .lean()
             : [];
         const priced = await priceDeliveries(rows);
-        res.json({
-            deliveries: rows.map((delivery, index) => ({
-                id: String(delivery._id),
-                deliveryNo: delivery.deliveryNo,
-                deliveryType: delivery.deliveryType,
-                status: delivery.status,
-                doDate: delivery.doDate || dubaiDateKey(delivery.createdAt || new Date()),
-                projectName: delivery.projectName || '',
-                workOrderNo: delivery.workOrderNo || '',
-                customerName: delivery.customerName || '',
-                deliveryAddress: delivery.deliveryAddress || '',
-                contactPersonName: delivery.contactPersonName || '',
-                contactNumber: delivery.contactNumber || '',
-                note: delivery.note || '',
-                createdAt: delivery.createdAt,
-                lines: priced[index].lines,
-                amount: priced[index].amount,
-            })),
-        });
+        const deliveries = rows.map((delivery, index) => ({
+            id: String(delivery._id),
+            deliveryNo: delivery.deliveryNo,
+            deliveryType: delivery.deliveryType,
+            status: delivery.status,
+            doDate: delivery.doDate || dubaiDateKey(delivery.createdAt || new Date()),
+            projectName: delivery.projectName || '',
+            workOrderNo: delivery.workOrderNo || '',
+            customerName: delivery.customerName || '',
+            deliveryAddress: delivery.deliveryAddress || '',
+            contactPersonName: delivery.contactPersonName || '',
+            contactNumber: delivery.contactNumber || '',
+            note: delivery.note || '',
+            createdBy: delivery.createdBy || '',
+            createdByName: delivery.createdByName || '',
+            approverName: delivery.approverName || '',
+            approvedBy: delivery.approvedBy || '',
+            approvedAt: approvalStamp(delivery),
+            createdAt: delivery.createdAt,
+            preparedSignature: '',
+            approvedSignature: '',
+            lines: priced[index].lines,
+            amount: priced[index].amount,
+            stockApplied: Boolean(delivery.stockApplied),
+        }));
+        await enrichDeliverySigners(deliveries);
+        res.json({ deliveries });
     } catch (error) {
         sendError(res, error);
     }

@@ -64,7 +64,7 @@ const workOrderSchema = new mongoose.Schema(
         },
         lpoFollowUp: {
             type: String,
-            enum: ['', 'salesperson', 'coordinator'],
+            enum: ['', 'salesperson', 'coordinator', 'accounts'],
             default: '',
         },
         supportingNote: { type: String, default: '', trim: true },
@@ -118,6 +118,7 @@ const workOrderSchema = new mongoose.Schema(
             decidedAt: { type: Date },
             batches: { type: [mongoose.Schema.Types.Mixed], default: [] },
         },
+        vendorLpos: { type: [mongoose.Schema.Types.Mixed], default: [] },
         lpoApproval: {
             status: { type: String, enum: ['', 'draft', 'pending', 'rejected'], default: '' },
             mode: { type: String, enum: ['', 'required', 'not_required', 'received'], default: '' },
@@ -192,6 +193,25 @@ const workOrderSchema = new mongoose.Schema(
         momDecidedAt: { type: Date, default: null },
         momReason: { type: String, default: '', trim: true },
         mom: {
+            type: [
+                {
+                    id: { type: String, default: '' },
+                    kind: { type: String, default: '' },
+                    title: { type: String, default: '', trim: true },
+                    taskName: { type: String, default: '', trim: true },
+                    assigneeId: { type: String, default: '' },
+                    assigneeName: { type: String, default: '', trim: true },
+                    completionDate: { type: String, default: '' },
+                    taskStatus: { type: String, enum: ['', 'pending', 'completed', 'rejected'], default: '' },
+                    pendingWithId: { type: String, default: '' },
+                    pendingWithName: { type: String, default: '', trim: true },
+                    rejectReason: { type: String, default: '', trim: true },
+                },
+            ],
+            default: [],
+        },
+        momPublishedReady: { type: Boolean, default: false },
+        momPublished: {
             type: [
                 {
                     id: { type: String, default: '' },

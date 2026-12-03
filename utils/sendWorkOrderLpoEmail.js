@@ -25,6 +25,17 @@ export function salespersonFollowUpNotice(workOrderNo) {
     };
 }
 
+export function accountsLpoNotice(workOrderNo) {
+    const number = workOrderNo || 'this work order';
+    const message = `Add the LPO on ${number}`;
+    return {
+        message,
+        subject: `${number}: add the LPO`,
+        extra1: message,
+        extra2: `Open ${number} and add the LPO number, date, value and attachment.`,
+    };
+}
+
 export function coordinatorFollowUpNotice(workOrderNo) {
     const number = workOrderNo || 'this work order';
     const message = `Create work order ${number}`;

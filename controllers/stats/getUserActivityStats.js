@@ -12,6 +12,7 @@ import { collectCompanyExpiryDocuments, buildEmployeeManualDocumentExpiryLabel, 
 import { getDaysUntil, isExpiryHrTaskDueForDoc } from "../../utils/documentExpiryReminderStages.js";
 import { buildEmployeeDocumentMap } from "../../utils/processDocumentExpiryReminders.js";
 import { isEmployeeActiveForNotifications } from "../../utils/applyEmployeeLeftUserStatus.js";
+import { closeLeftUserProfileUpkeep } from "../../utils/leftUserProfileUpkeep.js";
 import { collectIncompleteMandatoryProfileItems } from "../../utils/scanIncompleteMandatoryProfiles.js";
 import {
     pendingChangesIncludeLeftUser,
@@ -531,6 +532,7 @@ export const getUserActivityStats = async (req, res) => {
     try {
         const currentUser = req.user;
         if (!currentUser) return res.status(401).json({ message: "Unauthorized" });
+        await closeLeftUserProfileUpkeep();
 
         const isAdmin =
             ['Admin', 'CEO', 'Director', 'General Manager'].includes(currentUser.role) ||

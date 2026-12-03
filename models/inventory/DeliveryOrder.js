@@ -44,6 +44,8 @@ const deliveryOrderSchema = new mongoose.Schema(
         lines: { type: [deliveryLineSchema], default: [] },
         stockApplied: { type: Boolean, default: false },
         approverName: { type: String, default: '' },
+        approvedBy: { type: String, default: '' },
+        approvedAt: { type: Date, default: null },
         editPending: { type: Boolean, default: false },
         pendingEdit: {
             deliveryType: { type: String, default: '' },

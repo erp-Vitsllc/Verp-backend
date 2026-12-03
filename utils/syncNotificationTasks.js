@@ -10,7 +10,8 @@ import TaskManagerTask from "../models/TaskManagerTask.js";
 import { calculateCompanyActivationProgress, isCompanyFullyActivated } from "./companyActivation.js";
 import { listDeletedNoticeKeys, noticeKeysForRecord } from "./deletedTaskNotice.js";
 import { getDepartmentHOD } from "./getDepartmentHOD.js";
-import { collectIncompleteMandatoryProfileItems } from "./scanIncompleteMandatoryProfiles.js";
+import { clearIncompleteMandatoryProfileCache, collectIncompleteMandatoryProfileItems } from "./scanIncompleteMandatoryProfiles.js";
+import { closeLeftUserProfileUpkeep } from "./leftUserProfileUpkeep.js";
 import { COMPANY_LIST_SELECT, enrichCompaniesForList } from "../services/companyPartitionService.js";
 
 export const PROFILE_INCOMPLETE_TYPE = "Profile Incomplete";
@@ -273,12 +274,15 @@ export async function ensureNotificationTasks() {
     if (syncFlight) return syncFlight;
     if (Date.now() - syncedAt < SYNC_TTL_MS) return;
     syncFlight = (async () => {
+        clearIncompleteMandatoryProfileCache();
         const hr = await currentFlowchartHr();
-        if (!hr?._id) return;
-        await Promise.all([
-            syncProfileIncompleteTasks(hr),
-            syncCompanyActivationIncompleteTasks(hr),
-        ]);
+        if (hr?._id) {
+            await Promise.all([
+                syncProfileIncompleteTasks(hr),
+                syncCompanyActivationIncompleteTasks(hr),
+            ]);
+        }
+        await closeLeftUserProfileUpkeep({ force: true });
         syncedAt = Date.now();
     })().catch((error) => {
         console.error("Notification tasks:", error?.message || error);

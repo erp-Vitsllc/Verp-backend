@@ -10,6 +10,7 @@ import EmployeeBank from "../models/EmployeeBank.js";
 import EmployeeEmergencyContact from "../models/EmployeeEmergencyContact.js";
 import { calculateProfileCompletionBackend } from "./calculateProfileCompletionBackend.js";
 import { isEmployeeProfileLiveActive } from "./employeeDocumentRenewal.js";
+import { isLeftUserStatus } from "./applyEmployeeLeftUserStatus.js";
 import {
     buildProfileActivationEntityLine,
     buildProfileIncompleteMessage,
@@ -21,6 +22,15 @@ const QUERY_MS = 15000;
 let cachedItems = null;
 let cachedAt = 0;
 let inFlight = null;
+let cacheGeneration = 0;
+
+/** Drop the short profile-incomplete cache so a Left User is not scanned again. */
+export function clearIncompleteMandatoryProfileCache() {
+    cacheGeneration += 1;
+    cachedItems = null;
+    cachedAt = 0;
+    inFlight = null;
+}
 
 function indexByEmployeeId(rows) {
     const map = new Map();
@@ -170,6 +180,7 @@ async function loadIncompleteProfiles() {
     const employees = await EmployeeBasic.find({
         profileStatus: { $in: ["active", "Active"] },
         profileApprovalStatus: { $in: ["active", "Active"] },
+        status: { $ne: "Left User" },
     })
         .select({
             employeeId: 1,
@@ -204,7 +215,9 @@ async function loadIncompleteProfiles() {
         .lean()
         .maxTimeMS(QUERY_MS);
 
-    const live = employees.filter((emp) => isEmployeeProfileLiveActive(emp) && emp.employeeId);
+    const live = employees.filter(
+        (emp) => isEmployeeProfileLiveActive(emp) && emp.employeeId && !isLeftUserStatus(emp.status),
+    );
     const employeeIds = live.map((emp) => emp.employeeId);
     if (employeeIds.length === 0) return [];
 
@@ -412,15 +425,18 @@ export async function collectIncompleteMandatoryProfileItems() {
     }
     if (inFlight) return inFlight;
 
-    inFlight = loadIncompleteProfiles()
+    const generation = cacheGeneration;
+    const flight = loadIncompleteProfiles()
         .then((items) => {
+            if (generation !== cacheGeneration) return items;
             cachedItems = items;
             cachedAt = Date.now();
             return items;
         })
         .finally(() => {
-            inFlight = null;
+            if (inFlight === flight) inFlight = null;
         });
+    inFlight = flight;
 
-    return inFlight;
+    return flight;
 }

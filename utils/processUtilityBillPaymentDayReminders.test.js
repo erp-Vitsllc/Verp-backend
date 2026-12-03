@@ -8,6 +8,7 @@ import {
     simCreatedBeforeBillMonth,
     unpaidMonthsSinceSimCreated,
     entryMonthBillNotUploaded,
+    entryMonthNeedsBillPayment,
     utilityTypeNoticeId,
     utilityTypePaymentMessage,
     previousCalendarMonthKey,
@@ -71,6 +72,35 @@ test('only the utility-type bell is a task, not each SIM or account', () => {
             extra3: JSON.stringify({ entryId: '507f1f77bcf86cd799439011' }),
         }),
         false,
+    );
+});
+
+test('every 1st stays open until the previous month is paid', () => {
+    assert.equal(entryMonthNeedsBillPayment([]), true);
+    assert.equal(entryMonthNeedsBillPayment([{ status: 'Rejected', amount: 50 }]), true);
+    assert.equal(entryMonthNeedsBillPayment([{ status: 'Approved', amount: 50 }]), true);
+    assert.equal(
+        entryMonthNeedsBillPayment([
+            { status: 'Approved', amount: 108.87, zohoBillId: 'zb-1', zohoBillStatus: 'open' },
+        ]),
+        true,
+    );
+    assert.equal(entryMonthNeedsBillPayment([{ status: 'Paid', amount: 50 }]), false);
+    assert.equal(
+        entryMonthNeedsBillPayment([
+            { status: 'Approved', amount: 50, zohoBillId: 'zb-1', zohoBillStatus: 'paid' },
+        ]),
+        false,
+    );
+    assert.equal(previousCalendarMonthKey(2027, 1), '2026-12');
+    assert.equal(previousCalendarMonthKey(2027, 2), '2027-01');
+    assert.deepEqual(
+        previousMonthPayReminderDue('2026-12', { year: 2027, month: 1, day: 1, alreadySent: false }),
+        { open: true, send: true },
+    );
+    assert.deepEqual(
+        previousMonthPayReminderDue('2027-01', { year: 2027, month: 2, day: 1, alreadySent: false }),
+        { open: true, send: true },
     );
 });
 

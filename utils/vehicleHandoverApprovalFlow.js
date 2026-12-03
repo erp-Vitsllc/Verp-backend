@@ -875,6 +875,33 @@ export function getVehicleHandoverFlow(item) {
     return item?.pendingActionDetails?.vehicleHandoverFlow || null;
 }
 
+/**
+ * HR still has to act on this handover.
+ * Approved, rejected, or HR-skipped rows must not stay on the Vehicle pending bell.
+ */
+export function fleetHandoverHistoryStillNeedsNotice(history) {
+    if (!history) return false;
+    const details = history.details && typeof history.details === 'object' ? history.details : {};
+    const lifecycle = String(details.handoverLifecycleStatus || '').trim().toLowerCase();
+    if (lifecycle === 'approved' || lifecycle === 'rejected') return false;
+    if (details.hrApprovalSkipped === true) return false;
+    const action = String(history.action || '').trim().toLowerCase();
+    if (action === 'rejected') return false;
+    return true;
+}
+
+/** pendingActionDetails is Mixed — a nested delete is not saved unless the field is marked. */
+export function clearStoredVehicleHandoverFlow(item) {
+    if (!item?.pendingActionDetails || typeof item.pendingActionDetails !== 'object') return false;
+    if (!item.pendingActionDetails.vehicleHandoverFlow) return false;
+    delete item.pendingActionDetails.vehicleHandoverFlow;
+    if (Object.keys(item.pendingActionDetails).length === 0) {
+        item.pendingActionDetails = null;
+    }
+    item.markModified?.('pendingActionDetails');
+    return true;
+}
+
 export function isReceiverAssessmentComplete(details = {}) {
     const source = details.receiverAssessment || details.vehicleAssessmentReportByReceiver || null;
     if (!source || typeof source !== 'object') return false;
@@ -989,6 +1016,10 @@ export async function upsertHandoverDashboardAction({
  * A missing or stale assignee is written back to the current flowchart HR.
  */
 export async function restoreMissingFleetHandoverNotices() {
+    await closeFinishedFleetHandoverNotices().catch((error) => {
+        console.warn('[handover notice close]', error?.message || error);
+    });
+
     const hr = await resolveHrEmployee();
     if (!hr?._id) return { restored: 0 };
 
@@ -1001,6 +1032,20 @@ export async function restoreMissingFleetHandoverNotices() {
         .lean();
     if (!assets.length) return { restored: 0 };
 
+    const historyIds = [
+        ...new Set(
+            assets
+                .map((asset) => String(asset.pendingActionDetails?.vehicleHandoverFlow?.historyId || '').trim())
+                .filter((id) => /^[a-fA-F0-9]{24}$/.test(id)),
+        ),
+    ];
+    const histories = historyIds.length
+        ? await AssetHistory.find({ _id: { $in: historyIds } })
+            .select('action details.handoverLifecycleStatus details.hrApprovalSkipped')
+            .lean()
+        : [];
+    const historyById = new Map(histories.map((row) => [String(row._id).toLowerCase(), row]));
+
     const pending = await DashboardAction.find({
         requestId: { $in: assets.map((asset) => asset._id) },
         requestType: 'Asset Assignment',
@@ -1012,7 +1057,23 @@ export async function restoreMissingFleetHandoverNotices() {
 
     let restored = 0;
     for (const asset of assets) {
-        const historyId = String(asset.pendingActionDetails?.vehicleHandoverFlow?.historyId || '');
+        const historyId = String(asset.pendingActionDetails?.vehicleHandoverFlow?.historyId || '').trim();
+        const history = historyById.get(historyId.toLowerCase()) || null;
+        const historyIdValid = /^[a-fA-F0-9]{24}$/.test(historyId);
+        if (historyIdValid && !fleetHandoverHistoryStillNeedsNotice(history)) {
+            await clearFinishedHandoverWait(asset._id, historyId);
+            const rejected = String(history?.action || '').trim().toLowerCase() === 'rejected'
+                || String(history?.details?.handoverLifecycleStatus || '').trim().toLowerCase() === 'rejected';
+            await closeFleetHandoverDashboardActions(
+                asset._id,
+                rejected ? 'Rejected' : 'Approved',
+                null,
+                rejected
+                    ? 'Auto-closed: vehicle handover is already rejected.'
+                    : 'Auto-closed: vehicle handover is already approved.',
+            );
+            continue;
+        }
         const row = pending.find((item) => String(item.requestId) === String(asset._id));
         let meta = {};
         try {
@@ -1152,6 +1213,14 @@ export async function upsertHandoverTargetAssigneeDashboardAction({
 
 export async function closeFleetHandoverDashboardActions(requestId, status, actionedBy = null, comment = '') {
     if (!requestId) return;
+    const pending = await DashboardAction.find({
+        requestId,
+        requestType: 'Asset Assignment',
+        status: 'Pending',
+    })
+        .select('_id')
+        .lean();
+    if (!pending.length) return;
     const patch = {
         status,
         actionedDate: new Date(),
@@ -1159,9 +1228,145 @@ export async function closeFleetHandoverDashboardActions(requestId, status, acti
     if (actionedBy) patch.actionedBy = actionedBy;
     if (comment) patch.comment = comment;
     await DashboardAction.updateMany(
-        { requestId, requestType: 'Asset Assignment', status: 'Pending' },
+        { _id: { $in: pending.map((row) => row._id) }, status: 'Pending' },
         patch,
     );
+    const rejected = String(status || '').trim().toLowerCase() === 'rejected';
+    const { finishWorkflowTasksForActions } = await import('./employeeWorkflowTask.js');
+    await finishWorkflowTasksForActions(
+        pending.map((row) => row._id),
+        {
+            taskStatus: rejected ? 'Rejected' : 'Completed',
+            event: rejected ? 'Rejected' : 'Completed',
+            detail: comment || (rejected
+                ? 'Vehicle handover was rejected.'
+                : 'Vehicle handover approval is complete.'),
+            actorName: 'System',
+        },
+    ).catch(() => null);
+}
+
+function parseDashboardExtra3(raw) {
+    if (raw && typeof raw === 'object') return raw;
+    try {
+        return JSON.parse(String(raw || '{}'));
+    } catch {
+        return {};
+    }
+}
+
+async function clearFinishedHandoverWait(assetId, historyId) {
+    const historyKey = String(historyId || '').trim();
+    if (!assetId || !historyKey) return;
+    await AssetItem.updateOne(
+        {
+            _id: assetId,
+            'pendingActionDetails.vehicleHandoverFlow.historyId': historyKey,
+        },
+        {
+            $unset: { 'pendingActionDetails.vehicleHandoverFlow': '' },
+            $set: { actionRequiredBy: null },
+        },
+    );
+}
+
+/**
+ * Drop Vehicle pending rows whose handover is already approved or rejected.
+ * A leftover HR stage on the vehicle was putting the bell back after approval.
+ */
+export async function closeFinishedFleetHandoverNotices() {
+    const rows = await DashboardAction.find({
+        status: 'Pending',
+        requestType: 'Asset Assignment',
+        extra3: { $regex: '"isFleetVehicle"\\s*:\\s*true', $options: 'i' },
+    })
+        .select('_id requestId extra3')
+        .limit(300)
+        .lean();
+    if (!rows.length) return { closed: 0 };
+
+    const parsed = [];
+    for (const row of rows) {
+        const historyId = String(parseDashboardExtra3(row.extra3)?.historyId || '').trim();
+        if (!/^[a-fA-F0-9]{24}$/.test(historyId)) continue;
+        parsed.push({ row, historyId });
+    }
+    if (!parsed.length) return { closed: 0 };
+
+    const histories = await AssetHistory.find({
+        _id: { $in: [...new Set(parsed.map((item) => item.historyId))] },
+    })
+        .select('action details.handoverLifecycleStatus details.hrApprovalSkipped')
+        .lean();
+    const byId = new Map(histories.map((row) => [String(row._id).toLowerCase(), row]));
+
+    const approvedIds = [];
+    const rejectedIds = [];
+    const clearPairs = [];
+    for (const item of parsed) {
+        const history = byId.get(item.historyId.toLowerCase()) || null;
+        if (fleetHandoverHistoryStillNeedsNotice(history)) continue;
+        const lifecycle = String(history?.details?.handoverLifecycleStatus || '').trim().toLowerCase();
+        const rejected = lifecycle === 'rejected' || String(history?.action || '').trim().toLowerCase() === 'rejected';
+        if (rejected) rejectedIds.push(item.row._id);
+        else approvedIds.push(item.row._id);
+        if (item.row.requestId) {
+            clearPairs.push({ assetId: item.row.requestId, historyId: item.historyId });
+        }
+    }
+
+    const now = new Date();
+    if (approvedIds.length) {
+        await DashboardAction.updateMany(
+            { _id: { $in: approvedIds }, status: 'Pending' },
+            {
+                $set: {
+                    status: 'Approved',
+                    actionedDate: now,
+                    comment: 'Auto-closed: vehicle handover is already approved.',
+                },
+            },
+        );
+    }
+    if (rejectedIds.length) {
+        await DashboardAction.updateMany(
+            { _id: { $in: rejectedIds }, status: 'Pending' },
+            {
+                $set: {
+                    status: 'Rejected',
+                    actionedDate: now,
+                    comment: 'Auto-closed: vehicle handover is already rejected.',
+                },
+            },
+        );
+    }
+
+    const { finishWorkflowTasksForActions } = await import('./employeeWorkflowTask.js');
+    if (approvedIds.length) {
+        await finishWorkflowTasksForActions(approvedIds, {
+            taskStatus: 'Completed',
+            event: 'Completed',
+            detail: 'Vehicle handover is already approved.',
+            actorName: 'System',
+        }).catch(() => null);
+    }
+    if (rejectedIds.length) {
+        await finishWorkflowTasksForActions(rejectedIds, {
+            taskStatus: 'Rejected',
+            event: 'Rejected',
+            detail: 'Vehicle handover is already rejected.',
+            actorName: 'System',
+        }).catch(() => null);
+    }
+
+    const seen = new Set();
+    for (const pair of clearPairs) {
+        const key = `${pair.assetId}:${pair.historyId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        await clearFinishedHandoverWait(pair.assetId, pair.historyId);
+    }
+    return { closed: approvedIds.length + rejectedIds.length };
 }
 
 /** Final return approval: vehicle goes back to the unassigned pool. */
@@ -1482,9 +1687,7 @@ export async function advanceFleetHandoverOnAccept({
                     'details.hrApprovalSkipped': true,
                 });
             }
-            if (item.pendingActionDetails?.vehicleHandoverFlow) {
-                delete item.pendingActionDetails.vehicleHandoverFlow;
-            }
+            clearStoredVehicleHandoverFlow(item);
             item.actionRequiredBy = null;
             return { finalize: true, historyId, hrSkipped: true };
         }
@@ -1527,9 +1730,7 @@ export async function advanceFleetHandoverOnAccept({
         if (actor?._id) {
             await recordHandoverStageApproval(historyId, 'hr', actor);
         }
-        if (item.pendingActionDetails?.vehicleHandoverFlow) {
-            delete item.pendingActionDetails.vehicleHandoverFlow;
-        }
+        clearStoredVehicleHandoverFlow(item);
         return { finalize: true, historyId };
     }
 

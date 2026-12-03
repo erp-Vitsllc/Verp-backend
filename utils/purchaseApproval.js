@@ -259,7 +259,10 @@ async function applyApproval(row, actor = {}) {
         return commitApprovedDelivery(body, {
             createdBy: row.requestedByUserId,
             createdByName: row.requestedByName,
+            createdAt: row.createdAt,
             approverName: actor.approverName,
+            approvedBy: actor.approvedBy,
+            approvedAt: new Date(),
         });
     }
     throw httpError(400, 'This approval type is not supported.');
@@ -304,7 +307,10 @@ export async function approveHeldPurchaseApproval(req) {
     const row = await claimPending(req.params.id);
     const actorName = officer?.employeeName || String(req.user?.name || '').trim() || 'Purchase Officer';
     try {
-        await applyApproval(row, { approverName: actorName });
+        await applyApproval(row, {
+            approverName: actorName,
+            approvedBy: String(req.user?.id || ''),
+        });
     } catch (error) {
         await restorePending(row);
         throw error;

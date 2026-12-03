@@ -63,6 +63,7 @@ import { processVehicleAccessFuelReminders } from "../../utils/processVehicleAcc
 import { processUtilityBillPaymentDayReminders } from "../../utils/processUtilityBillPaymentDayReminders.js";
 import { alignOpenLeaveAttendanceAssignees } from "../../utils/ensureOpenLeaveAttendanceTasks.js";
 import { ensureNotificationTasks, flowchartHrOwnsTask, loadFlowchartHr } from "../../utils/syncNotificationTasks.js";
+import { actionIsLeftUserProfileUpkeep, taskTextIsLeftUserProfileUpkeep } from "../../utils/leftUserProfileUpkeep.js";
 import { viewerOwnsSharedBell } from "../../utils/sharedBellTask.js";
 import { getDepartmentHOD } from "../../utils/getDepartmentHOD.js";
 import { getManagementHOD } from "../../utils/getManagementHOD.js";
@@ -1606,6 +1607,7 @@ export const getTaskManagerNotifications = async (req, res) => {
             if (codeKey && (leftUserCodes.has(codeKey) || leftUserIds.has(codeKey))) return true;
             return false;
         };
+        const leftUserSets = { ids: leftUserIds, codes: leftUserCodes };
 
         const missingUserIds = assigneeIds.filter((id) => !byId.has(id));
         if (missingUserIds.length) {
@@ -1713,6 +1715,7 @@ export const getTaskManagerNotifications = async (req, res) => {
         const listedTaskKeys = new Set();
         const uniqueActions = dedupeOpenActions(collapsedTasks.rows).filter((action) => {
             if (suppressedActionIds.has(String(action._id))) return false;
+            if (actionIsLeftUserProfileUpkeep(action, leftUserSets)) return false;
             const overlay = overlayByAction.get(String(action._id));
             const noticeOpen = ["Pending", "On Hold"].includes(String(action.status || ""));
             const holderId = noticeOpen
@@ -2047,6 +2050,8 @@ export const getTaskManagerNotifications = async (req, res) => {
                 if (sourceId && suppressedActionIds.has(sourceId)) return false;
                 const source = sourceId ? actionById.get(sourceId) : null;
                 if (noticeSkipsTaskManager(source?.requestType)) return false;
+                if (actionIsLeftUserProfileUpkeep(source, leftUserSets)) return false;
+                if (taskTextIsLeftUserProfileUpkeep(row, leftUserSets)) return false;
                 if (!sourceId || listedActionIds.has(sourceId)) return false;
                 const sourceKey = source ? actionDuplicateKey(source) : "";
                 if (sourceKey && listedTaskKeys.has(sourceKey)) return false;
@@ -2056,6 +2061,9 @@ export const getTaskManagerNotifications = async (req, res) => {
 
         for (const row of visibleTaskRows) {
             if (taskInvolvesLeftUser(row.assignee, row.assigneeEmpId)) continue;
+            const sourceForRow = actionById.get(String(row.sourceDashboardActionId || ""));
+            if (actionIsLeftUserProfileUpkeep(sourceForRow, leftUserSets)) continue;
+            if (taskTextIsLeftUserProfileUpkeep(row, leftUserSets)) continue;
             const requestedAt = row.createdAt || null;
             const requestedKey = dubaiDateKey(requestedAt);
             const dueKey = dubaiDateKey(row.completionDate);

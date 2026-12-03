@@ -630,6 +630,17 @@ export async function listAccessFuel(req, res) {
             ? String(req.query.monthKey).trim()
             : currentMonthKey();
 
+        // Menu badge: open fuel bills for the month, without GPS or bill files.
+        if (String(req.query.countsOnly || '') === '1') {
+            const fleetVehicles = await loadFuelFleetVehicles(req);
+            const pendingCount = await VehicleFuelBill.countDocuments({
+                monthKey,
+                vehicleId: { $in: fleetVehicles.map((vehicle) => vehicle._id) },
+                status: { $ne: 'closed' },
+            });
+            return res.json({ pendingCount, monthKey });
+        }
+
         // Reminders are for the inbox, not this screen. Don't hold the list on them.
         void syncVehicleAccessFuelReminder().catch((err) => {
             console.error('[VehicleFuel] access fuel reminder sync failed:', err?.message || err);

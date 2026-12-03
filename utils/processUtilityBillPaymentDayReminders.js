@@ -350,7 +350,19 @@ export function entryMonthBillNotUploaded(bills = []) {
     return rows.some((bill) => !utilityBillHasZohoLink(bill));
 }
 
-/** @deprecated Use entryMonthBillNotUploaded. A missing bill is not bill-payment pending. */
+/**
+ * Open on the 1st of every month while this number's previous month is not paid.
+ * No bill counts as not paid. An uploaded bill that is still unpaid stays open.
+ * Paid in ERP or Zoho closes it.
+ */
+export function entryMonthNeedsBillPayment(bills = []) {
+    const rows = (Array.isArray(bills) ? bills : []).filter(
+        (bill) => String(bill?.status || '') !== 'Rejected',
+    );
+    return !utilityMonthBillIsSettled(rows);
+}
+
+/** @deprecated Use entryMonthNeedsBillPayment. A missing bill stays pending. */
 export function entryMonthBillNotCreated(bills = []) {
     const rows = (Array.isArray(bills) ? bills : []).filter(
         (bill) => String(bill?.status || '') !== 'Rejected',
@@ -865,9 +877,11 @@ async function openUtilityMonthNotices({
 }
 
 /**
- * Daily, and when Accounts opens Utility Bills:
- * 1) Bill payment pending only when that number's bill for the month was updated
- *    and has not been uploaded. "Not updated" and vendor payment do not open it.
+ * Daily at midnight, and when Accounts opens the utility bell or Task Manager:
+ * 1) On the 1st of every month, Accounts is notified for the previous month
+ *    when that bill is not paid. The same notice stays open until every number
+ *    for that utility and month is paid. No bill counts as not paid. Next
+ *    month's 1st opens the next previous month the same way.
  * 2) A number is checked from the month it was created through the previous month.
  * 3) One email, one Accounts notification, and one Task Manager task per utility
  *    per month. Not one message per SIM.
@@ -908,27 +922,24 @@ async function runUtilityBillPaymentDayReminders() {
             );
         }
 
-        const records = await UtilityBillPaymentDay.find({ status: 'Active' }).lean();
-        if (!records.length) return;
-
         const accounts = await getDepartmentHOD('accounts');
         if (!accounts?._id) {
             console.warn('[UtilityBillPaymentDayReminders] Accounts HOD not found.');
         }
 
         const previousBillMonth = previousCalendarMonthKey(dubaiParts.year, dubaiParts.month);
+        const activeEntries = await UtilityEntry.find({ status: 'Active' })
+            .select('createdAt status type values.monthlyRental')
+            .lean();
+        const billableEntries = activeEntries.filter((entry) =>
+            entryHasBillableMonthlyRental(entry?.values || {}),
+        );
         const entryIds = [
-            ...new Set(records.map((row) => String(row.entryId || '').trim()).filter(Boolean)),
+            ...new Set(billableEntries.map((entry) => String(entry._id || '').trim()).filter(Boolean)),
         ];
-        const entries = entryIds.length
-            ? await UtilityEntry.find({ _id: { $in: entryIds } })
-                  .select('createdAt status')
-                  .lean()
-            : [];
-        const entryById = new Map(entries.map((row) => [String(row._id), row]));
 
         console.log(
-            `[UtilityBillPaymentDayReminders] scanning ${records.length} Active row(s) for ${dubaiParts.year}-${String(dubaiParts.month).padStart(2, '0')}-${String(dubaiParts.day).padStart(2, '0')} (${reminderTz()}); unpaid through ${previousBillMonth}`,
+            `[UtilityBillPaymentDayReminders] scanning ${billableEntries.length} Active account(s) for ${dubaiParts.year}-${String(dubaiParts.month).padStart(2, '0')}-${String(dubaiParts.day).padStart(2, '0')} (${reminderTz()}); unpaid through ${previousBillMonth}`,
         );
 
         const dueDate = todayStartInReminderTz(
@@ -947,18 +958,19 @@ async function runUtilityBillPaymentDayReminders() {
 
         const checks = [];
         const monthsToLoad = new Set();
-        for (const record of records) {
-            const entryId = String(record.entryId || '').trim();
-            const entry = entryById.get(entryId);
+        for (const entry of billableEntries) {
+            const entryId = String(entry._id || '').trim();
+            if (!entryId) continue;
             const months = dueUnpaidBillMonths(
                 entryCreatedMonth(entry),
                 dubaiParts.year,
                 dubaiParts.month,
             ).filter((ym) => entryAvailableForPendingMonth(entry, ym));
+            if (!months.length) continue;
             months.forEach((ym) => monthsToLoad.add(ym));
             checks.push({
                 entryId,
-                utilityType: String(record.utilityType || 'Utility').trim() || 'Utility',
+                utilityType: String(entry.type || 'Utility').trim() || 'Utility',
                 months,
             });
         }
@@ -991,7 +1003,7 @@ async function runUtilityBillPaymentDayReminders() {
             if (!pendingCountsByType.has(typeKey)) pendingCountsByType.set(typeKey, {});
             const counts = pendingCountsByType.get(typeKey);
             for (const ym of check.months) {
-                if (!entryMonthBillNotUploaded(monthRows(check, ym))) {
+                if (!entryMonthNeedsBillPayment(monthRows(check, ym))) {
                     settledMonths.add(ym);
                     continue;
                 }
@@ -1011,7 +1023,7 @@ async function runUtilityBillPaymentDayReminders() {
             accounts,
             dueDate,
             stillOpen,
-            clearReason: 'Bill for this utility month is uploaded',
+            clearReason: 'Previous month utility bill is paid',
             messageFor: utilityTypePaymentMessage,
         });
 

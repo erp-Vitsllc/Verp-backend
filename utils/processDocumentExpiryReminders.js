@@ -27,6 +27,7 @@ import User from "../models/User.js";
 import { getDepartmentHOD } from "./getDepartmentHOD.js";
 import { resolveEmployeeEmail } from "./resolveEmployeeEmail.js";
 import { isEmployeeActiveForNotifications, isLeftUserStatus } from "./applyEmployeeLeftUserStatus.js";
+import { closeLeftUserProfileUpkeep } from "./leftUserProfileUpkeep.js";
 import {
     getDaysUntil,
     getEmailReminderStageMarker,
@@ -843,7 +844,7 @@ const processEmployeeReminders = async () => {
         profileStatus: "active",
         status: { $ne: "Left User" } 
     })
-        .select("_id employeeId firstName lastName documents contractExpiryDate primaryReportee companyEmail workEmail")
+        .select("_id employeeId firstName lastName status profileStatus documents contractExpiryDate primaryReportee companyEmail workEmail")
         .lean();
     const employeeIds = employees.map((e) => e.employeeId);
     const map = await buildEmployeeDocumentMap(employeeIds);
@@ -1144,6 +1145,7 @@ const processVehicleReminders = async () => {
 
 export const processDocumentExpiryReminders = async () => {
     try {
+        await closeLeftUserProfileUpkeep();
         await migrateLegacyEmployeeDocExpiryActions();
         await processCompanyReminders();
         await processEmployeeReminders();

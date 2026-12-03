@@ -16,6 +16,7 @@ import {
     findPurchaseOfficer,
     notifyDeliveryApproval,
 } from './stockApproval.js';
+import { approvalStamp, enrichDeliverySigners } from '../../utils/deliveryNoteSigners.js';
 
 const TYPES = new Set(['Project', 'Manual']);
 const SCHEDULED = new Set(['Project']);
@@ -49,6 +50,11 @@ function presentDelivery(row) {
         contactNumber: row.contactNumber || '',
         createdByName: row.createdByName || '',
         createdBy: row.createdBy || '',
+        approverName: row.approverName || '',
+        approvedBy: row.approvedBy || '',
+        approvedAt: approvalStamp(row),
+        preparedSignature: '',
+        approvedSignature: '',
         note: row.note || '',
         attachment: row.attachment?.name || row.attachment?.url
             ? {
@@ -88,6 +94,12 @@ function presentDelivery(row) {
             : null,
         createdAt: row.createdAt,
     };
+}
+
+async function presentOne(row) {
+    const presented = presentDelivery(row);
+    await enrichDeliverySigners([presented]);
+    return presented;
 }
 
 function readLine(raw) {
@@ -389,7 +401,7 @@ export async function listDeliveries(req, res) {
             DeliveryOrder.find()
                 .sort({ createdAt: -1 })
                 .limit(300)
-                .select('deliveryNo deliveryType status doDate projectName workOrderId workOrderNo customerId customerName deliveryAddress contactPersonName contactNumber note attachment lines stockApplied editPending pendingEdit createdBy createdByName createdAt')
+                .select('deliveryNo deliveryType status doDate projectName workOrderId workOrderNo customerId customerName deliveryAddress contactPersonName contactNumber note attachment lines stockApplied editPending pendingEdit createdBy createdByName approverName approvedBy approvedAt createdAt updatedAt')
                 .lean(),
             viewerIsPurchasingOfficer(req),
         ]);
@@ -407,7 +419,7 @@ export async function listDeliveries(req, res) {
         const priced = await priceDeliveries(batch);
         const pendingByRow = new Map(pendingIndexes.map((rowIndex, offset) => [rowIndex, priced[rows.length + offset]]));
         res.json({
-            deliveries: rows.map((row, index) => {
+            deliveries: await enrichDeliverySigners(rows.map((row, index) => {
                 const presented = presentDelivery(row);
                 presented.lines = priced[index].lines;
                 presented.amount = priced[index].amount;
@@ -415,7 +427,7 @@ export async function listDeliveries(req, res) {
                     presented.pendingEdit.lines = pendingByRow.get(index).lines;
                 }
                 return presented;
-            }),
+            })),
             purchasingOfficer,
             viewerId: String(req.user?.id || ''),
         });
@@ -476,14 +488,16 @@ export async function createDelivery(req, res) {
                     attachment,
                     lines: payload.lines,
                     stockApplied: reduced,
-                    approverName: direct && submitting ? (officer?.employeeName || senderName) : '',
+                    approverName: direct && submitting ? senderName : '',
+                    approvedBy: direct && submitting ? String(req.user?.id || '') : '',
+                    approvedAt: direct && submitting ? new Date() : null,
                     createdBy: String(req.user?.id || ''),
                     createdByName: senderName,
                 });
                 if (status === 'Submitted') {
                     await notifyDeliveryApproval({ delivery: row, officer, senderName });
                 }
-                res.status(201).json({ delivery: presentDelivery(row), purchasingOfficer });
+                res.status(201).json({ delivery: await presentOne(row), purchasingOfficer });
                 return;
             } catch (error) {
                 if (error?.code === 11000 && attempt < 2) continue;
@@ -513,6 +527,7 @@ export async function commitApprovedDelivery(stored, actor = {}) {
         reduced = true;
         const doDate = /^\d{4}-\d{2}-\d{2}$/.test(payload.doDate) ? payload.doDate : dubaiDateKey();
         const approverName = clipLine(actor.approverName, 160) || 'Purchase Officer';
+        const approvedAt = actor.approvedAt ? new Date(actor.approvedAt) : new Date();
         for (let attempt = 0; attempt < 3; attempt += 1) {
             try {
                 const deliveryNo = await allocateDeliveryNo();
@@ -534,10 +549,13 @@ export async function commitApprovedDelivery(stored, actor = {}) {
                     lines,
                     stockApplied: true,
                     approverName,
+                    approvedBy: String(actor.approvedBy || ''),
+                    approvedAt,
                     createdBy: String(actor.createdBy || ''),
                     createdByName: clipLine(actor.createdByName, 160),
+                    ...(actor.createdAt ? { createdAt: new Date(actor.createdAt) } : {}),
                 });
-                return presentDelivery(row);
+                return presentOne(row);
             } catch (error) {
                 if (error?.code === 11000 && attempt < 2) continue;
                 throw error;
@@ -602,7 +620,7 @@ function pendingFromPayload(payload, senderName) {
     };
 }
 
-function writePendingOnto(existing, pending, approverName) {
+function writePendingOnto(existing, pending, approver = {}) {
     existing.deliveryType = pending.deliveryType;
     existing.doDate = pending.doDate || existing.doDate || dubaiDateKey();
     existing.projectName = pending.projectName || '';
@@ -620,7 +638,9 @@ function writePendingOnto(existing, pending, approverName) {
     existing.stockApplied = true;
     existing.editPending = false;
     existing.pendingEdit = undefined;
-    existing.approverName = approverName;
+    existing.approverName = clipLine(approver.name, 160) || 'Purchase Officer';
+    existing.approvedBy = String(approver.userId || '');
+    existing.approvedAt = new Date();
 }
 
 async function approvePendingEdit(req, officer) {
@@ -645,7 +665,10 @@ async function approvePendingEdit(req, officer) {
         reduced = true;
         const next = await DeliveryOrder.findById(previous._id);
         if (!next) throw httpError(404, 'Delivery order was not found.');
-        writePendingOnto(next, pending, officer?.employeeName || 'Purchase Officer');
+        writePendingOnto(next, pending, {
+            name: officer?.employeeName || 'Purchase Officer',
+            userId: req.user?.id,
+        });
         await next.save();
         await closeDeliveryApproval(next._id, 'Approved', req.user?.employeeObjectId);
         return next;
@@ -681,7 +704,7 @@ export async function approveDelivery(req, res) {
         }
         const edited = await approvePendingEdit(req, officer);
         if (edited) {
-            res.json({ delivery: presentDelivery(edited), purchasingOfficer: true });
+            res.json({ delivery: await presentOne(edited), purchasingOfficer: true });
             return;
         }
         const claimed = await DeliveryOrder.findOneAndUpdate(
@@ -697,9 +720,12 @@ export async function approveDelivery(req, res) {
             reduced = true;
             claimed.status = 'Confirmed';
             claimed.stockApplied = true;
+            claimed.approverName = officer?.employeeName || clipLine(req.user?.name, 160) || 'Purchase Officer';
+            claimed.approvedBy = String(req.user?.id || '');
+            claimed.approvedAt = new Date();
             await claimed.save();
             await closeDeliveryApproval(claimed._id, 'Approved', req.user?.employeeObjectId);
-            res.json({ delivery: presentDelivery(claimed), purchasingOfficer: true });
+            res.json({ delivery: await presentOne(claimed), purchasingOfficer: true });
         } catch (error) {
             if (reduced) {
                 try {
@@ -732,7 +758,7 @@ export async function rejectDelivery(req, res) {
         );
         if (edited) {
             await closeDeliveryApproval(edited._id, 'Rejected', req.user?.employeeObjectId);
-            res.json({ delivery: presentDelivery(edited), purchasingOfficer: true });
+            res.json({ delivery: await presentOne(edited), purchasingOfficer: true });
             return;
         }
         const row = await DeliveryOrder.findOneAndUpdate(
@@ -742,7 +768,7 @@ export async function rejectDelivery(req, res) {
         );
         if (!row) throw httpError(404, 'This delivery is not waiting for approval.');
         await closeDeliveryApproval(row._id, 'Rejected', req.user?.employeeObjectId);
-        res.json({ delivery: presentDelivery(row), purchasingOfficer: true });
+        res.json({ delivery: await presentOne(row), purchasingOfficer: true });
     } catch (error) {
         sendError(res, error);
     }
@@ -783,7 +809,9 @@ async function applyDeliveryUpdate(req, existing, payload) {
     existing.editPending = false;
     existing.pendingEdit = undefined;
     if (direct && submitting) {
-        existing.approverName = officer?.employeeName || clipLine(req.user?.name, 160);
+        if (!existing.approverName) existing.approverName = clipLine(req.user?.name, 160);
+        if (!existing.approvedBy) existing.approvedBy = String(req.user?.id || '');
+        if (!existing.approvedAt) existing.approvedAt = new Date();
     }
     await existing.save();
         if (status === 'Submitted') {
@@ -848,7 +876,7 @@ export async function updateDelivery(req, res) {
             existing.markModified('pendingEdit');
             await existing.save();
             await notifyDeliveryApproval({ delivery: existing, officer, senderName, kind: 'edit' });
-            res.json({ delivery: presentDelivery(existing), purchasingOfficer: false, pendingApproval: true });
+            res.json({ delivery: await presentOne(existing), purchasingOfficer: false, pendingApproval: true });
             return;
         }
         originalLines.push(...(existing.lines || []).map((line) => ({ ...line.toObject?.() || line })));
@@ -859,7 +887,7 @@ export async function updateDelivery(req, res) {
         }
         try {
             const saved = await applyDeliveryUpdate(req, existing, payload);
-            res.json({ delivery: presentDelivery(saved), purchasingOfficer, pendingApproval: false });
+            res.json({ delivery: await presentOne(saved), purchasingOfficer, pendingApproval: false });
         } catch (error) {
             if (restored) {
                 await changeStock(originalLines, -1);
@@ -980,6 +1008,7 @@ export async function listItemDeliveryHistory(req, res) {
             if (right.deliveryDate !== left.deliveryDate) return right.deliveryDate.localeCompare(left.deliveryDate);
             return right.sortTime - left.sortTime;
         });
+        await enrichDeliverySigners(deliveries.map((row) => row.delivery).filter(Boolean));
         res.json({
             deliveries: deliveries.map(({ sortTime, ...row }) => row),
         });

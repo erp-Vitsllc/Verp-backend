@@ -32,6 +32,8 @@ const LEFT_USER_PENDING_NOTIFICATION_TYPES = [
     "Probation Change",
     "Left User Request",
     "Profile Activation",
+    "Profile Incomplete",
+    "Profile HR Submit Reminder",
     "Notice Request",
     "Employee Document Not Renew",
     "Loan",
@@ -63,10 +65,13 @@ export async function applyEmployeeLeftUserStatus(employeeDoc) {
     }
 
     const DashboardAction = (await import("../models/DashboardAction.js")).default;
+    const { clearIncompleteMandatoryProfileCache } = await import("./scanIncompleteMandatoryProfiles.js");
+    const { closeLeftUserProfileUpkeep, completeTasksForSourceActions } = await import("./leftUserProfileUpkeep.js");
+    clearIncompleteMandatoryProfileCache();
     const employeeObjectId = employeeDoc._id;
     const employeeHumanId = employeeDoc.employeeId;
 
-    await DashboardAction.deleteMany({
+    const pendingFilter = {
         status: "Pending",
         $or: [
             { requestId: employeeObjectId },
@@ -84,6 +89,12 @@ export async function applyEmployeeLeftUserStatus(employeeDoc) {
                 requestType: { $in: ["Employee Document Expiry Reminder", "Document Expiry Reminder"] },
             },
         ],
+    };
+    const doomed = await DashboardAction.find(pendingFilter).select("_id").lean();
+    await completeTasksForSourceActions(doomed.map((row) => row._id));
+    await DashboardAction.deleteMany(pendingFilter);
+    await closeLeftUserProfileUpkeep({
+        employeeIds: [employeeObjectId, employeeHumanId].filter(Boolean),
     });
 }
 
