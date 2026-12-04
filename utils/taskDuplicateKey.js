@@ -174,6 +174,7 @@ export function pickActivityRow(rows = []) {
     return list.find((row) => row.status === "Pending")
         || list.find((row) => row.status === "Approved")
         || list.find((row) => row.status === "On Hold")
+        || list.find((row) => row.status === "Rejected")
         || null;
 }
 

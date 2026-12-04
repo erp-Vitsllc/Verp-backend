@@ -1,4 +1,5 @@
 import AssetItem from "../models/AssetItem.js";
+import Attendance from "../models/Attendance.js";
 import AttendanceChangeRequest from "../models/AttendanceChangeRequest.js";
 import DashboardAction from "../models/DashboardAction.js";
 import EmployeeBasic from "../models/EmployeeBasic.js";
@@ -24,6 +25,8 @@ import { documentTaskLabel } from "./taskDuplicateKey.js";
 import {
     OLD_EXPIRY_STILL_SAME_MESSAGE,
     SOURCE_STILL_PENDING_MESSAGE,
+    attendanceChangeSourceStatus,
+    attendanceLeaveSourceStatus,
     combineSourceStatus,
     expiryFollowUpState,
     isDocumentExpiryRequest,
@@ -238,11 +241,27 @@ async function attendanceStage(action) {
     return related?.stage || "";
 }
 
+async function attendanceLeaveStatus(action) {
+    const id = String(action?.requestId || "").trim();
+    if (!isObjectId(id)) return "";
+    const row = await Attendance.findOne({
+        $or: [{ _id: id }, { leaveRequestGroupId: id }],
+    }).select("leaveRequestStatus").lean();
+    return attendanceLeaveSourceStatus(row?.leaveRequestStatus, Boolean(row));
+}
+
 async function loadRecordStatus(action) {
     const type = String(action?.requestType || "");
     const id = String(action?.requestId || "").trim();
     if (/not renew/i.test(type)) return notRenewStatus(action);
-    if (/attendance change/i.test(type)) return attendanceStage(action);
+    if (
+        /attendance change/i.test(type)
+        || type === "Flexible OT Request"
+        || type === "Hour Approval Request"
+    ) {
+        return attendanceChangeSourceStatus(await attendanceStage(action));
+    }
+    if (type === "Attendance Leave Request") return attendanceLeaveStatus(action);
     if (!isObjectId(id) && type !== "Utility Bill Payment" && type !== "Utility Bill Payment Reminder") {
         return "";
     }

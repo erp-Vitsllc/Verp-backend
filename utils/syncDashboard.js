@@ -62,7 +62,9 @@ async function followActivityAssignee(actionId, assignee, assigneeId, {
     const name = `${assignee?.firstName || ""} ${assignee?.lastName || ""}`.trim();
     const filter = {
         sourceDashboardActionId: actionId,
-        status: { $nin: ["Cancelled", "Rejected"] },
+        status: reopen
+            ? { $nin: ["Cancelled"] }
+            : { $nin: ["Cancelled", "Rejected"] },
     };
     if (!reopen) filter.assignee = { $ne: assigneeId };
     const tasks = await TaskManagerTask.find(filter);
@@ -79,7 +81,7 @@ async function followActivityAssignee(actionId, assignee, assigneeId, {
     }
     for (const task of tasks) {
         const previousName = String(task.assigneeName || "").trim();
-        const wasFinished = String(task.status || "") === "Completed";
+        const wasFinished = ["Completed", "Rejected"].includes(String(task.status || ""));
         const assigneeChanged = String(task.assignee || "") !== String(assigneeId);
         task.assignee = assigneeId;
         task.assigneeEmpId = assignee?.employeeId || "";

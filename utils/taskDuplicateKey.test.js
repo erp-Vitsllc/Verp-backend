@@ -225,6 +225,11 @@ test("the next approval continues the open task, not the hold notice", () => {
     assert.equal(pickActivityRow(rows)._id, "approved");
     assert.equal(pickActivityRow([{ _id: "open", status: "Pending" }, ...rows])._id, "open");
     assert.equal(pickActivityRow([{ _id: "paused", status: "On Hold" }])._id, "paused");
+    assert.equal(pickActivityRow([{ _id: "sent-back", status: "Rejected" }])._id, "sent-back");
+    assert.equal(pickActivityRow([
+        { _id: "sent-back", status: "Rejected" },
+        { _id: "open", status: "Pending" },
+    ])._id, "open");
 });
 
 test("a second expiry row for the same vehicle is closed and the other vehicle stays", () => {

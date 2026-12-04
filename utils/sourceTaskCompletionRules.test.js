@@ -9,6 +9,8 @@ import {
     pendingVehicleServiceNotice,
     serviceStageState,
     sourceGateApplies,
+    attendanceChangeSourceStatus,
+    attendanceLeaveSourceStatus,
 } from "./sourceTaskCompletionRules.js";
 
 const visitReminder = "Expiry follow-up required: Visit Visa (Exp: 01/11/2026)";
@@ -140,4 +142,13 @@ test("the gate is for system and workflow tasks that point at a real record", ()
     );
     assert.match(SOURCE_STILL_PENDING_MESSAGE, /already on Pending/);
     assert.match(SOURCE_STILL_PENDING_MESSAGE, /Completed or Closed/);
+});
+
+test("a rejected attendance request is finished and a sent-back request stays pending", () => {
+    assert.equal(attendanceChangeSourceStatus("rejected"), "Rejected");
+    assert.equal(attendanceChangeSourceStatus("pending_requester"), "Pending");
+    assert.equal(combineSourceStatus(attendanceChangeSourceStatus("rejected"), "Pending"), "Closed");
+    assert.equal(attendanceLeaveSourceStatus("", true), "Closed");
+    assert.equal(attendanceLeaveSourceStatus("pending", true), "Pending");
+    assert.equal(attendanceLeaveSourceStatus("rejected", true), "Rejected");
 });

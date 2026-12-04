@@ -72,6 +72,27 @@ function titled(kind) {
     return "Pending";
 }
 
+/** Leave and attendance request stage, before it is combined with the dashboard row. */
+export function attendanceChangeSourceStatus(stage) {
+    const text = normalizedStatus(stage);
+    if (!text) return "";
+    if (text === "approved") return "Approved";
+    if (text === "rejected" || text === "superseded") return "Rejected";
+    if (text.startsWith("pending")) return "Pending";
+    return "";
+}
+
+/** A leave row that is no longer waiting is finished, even if its task is still open. */
+export function attendanceLeaveSourceStatus(leaveRequestStatus, found = true) {
+    if (!found) return "Closed";
+    const text = normalizedStatus(leaveRequestStatus);
+    if (!text) return "Closed";
+    if (text === "pending") return "Pending";
+    if (text === "approved") return "Approved";
+    if (text === "rejected") return "Rejected";
+    return "Closed";
+}
+
 /**
  * The specific record wins. A dashboard row still marked Pending does not
  * keep the task open after that record is Completed or Closed.
