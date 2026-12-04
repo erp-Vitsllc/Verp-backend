@@ -2863,8 +2863,25 @@ function estimatesAuthError(error) {
     return null;
 }
 
+export const QUOTE_DRAFT = 'This quote is a draft.';
+export const QUOTE_EXPIRED = 'This quote is expired.';
+export const QUOTE_VOID_OR_DECLINED = 'That Zoho quotation is void or declined.';
 export const QUOTE_NOT_APPROVED = 'This quote is not approved.';
+export const QUOTE_STATUS_BLOCKED = 'This quote cannot be imported.';
 export const QUOTE_OLDER_THAN_THREE_MONTHS = 'This quote is more than 3 months.';
+
+/** Zoho statuses that can be imported. "sent" is Mark as Sent. Draft and expired stay out. */
+const IMPORTABLE_QUOTE_STATUSES = new Set([
+    'approved',
+    'sent',
+    'accepted',
+    'invoiced',
+    'partially_invoiced',
+]);
+
+function normalizeQuoteStatus(status) {
+    return String(status || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+}
 
 function dubaiTodayKey() {
     return new Intl.DateTimeFormat('en-CA', {
@@ -2893,8 +2910,12 @@ function shiftCalendarMonths(dateKey, months) {
 
 /** Empty when the Zoho quote can be added. Otherwise the message to show. */
 export function quoteImportBlockReason(estimate, todayKey = dubaiTodayKey()) {
-    const status = String(estimate?.status || '').trim().toLowerCase();
-    if (status !== 'approved') return QUOTE_NOT_APPROVED;
+    const status = normalizeQuoteStatus(estimate?.status);
+    if (status === 'draft') return QUOTE_DRAFT;
+    if (status === 'expired') return QUOTE_EXPIRED;
+    if (status === 'void' || status === 'declined') return QUOTE_VOID_OR_DECLINED;
+    if (status === 'rejected' || status === 'pending_approval' || status === 'pending') return QUOTE_NOT_APPROVED;
+    if (!IMPORTABLE_QUOTE_STATUSES.has(status)) return QUOTE_STATUS_BLOCKED;
     const date = String(estimate?.date || '').slice(0, 10);
     const oldest = shiftCalendarMonths(todayKey, -3);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !oldest || date < oldest) return QUOTE_OLDER_THAN_THREE_MONTHS;
@@ -2945,8 +2966,8 @@ export async function fetchZohoEstimateByNumber(number, options = {}) {
     if (!match?.estimate_id) {
         throw quoteLookupError('No Zoho quotation found for that number.', 404);
     }
-    if (!allowClosed && /void|declined/i.test(String(match.status || ''))) {
-        throw quoteLookupError('That Zoho quotation is void or declined.', 400);
+    if (!allowClosed && /^(void|declined)$/i.test(String(match.status || '').trim())) {
+        throw quoteLookupError(QUOTE_VOID_OR_DECLINED, 400);
     }
 
     try {

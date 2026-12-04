@@ -1224,6 +1224,9 @@ export async function closeVehicleFuel(req, res) {
         notifyFuelBill(asset, lean, 'closed').catch((err) => {
             console.error('[VehicleFuel] close email failed:', err?.message || err);
         });
+        syncVehicleAccessFuelReminder().catch((err) => {
+            console.error('[VehicleFuel] access fuel reminder sync failed:', err?.message || err);
+        });
 
         return res.json({
             message: `Fuel bill closed for ${monthLabelFromKey(bill.monthKey)}.`,
@@ -1280,6 +1283,10 @@ export async function closeAccessFuelMonthlyBills(req, res) {
                 console.error('[VehicleFuel] monthly close email failed:', err?.message || err);
             });
         }
+
+        syncVehicleAccessFuelReminder().catch((err) => {
+            console.error('[VehicleFuel] access fuel reminder sync failed:', err?.message || err);
+        });
 
         return res.json({
             message: `Closed ${closed} fuel bill${closed === 1 ? '' : 's'} for ${monthLabelFromKey(monthKey)}. Owners have been emailed.`,

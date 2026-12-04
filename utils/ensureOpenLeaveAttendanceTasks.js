@@ -572,10 +572,15 @@ async function moveLeaveAttendanceAssignees(actions = [], overlaysByAction = new
             reporteeId,
             hrId,
         });
-        if (!holder) continue;
         const overlay = overlaysByAction.get(String(action._id));
-        const current = String(overlay?.assignee || action.assignedTo || "");
-        if (current === holder && String(action.assignedTo || "") === holder) continue;
+        const overlayStatus = String(overlay?.status || "");
+        if (["Completed", "Rejected", "Cancelled"].includes(overlayStatus)) continue;
+        if (overlay?.closeRequest?.closedAt && !overlay?.closeRequest?.reviewPending) continue;
+        const taskAssignee = String(overlay?.assignee || "").trim();
+        if (taskAssignee) continue;
+        if (!holder) continue;
+        const current = String(action.assignedTo || "");
+        if (current === holder) continue;
         moves.push({ action, overlay, holder });
     }
     if (!moves.length) return 0;

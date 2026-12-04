@@ -47,7 +47,7 @@ import {
 import { resolveEmployeeEmailWithReporteeLoaded } from "../../utils/resolveEmployeeEmail.js";
 import {
     alignOpenFineDashboardRows,
-    displayStatus,
+    statusShownOnList,
     taskCategory as categoryFromRequestType,
     displayRequesterName,
     preferRequesterName,
@@ -119,29 +119,19 @@ function isGeneralTask(task, action = null) {
 }
 
 function detailDisplayStatus(task, action, manual) {
-    if (isGeneralTask(task) && task?.closeRequest?.closedAt && !task?.closeRequest?.reviewPending) return "Closed";
-    if (task?.closeRequest?.reviewPending && task?.status !== "Completed") return "Pending Review";
-    if (
-        task?.closeRequest?.reopenedAt
-        && !task?.closeRequest?.closedAt
-        && !task?.closeRequest?.reviewPending
-        && task?.status === "Pending"
-    ) return "Open";
-    if (task?.closeRequest?.reviewReturned && (task?.status === "Pending" || task?.status === "In Progress")) return "Open";
-    if (task?.status === "Completed" || task?.status === "Cancelled" || task?.status === "Rejected") return task.status;
-    if (task?.closeRequest?.reopenedAt && (task.status === "Pending" || task.status === "In Progress")) {
-        const requested = manual ? task.createdAt : (action?.requestedDate || action?.createdAt || task.createdAt);
-        return displayStatus(task.status, manual ? "" : action?.requestType, dubaiDateKey(requested), dubaiDateKey(new Date()));
-    }
-    if (manual && task) {
-        return displayStatus("Pending", "", dubaiDateKey(task.createdAt), dubaiDateKey(new Date()));
-    }
-    return displayStatus(
-        action?.status,
-        action?.requestType,
-        dubaiDateKey(action?.requestedDate || action?.createdAt),
-        dubaiDateKey(new Date()),
-    );
+    const requested = manual ? task?.createdAt : (action?.requestedDate || action?.createdAt || task?.createdAt);
+    return statusShownOnList({
+        dashboardStatus: manual ? task?.status : action?.status,
+        requestType: manual ? "" : action?.requestType,
+        requestedKey: dubaiDateKey(requested),
+        todayKey: dubaiDateKey(new Date()),
+        taskType: task?.taskType,
+        category: isGeneralTask(task, action) ? "General Task" : "",
+        closeRequest: task?.closeRequest,
+        storedStatus: task?.status,
+        manual: Boolean(manual),
+        generalReview: Boolean(manual) && (isManualTaskType(task?.taskType) || isGeneralTask(task, action)),
+    });
 }
 
 const PRIORITIES = new Set(["High", "Medium", "Low"]);

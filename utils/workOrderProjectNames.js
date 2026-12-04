@@ -5,6 +5,20 @@ export function workOrderProjectLabel(order) {
     return String(order?.projectName || order?.quotationSnapshot?.projectName || "").replace(/\s+/g, " ").trim();
 }
 
+/** Name entered for the work order: its project, otherwise the first line of the description. */
+export function workOrderAddedName(order) {
+    const project = workOrderProjectLabel(order);
+    if (project) return project;
+    const description = String(order?.description || "").split(/\r?\n/)[0].replace(/\s+/g, " ").trim();
+    if (!description) return "";
+    return description.length > 80 ? `${description.slice(0, 77).trim()}…` : description;
+}
+
+export function createdWorkOrderTaskName(order) {
+    const name = workOrderAddedName(order);
+    return name ? `New work order created — ${name}` : "New work order created";
+}
+
 export async function projectNameForWorkOrder(workOrderNo) {
     const number = String(workOrderNo || "").trim();
     if (!number) return "";
@@ -36,7 +50,7 @@ export async function attachWorkOrderProjectNames(tasks = []) {
             ...(ids.length ? [{ _id: { $in: ids } }] : []),
             ...(numbers.length ? [{ workOrderNo: { $in: numbers } }] : []),
         ],
-    }).select("workOrderNo projectName quotationSnapshot.projectName").lean();
+    }).select("workOrderNo projectName description quotationSnapshot.projectName").lean();
     const byId = new Map(rows.map((row) => [String(row._id), row]));
     const byNo = new Map(rows.map((row) => [String(row.workOrderNo || "").trim(), row]));
     for (const task of list) {
@@ -44,6 +58,7 @@ export async function attachWorkOrderProjectNames(tasks = []) {
         if (!row) continue;
         if (row.workOrderNo) task.workOrderNo = row.workOrderNo;
         task.projectName = workOrderProjectLabel(row);
+        task.workOrderName = workOrderAddedName(row);
     }
     return tasks;
 }

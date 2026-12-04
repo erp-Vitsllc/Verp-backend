@@ -497,6 +497,10 @@ export function formatTaskDisplayParts({
         return uniqueLines(title, personLines(owners));
     }
 
+    if (typeKey === "vehicle access fuel reminder" && String(meta.noticeKind || "") === "month-close") {
+        return uniqueLines("Fuel Closing", [body]);
+    }
+
     if (Object.prototype.hasOwnProperty.call(VEHICLE_LABELS, typeKey)) {
         return uniqueLines(VEHICLE_LABELS[typeKey], vehicleLines(owners));
     }

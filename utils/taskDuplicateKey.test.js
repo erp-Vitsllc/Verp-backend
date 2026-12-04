@@ -9,6 +9,31 @@ import {
     pickActivityRow,
 } from "./taskDuplicateKey.js";
 
+test("fuel limit and fuel close stay two tasks for the same admin officer", () => {
+    const adminId = "674a1b2c3d4e5f6789012345";
+    const limit = {
+        requestType: "Vehicle Access Fuel Reminder",
+        requestId: adminId,
+        extra1: "2 vehicles have to add December 2026 monthly limit",
+        extra3: JSON.stringify({ noticeKind: "monthly-limit", monthKey: "2026-12" }),
+    };
+    const close = {
+        requestType: "Vehicle Access Fuel Reminder",
+        requestId: adminId,
+        extra1: "3 active vehicles have November 2026 fuel not closed",
+        extra3: JSON.stringify({ noticeKind: "month-close", monthKey: "2026-11" }),
+    };
+    const limitKey = activityTaskKey(limit, { system: true });
+    const closeKey = activityTaskKey(close, { system: true });
+    assert.notEqual(limitKey, closeKey);
+    assert.equal(limitKey, "system|Vehicle Access Fuel Reminder|fuel:monthly-limit:2026-12");
+    assert.equal(closeKey, "system|Vehicle Access Fuel Reminder|fuel:month-close:2026-11");
+    assert.equal(
+        activityTaskKey({ ...limit, extra1: "1 vehicle has to add December 2026 monthly limit" }, { system: true }),
+        limitKey,
+    );
+});
+
 test("each MOM row keeps its own task", () => {
     const row = (id) => ({
         requestType: "Work Order MOM",

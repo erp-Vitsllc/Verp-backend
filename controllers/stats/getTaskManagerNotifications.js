@@ -33,6 +33,7 @@ import { assignTaskNumbers, earlierTaskNumber, firstStoredTaskNumber } from "../
 import { claimTaskNumber, saveListedTaskNumbers } from "../../utils/taskNumberStore.js";
 import { alignDecidedGeneralHubTasks } from "../../utils/alignDecidedGeneralHubTasks.js";
 import { alignOpenWorkOrderKickOffTasks } from "../../utils/alignWorkOrderKickOff.js";
+import { foldOpenLpoApprovalTasks } from "../../utils/lpoApprovalHandoff.js";
 import { ensureOpenPurchaserTasks } from "../../utils/ensureOpenPurchaserTasks.js";
 import { ensureOpenNoticeTasks } from "../../utils/ensureOpenNoticeTasks.js";
 import { restoreMissingFleetHandoverNotices } from "../../utils/vehicleHandoverApprovalFlow.js";
@@ -1079,6 +1080,46 @@ function generalLifecycleStatus(taskType, closeRequest, storedStatus) {
     return "";
 }
 
+/** Status shared by the task list and the task details page. */
+export function statusShownOnList({
+    dashboardStatus,
+    requestType,
+    requestedKey,
+    todayKey,
+    taskType,
+    category,
+    closeRequest,
+    storedStatus,
+    manual = false,
+    generalReview = false,
+} = {}) {
+    const saved = closeRequest || {};
+    const closedReview = Boolean(saved.closedAt) && !saved.reviewPending;
+    const life = generalLifecycleStatus(
+        taskType || (category === "General Task" ? "General Task" : ""),
+        saved,
+        storedStatus,
+    );
+    if (storedStatus === "Rejected") return "Rejected";
+    if (storedStatus === "Cancelled") return "Cancelled";
+    if (life) return life;
+    if (manual) {
+        if (closedReview) return "Closed";
+        if (storedStatus === "Completed") return "Completed";
+        if (generalReview && saved.reviewPending) return "Pending Review";
+        if (generalReview && saved.reviewReturned) return "Open";
+        if (storedStatus === "Pending" && saved.reopenedAt && !saved.reviewPending) return "Open";
+        const open = storedStatus !== "Completed" && storedStatus !== "Cancelled" && storedStatus !== "Rejected" && !closedReview;
+        if (open && daysBetween(requestedKey, todayKey) >= 2) return "Pending Due";
+        return "Pending";
+    }
+    if (closedReview && storedStatus !== "Completed") return "Closed";
+    if (storedStatus === "Completed") return "Completed";
+    if (storedStatus === "In Progress") return "In Progress";
+    if (storedStatus === "Pending" && saved.reopenedAt) return "Open";
+    return displayStatus(dashboardStatus, requestType, requestedKey, todayKey);
+}
+
 function canDeleteTask(viewer, fields) {
     return viewerMayDeleteTask(viewer, fields);
 }
@@ -1535,6 +1576,11 @@ export const getTaskManagerNotifications = async (req, res) => {
             console.error("Kick off tasks:", error?.message || error);
         }
         try {
+            await foldOpenLpoApprovalTasks();
+        } catch (error) {
+            console.error("LPO approval tasks:", error?.message || error);
+        }
+        try {
             await ensureOpenPurchaserTasks();
         } catch (error) {
             console.error("Purchaser tasks:", error?.message || error);
@@ -1809,19 +1855,26 @@ export const getTaskManagerNotifications = async (req, res) => {
                 byCode.get(String(action.assignedToEmpId || "").trim()) ||
                 null;
             const overlay = overlayForListRow(action._id, overlayByAction, finishedOverlayByAction);
-            const noticeOpen = ["Pending", "On Hold"].includes(String(action.status || ""));
-            const assigneeId = noticeOpen
-                ? String(action.assignedTo || overlay?.assignee || "")
-                : String(overlay?.assignee || action.assignedTo || "");
-            const assigneeEmpId = noticeOpen
-                ? String(action.assignedToEmpId || overlay?.assigneeEmpId || "").trim()
-                : String(overlay?.assigneeEmpId || action.assignedToEmpId || "").trim();
+            const overlayDone = ["Completed", "Rejected", "Cancelled"].includes(String(overlay?.status || ""))
+                || (Boolean(overlay?.closeRequest?.closedAt) && !overlay?.closeRequest?.reviewPending);
+            const noticeOpen = !overlayDone && ["Pending", "On Hold"].includes(String(action.status || ""));
+            const taskAssigneeId = String(overlay?.assignee || "").trim();
+            const assigneeId = taskAssigneeId
+                ? taskAssigneeId
+                : (noticeOpen
+                    ? String(action.assignedTo || "")
+                    : String(overlay?.assignee || action.assignedTo || ""));
+            const assigneeEmpId = taskAssigneeId
+                ? String(overlay?.assigneeEmpId || action.assignedToEmpId || "").trim()
+                : (noticeOpen
+                    ? String(action.assignedToEmpId || overlay?.assigneeEmpId || "").trim()
+                    : String(overlay?.assigneeEmpId || action.assignedToEmpId || "").trim());
             const assigneeRecord = byId.get(assigneeId) || byCode.get(assigneeEmpId) || assignee;
             const assigneeCleared = Boolean(overlay?.closeRequest?.assigneeCleared) && !noticeOpen;
             const heldAssigneeName = assigneeCleared ? "" : String(overlay?.closeRequest?.returnAssigneeName || "").trim();
             const assigneeName = assigneeCleared
                 ? ""
-                : ((noticeOpen ? "" : heldAssigneeName) || personName(assigneeRecord) || overlay?.assigneeName || String(action.assignedToEmpId || "").trim() || "Unassigned");
+                : ((!noticeOpen ? heldAssigneeName : "") || (taskAssigneeId ? String(overlay?.assigneeName || "").trim() : "") || personName(assigneeRecord) || overlay?.assigneeName || String(action.assignedToEmpId || "").trim() || "Unassigned");
             const requesterBase = displayRequesterName(
                 preferRequesterName(overlay?.requestedByName, action.requestedByName),
                 action,
@@ -1874,24 +1927,16 @@ export const getTaskManagerNotifications = async (req, res) => {
             });
             const requestMonth = monthKeyFromDateKey(requestedKey);
             const completedMonth = monthKeyFromDateKey(dubaiDateKey(action.actionedDate || requestedAt));
-            const closedReview = Boolean(overlay?.closeRequest?.closedAt) && !overlay?.closeRequest?.reviewPending;
-            const life = generalLifecycleStatus(
-                overlay?.taskType || (category === "General Task" ? "General Task" : ""),
-                overlay?.closeRequest,
-                overlay?.status,
-            );
-            if (overlay?.status === "Rejected") status = "Rejected";
-            else if (overlay?.status === "Cancelled") status = "Cancelled";
-            else if (life) status = life;
-            else if (closedReview && overlay?.status !== "Completed") status = "Closed";
-            else if (overlay?.status === "Completed") status = "Completed";
-            else if (overlay?.status === "In Progress") status = "In Progress";
-            else if (overlay?.status === "Pending" && overlay?.closeRequest?.reopenedAt) {
-                status = "Open";
-            }
-            if (noticeOpen && ["Completed", "Closed", "Rejected", "Cancelled"].includes(status)) {
-                status = displayStatus(action.status, action.requestType, requestedKey, todayKey);
-            }
+            status = statusShownOnList({
+                dashboardStatus: action.status,
+                requestType: action.requestType,
+                requestedKey,
+                todayKey,
+                taskType: overlay?.taskType,
+                category,
+                closeRequest: overlay?.closeRequest,
+                storedStatus: overlay?.status,
+            });
             const listedRequester = requesterForTask(action.requestType, requesterName, requesterBase);
             const actionsLocked = status === "Closed" || status === "Rejected" || status === "Cancelled";
             const access = listedTaskAccess(viewer, {
@@ -2067,29 +2112,15 @@ export const getTaskManagerNotifications = async (req, res) => {
             const requestedAt = row.createdAt || null;
             const requestedKey = dubaiDateKey(requestedAt);
             const dueKey = dubaiDateKey(row.completionDate);
-            const closedReview = Boolean(row.closeRequest?.closedAt) && !row.closeRequest?.reviewPending;
-            const open = row.status !== "Completed" && row.status !== "Cancelled" && row.status !== "Rejected" && !closedReview;
-            const generalReview = isManualTaskType(row.taskType) && !row.sourceDashboardActionId;
-            const life = generalLifecycleStatus(row.taskType, row.closeRequest, row.status);
-            const status = row.status === "Rejected"
-                ? "Rejected"
-                : row.status === "Cancelled"
-                ? "Cancelled"
-                : life
-                ? life
-                : closedReview
-                ? "Closed"
-                : row.status === "Completed"
-                ? "Completed"
-                : generalReview && row.closeRequest?.reviewPending
-                        ? "Pending Review"
-                        : generalReview && row.closeRequest?.reviewReturned
-                            ? "Open"
-                            : row.status === "Pending" && row.closeRequest?.reopenedAt && !row.closeRequest?.reviewPending
-                                ? "Open"
-                                : open && daysBetween(requestedKey, todayKey) >= 2
-                                    ? "Pending Due"
-                                    : "Pending";
+            const status = statusShownOnList({
+                requestedKey,
+                todayKey,
+                taskType: row.taskType,
+                closeRequest: row.closeRequest,
+                storedStatus: row.status,
+                manual: true,
+                generalReview: isManualTaskType(row.taskType) && !row.sourceDashboardActionId,
+            });
             const actionsLocked = status === "Closed" || status === "Rejected" || status === "Cancelled";
             const assigneeCleared = Boolean(row.closeRequest?.assigneeCleared);
             const assignee = assigneeCleared ? null : (byId.get(String(row.assignee || "")) || null);
@@ -2677,10 +2708,9 @@ export async function listProfileEmployeeTasks({ employeeId, employeeCode, emplo
             else if (overlay?.status === "Pending" && overlay?.closeRequest?.reopenedAt) {
                 status = "Open";
             }
-            const noticeOpen = ["Pending", "On Hold"].includes(String(action.status || ""));
-            if (noticeOpen && ["Completed", "Closed", "Rejected", "Cancelled"].includes(status)) {
-                status = displayStatus(action.status, action.requestType, requestedKey, todayKey);
-            }
+            const overlayDone = ["Completed", "Rejected", "Cancelled"].includes(String(overlay?.status || ""))
+                || (Boolean(overlay?.closeRequest?.closedAt) && !overlay?.closeRequest?.reviewPending);
+            const noticeOpen = !overlayDone && ["Pending", "On Hold"].includes(String(action.status || ""));
             const requesterBase = displayRequesterName(
                 preferRequesterName(overlay?.requestedByName, action.requestedByName),
                 action,
@@ -2689,15 +2719,22 @@ export async function listProfileEmployeeTasks({ employeeId, employeeCode, emplo
             const originalAssigneeName = noticeOpen ? "" : String(overlay?.closeRequest?.originalAssigneeName || "").trim();
             const requesterName = requesterBase;
             const rawAssignee = action.assignedTo;
-            const assigneeId = noticeOpen
-                ? String(assigneeIdOf(rawAssignee) || overlay?.assignee || "")
-                : String(overlay?.assignee || assigneeIdOf(rawAssignee) || "");
-            const assigneeEmpId = noticeOpen
-                ? String(action.assignedToEmpId || rawAssignee?.employeeId || overlay?.assigneeEmpId || "").trim()
-                : String(overlay?.assigneeEmpId || action.assignedToEmpId || rawAssignee?.employeeId || "").trim();
-            const assigneeName = noticeOpen
-                ? String(assigneeNameOf(rawAssignee) || overlay?.assigneeName || "").trim()
-                : String(overlay?.assigneeName || assigneeNameOf(rawAssignee) || "").trim();
+            const taskAssigneeId = String(overlay?.assignee || "").trim();
+            const assigneeId = taskAssigneeId
+                ? taskAssigneeId
+                : (noticeOpen
+                    ? String(assigneeIdOf(rawAssignee) || "")
+                    : String(assigneeIdOf(rawAssignee) || ""));
+            const assigneeEmpId = taskAssigneeId
+                ? String(overlay?.assigneeEmpId || action.assignedToEmpId || rawAssignee?.employeeId || "").trim()
+                : (noticeOpen
+                    ? String(action.assignedToEmpId || rawAssignee?.employeeId || overlay?.assigneeEmpId || "").trim()
+                    : String(overlay?.assigneeEmpId || action.assignedToEmpId || rawAssignee?.employeeId || "").trim());
+            const assigneeName = taskAssigneeId
+                ? String(overlay?.assigneeName || assigneeNameOf(rawAssignee) || "").trim()
+                : (noticeOpen
+                    ? String(assigneeNameOf(rawAssignee) || overlay?.assigneeName || "").trim()
+                    : String(overlay?.assigneeName || assigneeNameOf(rawAssignee) || "").trim());
             const requesterMatch = leaveRequestedByEmployee(action, { id, code, nameKey });
             const originalHold = holdsOriginal(overlay, { id, code, nameKey });
             const reassignedRequester = Boolean(originalAssigneeName) && personKey(cleanRequester(requesterBase)) === nameKey;

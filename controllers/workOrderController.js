@@ -21,6 +21,13 @@ import {
     sendWorkOrderLpoNotFilledEmail,
 } from '../utils/sendWorkOrderLpoEmail.js';
 import { syncDashboardAction } from '../utils/syncDashboard.js';
+import {
+    closeHeldLpoApprovalTask,
+    handLpoApprovalToExistingTask,
+    openLpoApprovalTask,
+    removePendingLpoApprovalTasks,
+    returnLpoTaskAfterRejection,
+} from '../utils/lpoApprovalHandoff.js';
 import { momCompletionIsDue, momRowIdOf, momWasSubmitted } from '../utils/momRow.js';
 import { listedProjectTaskNumber, sendProjectCoordinatorTaskEmail } from '../utils/sendProjectTaskEmail.js';
 import { oneTaskNumber } from '../utils/taskNumberStore.js';
@@ -51,6 +58,7 @@ import {
 } from './inventory/items.js';
 import { workOrderDetailsPath } from '../utils/workOrderPath.js';
 import { alignOpenWorkOrderKickOffTasks } from '../utils/alignWorkOrderKickOff.js';
+import { createdWorkOrderTaskName } from '../utils/workOrderProjectNames.js';
 import { applyApprovalStamp, approvalCreateFields, syncCatalogApprovalTask } from '../utils/catalogRecordApproval.js';
 
 const TYPES = new Set(['Standalone', 'Main WO', 'Variation']);
@@ -165,35 +173,37 @@ function isPdfAttachment(name, mime) {
     return !mime || mime === 'application/octet-stream' || mime === 'application/pdf' || mime === 'application/x-pdf';
 }
 
-function readAttachment(file, { required = false, pdfOnly = false, maxBytes = 4 * 1024 * 1024 } = {}) {
+function readAttachment(file, { required = false, pdfOnly = false, maxBytes = 4 * 1024 * 1024, label = 'Attachment' } = {}) {
     if (!file || typeof file !== 'object') {
-        return required ? { error: 'Attachment is required' } : null;
+        return required ? { error: `${label} is required` } : null;
     }
     const name = cleanText(file.name, 180).replace(/[/\\]/g, '');
     const mime = cleanText(file.mime, 120) || 'application/octet-stream';
     const raw = String(file.data || '');
     const payload = raw.includes(',') ? raw.slice(raw.indexOf(',') + 1).replace(/\s/g, '') : raw.replace(/\s/g, '');
     if (!name || !payload) {
-        return required ? { error: 'Attachment is required' } : null;
+        return required ? { error: `${label} is required` } : null;
     }
     if (pdfOnly) {
-        if (!isPdfAttachment(name, mime)) return { error: 'Attachment must be a PDF' };
+        if (!isPdfAttachment(name, mime)) return { error: `${label} must be a PDF` };
     } else if (!ATTACHMENT_EXT.test(name) && !ATTACHMENT_MIME.has(mime)) {
         return { error: 'Attach a PDF, image, Word, or Excel file' };
     }
     if (!/^[A-Za-z0-9+/=]+$/.test(payload)) {
-        return { error: 'Attachment could not be read' };
+        return { error: `${label} could not be read` };
     }
     const buffer = Buffer.from(payload, 'base64');
     if (pdfOnly && !buffer.subarray(0, Math.min(buffer.length, 1024)).includes(Buffer.from('%PDF'))) {
-        return { error: 'Attachment must be a PDF' };
+        return { error: `${label} must be a PDF` };
     }
     if (!buffer.length || buffer.length > maxBytes) {
         const limitMb = Math.round(maxBytes / (1024 * 1024));
-        return { error: `Attachment must be ${limitMb} MB or smaller` };
+        return { error: `${label} must be ${limitMb} MB or smaller` };
     }
     return { name, mime, data: payload, bytes: buffer.length, buffer };
 }
+
+const SUPPORTING_DOCUMENT_FILE = { pdfOnly: true, maxBytes: LPO_PDF_MAX_BYTES, label: 'Supporting document' };
 
 async function closeLpoNotFilledNotice(order) {
     if (!order?._id) return;
@@ -588,6 +598,7 @@ async function ensureCoordinatorProjectTask(order) {
     const coordinatorName = [coordinator.firstName, coordinator.lastName].filter(Boolean).join(' ').trim()
         || await projectCoordinatorName();
     const number = order.workOrderNo || '';
+    const createdTitle = createdWorkOrderTaskName(order);
     await syncDashboardAction({
         requestId: order._id,
         requestType: PROJECT_TASK_REQUEST,
@@ -595,7 +606,7 @@ async function ensureCoordinatorProjectTask(order) {
         status: 'Pending',
         subjectName: order.customer || '',
         requestedByName: coordinatorName,
-        extra1: 'New work order created — Work order create',
+        extra1: createdTitle,
         extra2: number,
         extra3: JSON.stringify({ path: workOrderDetailsPath(order._id, 'overview') }),
     });
@@ -623,7 +634,7 @@ async function ensureCoordinatorProjectTask(order) {
             employee: coordinator,
             order,
             taskNumber: listedProjectTaskNumber(order.workOrderNo, storedNumber),
-            taskName: 'New work order created — Work order create',
+            taskName: createdTitle,
             taskStatus: 'Pending',
             assignedBy: coordinatorName,
             assignedTo: coordinatorName,
@@ -939,7 +950,6 @@ function statusOrLpoWillChange(order, body) {
     return false;
 }
 
-const LPO_APPROVAL = 'Work Order LPO Approval';
 const LPO_WAITING_STATUSES = new Set(['Draft', 'Not Started', 'Awaiting LPO', 'LPO Pending']);
 
 function lpoChoiceLabel(mode) {
@@ -964,6 +974,28 @@ function clearedLpoApproval() {
         attachmentMime: '',
         attachmentData: '',
         attachmentBytes: 0,
+    };
+}
+
+function storedSupportFile(order) {
+    const document = order?.supportingDocument;
+    if (!document?.data && !document?.name) return null;
+    return {
+        name: document.name || '',
+        mime: document.mime || '',
+        data: document.data || '',
+        bytes: document.bytes || 0,
+    };
+}
+
+function storedLpoRowFile(order) {
+    const row = (Array.isArray(order?.lpos) ? order.lpos : []).find((item) => item?.attachmentData || item?.attachmentName);
+    if (!row) return null;
+    return {
+        name: row.attachmentName || '',
+        mime: row.attachmentMime || '',
+        data: row.attachmentData || '',
+        bytes: row.attachmentBytes || 0,
     };
 }
 
@@ -992,11 +1024,11 @@ function readLpoUpdate(body, order, { draft = false } = {}) {
     if (mode === 'required') return { mode };
     if (mode === 'not_required') {
         const note = cleanText(body?.supportingNote, 1000);
-        const uploaded = readOptionalFile(body?.attachment);
+        const uploaded = readOptionalFile(body?.attachment, SUPPORTING_DOCUMENT_FILE);
         if (uploaded?.error) {
             return { error: uploaded.error === 'Attachment is required' ? 'Supporting document is required' : uploaded.error };
         }
-        const file = uploaded || storedApprovalFile(order);
+        const file = uploaded || storedApprovalFile(order) || storedSupportFile(order);
         if (!draft && !note) return { error: 'Reason is required' };
         if (!draft && !file?.data) return { error: 'Supporting document is required' };
         return { mode, note, file };
@@ -1013,7 +1045,7 @@ function readLpoUpdate(body, order, { draft = false } = {}) {
     if (lpoDate && !/^\d{4}-\d{2}-\d{2}$/.test(lpoDate)) return { error: 'LPO date is not valid' };
     const uploaded = readOptionalFile(body?.lpo?.attachment, { pdfOnly: true, maxBytes: LPO_PDF_MAX_BYTES });
     if (uploaded?.error) return { error: uploaded.error };
-    const file = uploaded || storedApprovalFile(order);
+    const file = uploaded || storedApprovalFile(order) || storedLpoRowFile(order);
     if (!draft && (!lpoNo || !/^\d{4}-\d{2}-\d{2}$/.test(lpoDate) || !(lpoValue > 0) || !file?.data)) {
         return { error: 'LPO number, date, value and attachment are required' };
     }
@@ -1041,6 +1073,18 @@ function approvalFromPayload(order, payload, actorName, req, status) {
     };
 }
 
+function clearSavedLpoRows(order) {
+    order.lpos = [];
+    order.lpoNo = '';
+    order.markModified('lpos');
+}
+
+function clearSupportingDocument(order) {
+    order.supportingNote = '';
+    order.supportingDocument = { name: '', mime: '', data: '', bytes: 0 };
+    order.markModified('supportingDocument');
+}
+
 function applyLpoUpdate(order, payload, actorName) {
     archivePreviousStatus(order, actorName, 'LPO updated');
     if (payload.mode === 'not_required') {
@@ -1051,11 +1095,15 @@ function applyLpoUpdate(order, payload, actorName) {
             data: payload.file.data,
             bytes: payload.file.bytes,
         };
+        order.markModified('supportingDocument');
         order.lpoMode = 'not_required';
         if (LPO_WAITING_STATUSES.has(order.status)) order.status = 'Completed';
+        clearSavedLpoRows(order);
     } else if (payload.mode === 'required') {
         order.lpoMode = 'required';
         if (LPO_WAITING_STATUSES.has(order.status)) order.status = 'Created';
+        clearSavedLpoRows(order);
+        clearSupportingDocument(order);
     } else {
         const row = {
             lpoNo: payload.lpoNo,
@@ -1073,6 +1121,7 @@ function applyLpoUpdate(order, payload, actorName) {
         order.lpoMode = 'received';
         if (LPO_WAITING_STATUSES.has(order.status)) order.status = 'Created';
         order.markModified('lpos');
+        clearSupportingDocument(order);
     }
     order.lpoFollowUp = '';
     order.attachmentPending = false;
@@ -1103,13 +1152,10 @@ function payloadFromApproval(approval) {
     };
 }
 
-async function closeLpoApprovalNotice(order, status, comment) {
+async function closeLpoApprovalNotice(order) {
     if (!order?._id) return;
     try {
-        await DashboardAction.updateMany(
-            { requestId: order._id, requestType: LPO_APPROVAL, status: 'Pending' },
-            { $set: { status, actionedDate: new Date(), comment: comment || '' } },
-        );
+        await removePendingLpoApprovalTasks(order._id);
     } catch (error) {
         console.error('Could not close the LPO approval:', error);
     }
@@ -1127,17 +1173,8 @@ async function notifyProjectManager(order, actorName, payload) {
         extra1: `Approve the LPO on ${order.workOrderNo}`,
         extra2: `${actorName} chose ${label}. Approve to change the status, or reject with a reason.`,
     };
-    await syncDashboardAction({
-        requestId: order._id,
-        requestType: LPO_APPROVAL,
-        assignedTo: manager._id,
-        status: 'Pending',
-        subjectName: order.customer || '',
-        requestedByName: actorName || '',
-        extra1: notice.extra1,
-        extra2: notice.extra2,
-        extra3: JSON.stringify({ path: `${workOrderDetailsPath(order._id, 'lpo')}` }),
-    });
+    const handed = await handLpoApprovalToExistingTask(order, manager, actorName);
+    if (!handed) await openLpoApprovalTask(order, manager, actorName);
     let emailed = false;
     let message = notice.message;
     try {
@@ -3450,7 +3487,7 @@ export const createWorkOrder = async (req, res) => {
             }
         } else if (lpoMode === 'not_required') {
             supportingNote = cleanText(req.body?.supportingNote, 1000);
-            const file = readAttachment(req.body?.attachment, { required: false });
+            const file = readAttachment(req.body?.attachment, { required: false, ...SUPPORTING_DOCUMENT_FILE });
             if (file?.error) return res.status(400).json({ message: file.error });
             if (file) supportingFile = file;
         }
@@ -4336,7 +4373,8 @@ export const updateWorkOrder = async (req, res) => {
         }
         if (req.body?.saveLpoDraft || req.body?.submitLpoUpdate || req.body?.decideLpoApproval) {
             const manager = await isProjectManager(req);
-            if (order.lpoFollowUp && !manager && !(await canCompleteLpoFollowUp(req, order))) {
+            const uploadingFromNotRequired = order.lpoMode === 'not_required' && req.body?.lpoMode === 'received';
+            if (order.lpoFollowUp && !manager && !uploadingFromNotRequired && !(await canCompleteLpoFollowUp(req, order))) {
                 const who = order.lpoFollowUp === 'accounts'
                     ? 'Accounts'
                     : order.lpoFollowUp === 'coordinator'
@@ -4345,7 +4383,8 @@ export const updateWorkOrder = async (req, res) => {
                 return res.status(403).json({ message: `Only ${who} can add this LPO` });
             }
             if (req.body?.saveLpoDraft) {
-                if (order.lpoLocked && !manager) {
+                const draftUploadsLpo = order.lpoMode === 'not_required' && req.body?.lpoMode === 'received';
+                if (order.lpoLocked && !manager && !draftUploadsLpo) {
                     return res.status(403).json({ message: 'Only the project manager can update the LPO' });
                 }
                 if (order.lpoApproval?.status === 'pending' && !manager) {
@@ -4389,7 +4428,9 @@ export const updateWorkOrder = async (req, res) => {
                     order.lpoApproval.status = 'rejected';
                     order.markModified('lpoApproval');
                     await order.save();
-                    await closeLpoApprovalNotice(order, 'Rejected', reason);
+                    await returnLpoTaskAfterRejection(order, actorName);
+                    await closeHeldLpoApprovalTask(order, actorName);
+                    await closeLpoApprovalNotice(order);
                     return res.status(200).json({
                         workOrder: await presentedForViewer(order, req),
                         rejected: true,
@@ -4410,25 +4451,25 @@ export const updateWorkOrder = async (req, res) => {
                 }
                 applyLpoUpdate(order, approved, actorName);
                 await order.save();
-                await closeLpoApprovalNotice(order, 'Approved', 'LPO approved');
+                await closeLpoApprovalNotice(order);
                 await closeLpoFollowUps(order, actorName, 'LPO approved');
                 return res.status(200).json({
                     workOrder: await presentedForViewer(order, req),
                     applied: true,
                 });
             }
-            if (order.lpoLocked && !manager) {
-                return res.status(403).json({ message: 'Only the project manager can update the LPO' });
-            }
             if (order.lpoApproval?.status === 'pending' && !manager) {
                 return res.status(400).json({ message: 'This LPO is waiting for the project manager' });
             }
             const payload = readLpoUpdate(req.body, order);
             if (payload.error) return res.status(400).json({ message: payload.error });
+            if (order.lpoLocked && !manager && !(order.lpoMode === 'not_required' && payload.mode === 'received')) {
+                return res.status(403).json({ message: 'Only the project manager can update the LPO' });
+            }
             if (manager) {
                 applyLpoUpdate(order, payload, actorName);
                 await order.save();
-                await closeLpoApprovalNotice(order, 'Approved', 'LPO updated by the project manager');
+                await closeLpoApprovalNotice(order);
                 await closeLpoFollowUps(order, actorName, 'LPO updated');
                 return res.status(200).json({
                     workOrder: await presentedForViewer(order, req),
@@ -4498,7 +4539,7 @@ export const updateWorkOrder = async (req, res) => {
             if (mode === 'not_required') {
                 const note = cleanText(req.body?.supportingNote, 1000);
                 if (!note) return res.status(400).json({ message: 'Note is required' });
-                const file = readAttachment(req.body?.attachment, { required: !order.supportingDocument?.name });
+                const file = readAttachment(req.body?.attachment, { required: !order.supportingDocument?.name, ...SUPPORTING_DOCUMENT_FILE });
                 if (file?.error) return res.status(400).json({ message: file.error });
                 if (!file && !order.supportingDocument?.name) {
                     return res.status(400).json({ message: 'Supporting document is required' });
@@ -4698,9 +4739,9 @@ export const updateWorkOrder = async (req, res) => {
         let emailResult = null;
         if (req.body?.sendNotRequired) {
             order.lpoMode = 'not_required';
-            const file = readAttachment(req.body.attachment, { required: true });
+            const file = readAttachment(req.body.attachment, { required: true, ...SUPPORTING_DOCUMENT_FILE });
             if (!file || file.error) {
-                return res.status(400).json({ message: file?.error || 'Attachment is required when LPO is not required' });
+                return res.status(400).json({ message: file?.error || 'Supporting document is required when LPO is not required' });
             }
             const note = cleanText(req.body?.supportingNote, 1000);
             if (!note) {

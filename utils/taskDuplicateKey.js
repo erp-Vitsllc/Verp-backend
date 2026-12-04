@@ -109,6 +109,11 @@ export function activityLane(requestType, extra3) {
         const id = String(meta?.momRowId || "").trim();
         return id ? `mom:${id}` : "";
     }
+    if (type === "Vehicle Access Fuel Reminder") {
+        const kind = String(meta?.noticeKind || "monthly-limit").trim() || "monthly-limit";
+        const month = String(meta?.monthKey || "").trim();
+        return month ? `fuel:${kind}:${month}` : `fuel:${kind}`;
+    }
     return "";
 }
 
@@ -121,6 +126,7 @@ export function activityExtra3Lock(requestType, extra3) {
     if (type === "Work Order Checklist" && activityLane(type, raw)) return raw;
     if (type === "Work Order MOM" && activityLane(type, raw)) return raw;
     if (type === "Vehicle Service Request" && activityLane(type, raw)) return raw;
+    if (type === "Vehicle Access Fuel Reminder" && activityLane(type, raw)) return raw;
     return "";
 }
 
@@ -134,6 +140,10 @@ export function activityTaskKey(action, { system = false } = {}) {
     const requestId = String(action?.requestId || "").trim();
     const extra = documentTaskLabel(action?.extra1);
     if (system) {
+        if (type === "Vehicle Access Fuel Reminder") {
+            const lane = activityLane(type, action?.extra3);
+            if (lane) return `system|${type}|${lane}`;
+        }
         if (!requestId && !extra) return "";
         return `system|${type}|${requestId}|${extra}`;
     }
