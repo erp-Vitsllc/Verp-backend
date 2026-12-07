@@ -34,6 +34,23 @@ test("fuel limit and fuel close stay two tasks for the same admin officer", () =
     );
 });
 
+test("each material request keeps its own task", () => {
+    const row = (id) => ({
+        requestType: "Work Order MR",
+        requestId: "wo1",
+        extra3: JSON.stringify({ mrSourceKey: id, path: "/mr" }),
+    });
+    assert.notEqual(activityTaskKey(row("boq")), activityTaskKey(row("update:0")));
+    assert.equal(
+        activityTaskKey({
+            requestType: "Work Order MR",
+            requestId: "wo1",
+            extra3: JSON.stringify({ path: "/mr" }),
+        }),
+        "activity|Work Order MR|wo1",
+    );
+});
+
 test("each MOM row keeps its own task", () => {
     const row = (id) => ({
         requestType: "Work Order MOM",

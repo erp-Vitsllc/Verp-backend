@@ -36,6 +36,8 @@ test('approval uses the open LPO task for that follow-up', () => {
     assert.equal(chooseLpoTaskForApproval([
         { ...salesperson, status: 'Dismissed' },
     ], 'salesperson')._id, 'sales');
+    assert.equal(chooseLpoTaskForApproval([approval], '')._id, 'approval');
+    assert.equal(chooseLpoTaskForApproval([salesperson, approval], 'salesperson')._id, 'sales');
 });
 
 test('the original assignee is kept when the task is already with the approver', () => {

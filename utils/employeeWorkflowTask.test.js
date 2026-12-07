@@ -25,7 +25,7 @@ test("a work order notification is a project task", () => {
     assert.equal(isWorkOrderRequestType("Inventory Bill Draft"), false);
     assert.equal(workflowTaskType("Work Order LPO Attachment"), "Project Task");
     assert.equal(workflowTaskType("Work Order MR"), "Project Task");
-    assert.equal(employeeWorkflowType("Work Order MR 2"), false);
+    assert.equal(employeeWorkflowType("Work Order MR 2"), true);
     assert.equal(workflowTaskType("Work Order MR 2"), "Project Task");
     assert.equal(workflowTaskType("Work Order Project"), "Project Task");
     assert.equal(employeeWorkflowType("Work Order Project"), true);

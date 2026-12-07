@@ -35,6 +35,5 @@ const EXCLUDED_REQUEST_TYPES = new Set([
 export function noticeSkipsTaskManager(requestType) {
     const type = String(requestType || "").trim().toLowerCase();
     if (!type) return false;
-    if (EXCLUDED_REQUEST_TYPES.has(type)) return true;
-    return /^work order mr \d+$/.test(type);
+    return EXCLUDED_REQUEST_TYPES.has(type);
 }

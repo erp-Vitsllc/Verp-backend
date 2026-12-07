@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { momAgingDays, momCompletionIsDue, momWasSubmitted, workflowMomRows } from './momRow.js';
+import { addBoqPreparationCompleted, momAgingDays, momCompletionIsDue, momWasSubmitted, workflowMomRows } from './momRow.js';
 
 test('aging is the days after the completion date, and a future date is 0', () => {
     assert.equal(momAgingDays('2026-11-28', '2026-11-30'), 2);
@@ -29,6 +29,21 @@ test('a saved MOM stays off the workflow until it is submitted', () => {
         momPublishedReady: true,
         momPublished: submitted,
     }), submitted);
+});
+
+test('actual BOQ add closes only after Add BOQ preparation is completed', () => {
+    const open = { momStatus: 'approved', momReady: true, mom: [{ taskName: 'Add BOQ preparation', taskStatus: '' }] };
+    const done = { momStatus: 'approved', momReady: true, mom: [{ taskName: 'Add BOQ preparation', taskStatus: 'completed' }] };
+    assert.equal(addBoqPreparationCompleted(open), false);
+    assert.equal(addBoqPreparationCompleted(done), true);
+    assert.equal(addBoqPreparationCompleted({
+        mom: [{ taskName: 'Add BOQ preparation', taskStatus: 'completed' }],
+        momPublished: [{ taskName: 'Add BOQ preparation', taskStatus: '' }],
+    }), true);
+    assert.equal(addBoqPreparationCompleted({
+        mom: [{ taskName: 'MR completion', taskStatus: 'completed' }],
+        momPublished: [{ taskName: 'Add BOQ preparation', taskStatus: '' }],
+    }), false);
 });
 
 test('complete is enabled on the completion date and afterwards', () => {

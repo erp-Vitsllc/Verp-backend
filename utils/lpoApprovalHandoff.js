@@ -1,6 +1,7 @@
 import DashboardAction from '../models/DashboardAction.js';
+import EmployeeBasic from '../models/EmployeeBasic.js';
 import TaskManagerTask from '../models/TaskManagerTask.js';
-import { finishWorkflowTasksForActions } from './employeeWorkflowTask.js';
+import { ensureEmployeeWorkflowTask, finishWorkflowTasksForActions } from './employeeWorkflowTask.js';
 import { syncDashboardAction } from './syncDashboard.js';
 import { workOrderDetailsPath } from './workOrderPath.js';
 
@@ -8,6 +9,7 @@ export const LPO_APPROVAL_TYPE = 'Work Order LPO Approval';
 export const LPO_TASK_TYPES = ['Work Order LPO', 'Work Order LPO Attachment'];
 
 const OPEN = new Set(['Pending', 'On Hold']);
+const REUSABLE = new Set(['Approved', 'Completed', 'Dismissed', 'Rejected']);
 const FOLLOW_UP_TYPE = {
     salesperson: 'Work Order LPO',
     accounts: 'Work Order LPO Attachment',
@@ -52,8 +54,13 @@ export function chooseLpoTaskForApproval(actions, followUp = '') {
     const open = tasks.filter((row) => OPEN.has(String(row?.status || '')));
     const picked = pickLpoTask(open, followUp);
     if (picked) return picked;
-    const finished = tasks.filter((row) => ['Approved', 'Completed', 'Dismissed'].includes(String(row?.status || '')));
-    return pickLpoTask(finished, followUp);
+    const finished = tasks.filter((row) => REUSABLE.has(String(row?.status || '')));
+    const again = pickLpoTask(finished, followUp);
+    if (again) return again;
+    const approvals = (actions || []).filter((row) => String(row?.requestType || '') === LPO_APPROVAL_TYPE);
+    const openApproval = newest(approvals.filter((row) => OPEN.has(String(row?.status || ''))));
+    if (openApproval) return openApproval;
+    return newest(approvals.filter((row) => REUSABLE.has(String(row?.status || ''))));
 }
 
 /**
@@ -91,38 +98,69 @@ export function lpoApprovalRelease(action) {
 }
 
 /** Drop a separate LPO approval row so the work stays on the task that was already open. */
-export async function removePendingLpoApprovalTasks(orderId) {
+export async function removePendingLpoApprovalTasks(orderId, keepId = '') {
     if (!orderId) return;
     const rows = await DashboardAction.find({
         requestId: orderId,
         requestType: LPO_APPROVAL_TYPE,
         status: 'Pending',
-    }).select('_id').lean();
-    const ids = rows.map((row) => row._id);
+    }).select('_id extra3').lean();
+    const ids = rows
+        .filter((row) => !keepId || String(row._id) !== String(keepId))
+        .map((row) => row._id);
     if (!ids.length) return;
     await TaskManagerTask.deleteMany({ sourceDashboardActionId: { $in: ids } });
     await DashboardAction.deleteMany({ _id: { $in: ids } });
 }
 
-async function moveLpoTaskToApprover(order, target, approverId, actorName) {
-    const meta = lpoApprovalHoldMeta(target, approverId);
-    if (target?._id && !OPEN.has(String(target.status || ''))) {
-        await DashboardAction.findByIdAndUpdate(target._id, { $set: { status: 'Pending' } });
+async function assigneeRecord(approver) {
+    if (approver && approver._id && (approver.firstName || approver.lastName || approver.employeeId)) {
+        return approver;
     }
-    await syncDashboardAction({
-        requestId: order._id,
-        requestType: target.requestType,
-        assignedTo: approverId,
-        status: 'Pending',
-        subjectName: order.customer || target.subjectName || '',
-        requestedByName: target.requestedByName || actorName || '',
-        extra1: target.extra1 || '',
-        extra2: `${actorName || 'An employee'} sent this LPO for your approval.`,
-        extra3: JSON.stringify({
-            ...meta,
-            path: meta.path || workOrderDetailsPath(order._id, 'lpo'),
-        }),
+    const id = approver?._id || approver;
+    if (!id) return null;
+    return EmployeeBasic.findById(id).select('firstName lastName employeeId').lean();
+}
+
+/** The row that already has the LPO task wins, so approval does not open a second one. */
+async function chooseExistingLpoAction(actions, followUp) {
+    const ids = (actions || []).map((row) => row?._id).filter(Boolean);
+    if (!ids.length) return chooseLpoTaskForApproval(actions, followUp);
+    const linked = await TaskManagerTask.find({
+        sourceDashboardActionId: { $in: ids },
+        status: { $nin: ['Cancelled'] },
+    }).select('sourceDashboardActionId').lean();
+    const withTask = new Set(linked.map((row) => String(row.sourceDashboardActionId || '')));
+    const preferred = actions.filter((row) => withTask.has(String(row._id)));
+    return chooseLpoTaskForApproval(preferred, followUp) || chooseLpoTaskForApproval(actions, followUp);
+}
+
+/**
+ * Move the existing LPO task to the approver.
+ * Updates that same row. It does not insert another dashboard action or project task.
+ */
+async function moveLpoTaskToApprover(order, target, approver, actorName) {
+    const approverId = approver?._id || approver;
+    if (!target?._id || !approverId) return;
+    const assignee = await assigneeRecord(approver);
+    const meta = lpoApprovalHoldMeta(target, approverId);
+    const requestType = target.requestType === LPO_APPROVAL_TYPE ? 'Work Order LPO' : target.requestType;
+    await DashboardAction.findByIdAndUpdate(target._id, {
+        $set: {
+            requestType,
+            assignedTo: approverId,
+            assignedToEmpId: assignee?.employeeId || '',
+            status: 'Pending',
+            extra2: `${actorName || 'An employee'} sent this LPO for your approval.`,
+            extra3: JSON.stringify({
+                ...meta,
+                path: meta.path || workOrderDetailsPath(order._id, 'lpo'),
+            }),
+        },
     });
+    const fresh = await DashboardAction.findById(target._id);
+    if (!fresh || !assignee) return;
+    await ensureEmployeeWorkflowTask(fresh, assignee, fresh.requestedByName || actorName || '');
 }
 
 /** LPO approval uses the task already open for this work order. It does not open another one. */
@@ -132,13 +170,10 @@ export async function handLpoApprovalToExistingTask(order, manager, actorName) {
         requestId: order._id,
         requestType: { $in: [...LPO_TASK_TYPES, LPO_APPROVAL_TYPE] },
     }).lean();
-    const target = chooseLpoTaskForApproval(actions, order.lpoFollowUp);
-    const approvals = actions.filter((row) => (
-        row.requestType === LPO_APPROVAL_TYPE && row.status === 'Pending'
-    ));
+    const target = await chooseExistingLpoAction(actions, order.lpoFollowUp);
     if (!target) return false;
-    await moveLpoTaskToApprover(order, target, manager._id, actorName);
-    if (approvals.length) await removePendingLpoApprovalTasks(order._id);
+    await moveLpoTaskToApprover(order, target, manager, actorName);
+    await removePendingLpoApprovalTasks(order._id, target._id);
     return true;
 }
 

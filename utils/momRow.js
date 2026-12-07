@@ -34,6 +34,21 @@ export function workflowMomRows(order) {
     return null;
 }
 
+function boqPreparationRowDone(row) {
+    const name = String(row?.taskName || '').trim().toLowerCase();
+    return name === 'add boq preparation' && String(row?.taskStatus || '').trim().toLowerCase() === 'completed';
+}
+
+/**
+ * Add BOQ preparation is finished, so the actual BOQ can no longer be added to.
+ * Completion is stored on the live MOM. The published copy is checked too, because
+ * a finished project task can stamp that snapshot before the live row is saved.
+ */
+export function addBoqPreparationCompleted(order) {
+    const lists = [order?.mom, order?.momPublished];
+    return lists.some((rows) => Array.isArray(rows) && rows.some(boqPreparationRowDone));
+}
+
 /** Complete is available on the completion date and after it. */
 export function momCompletionIsDue(completionDate, todayKey) {
     const date = String(completionDate || '').slice(0, 10);

@@ -20,8 +20,6 @@ const SKIPPED = [
     "Loan Request",
     "Loan/Advance",
     "Task Manager",
-    "Work Order MR 2",
-    "Work Order MR 3",
 ];
 
 const KEPT = [
@@ -35,6 +33,8 @@ const KEPT = [
     "Vehicle Handover Images Missing",
     "Vehicle Service Request",
     "Work Order MR",
+    "Work Order MR 2",
+    "Work Order MR 3",
     "Work Order MOM",
     "Purchase Approval",
     "Utility Bill Payment Reminder",

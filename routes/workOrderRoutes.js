@@ -14,6 +14,7 @@ import {
     getWorkOrderQuotationUse,
     getWorkOrderSalespeople,
     getWorkOrderVendors,
+    getVendorLpoDraft,
     getWorkOrders,
     updateWorkOrder,
     updateWorkOrderBudget,
@@ -35,6 +36,7 @@ router.post('/:id/budget', checkPermissionAny('production', ['edit', 'create', '
 router.get('/:id/quotation-changes', checkPermission('production', 'view'), getWorkOrderQuotationChanges);
 router.get('/:id/quotation-file', checkPermission('production', 'view'), getWorkOrderQuotationFile);
 router.get('/:id/actual-boq', checkPermission('production', 'view'), getWorkOrderActualBoq);
+router.get('/:id/vendor-lpo-draft', checkPermission('production', 'view'), getVendorLpoDraft);
 router.post('/:id/quotation-changes', checkPermissionAny('production', ['edit', 'create', 'view']), applyWorkOrderQuotationChanges);
 router.get('/:id', checkPermission('production', 'view'), getWorkOrder);
 router.patch('/:id', checkPermissionAny('production', ['edit', 'create', 'view']), updateWorkOrder);

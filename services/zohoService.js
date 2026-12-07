@@ -1896,6 +1896,23 @@ export async function fetchPurchaseOrdersByStatus(filterBy) {
     });
 }
 
+export async function createPurchaseOrder(payload = {}, requestParams = {}) {
+    const response = await requestZohoBooks('/purchaseorders', {
+        method: 'post',
+        data: payload,
+        params: requestParams,
+        timeout: 30000,
+    });
+    return response.purchaseorder || response;
+}
+
+export async function fetchLocation(locationId) {
+    const id = String(locationId || '').trim();
+    if (!id) return null;
+    const data = await requestZohoBooks(`/locations/${encodeURIComponent(id)}`, { timeout: 30000 });
+    return data.location || data;
+}
+
 export async function fetchBillsChunk(query = {}, { startPage = 1, maxRows = 400 } = {}) {
     const params = {};
     const status = String(query.status || '').trim();

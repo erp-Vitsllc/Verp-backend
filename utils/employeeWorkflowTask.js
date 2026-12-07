@@ -26,6 +26,7 @@ export const EMPLOYEE_WORKFLOW_TYPES = new Set([
 export function employeeWorkflowType(requestType) {
     const type = String(requestType || "").trim();
     if (noticeSkipsTaskManager(type)) return false;
+    if (/^Work Order MR(?: \d+)?$/.test(type)) return true;
     return EMPLOYEE_WORKFLOW_TYPES.has(type);
 }
 

@@ -28,12 +28,14 @@ import {
     removePendingLpoApprovalTasks,
     returnLpoTaskAfterRejection,
 } from '../utils/lpoApprovalHandoff.js';
-import { momCompletionIsDue, momRowIdOf, momWasSubmitted } from '../utils/momRow.js';
+import { addBoqPreparationCompleted, momCompletionIsDue, momRowIdOf, momWasSubmitted } from '../utils/momRow.js';
+import { applyMomReassignees, syncFinishedMomRows } from '../utils/syncMomPendingWith.js';
 import { listedProjectTaskNumber, sendProjectCoordinatorTaskEmail } from '../utils/sendProjectTaskEmail.js';
 import { oneTaskNumber } from '../utils/taskNumberStore.js';
 import DashboardAction from '../models/DashboardAction.js';
 import TaskManagerTask from '../models/TaskManagerTask.js';
 import { finishEmployeeWorkflowTasks, finishWorkflowTasksForActions } from '../utils/employeeWorkflowTask.js';
+import { createPurchaseOrder, fetchLocation, fetchLocations, fetchVendorContact } from '../services/zohoService.js';
 import {
     pendingTaskLabel,
     pendingTaskLine,
@@ -511,7 +513,7 @@ async function closeLpoFollowUps(order, actorName, detail) {
         await DashboardAction.updateMany(
             {
                 requestId: order._id,
-                requestType: { $in: ['Work Order LPO', ATTACHMENT_REQUEST] },
+                requestType: { $in: ['Work Order LPO', ATTACHMENT_REQUEST, 'Work Order LPO Approval'] },
                 status: 'Pending',
             },
             { $set: { status: 'Approved', actionedDate: new Date(), comment: detail || 'LPO follow-up completed' } },
@@ -521,6 +523,10 @@ async function closeLpoFollowUps(order, actorName, detail) {
             actorName: actorName || 'Employee',
         });
         await finishEmployeeWorkflowTasks(order._id, ATTACHMENT_REQUEST, {
+            detail: detail || 'LPO follow-up completed.',
+            actorName: actorName || 'Employee',
+        });
+        await finishEmployeeWorkflowTasks(order._id, 'Work Order LPO Approval', {
             detail: detail || 'LPO follow-up completed.',
             actorName: actorName || 'Employee',
         });
@@ -1532,9 +1538,17 @@ async function saveActualBoq(req, res, order, actorName) {
 }
 
 function mrDescription(row) {
+    const live = [row?.brand, row?.item, row?.modelNo, row?.subcategory]
+        .map((part) => cleanText(part, 200))
+        .filter(Boolean)
+        .join(' ');
+    if (live) return live;
+    const next = cleanText(row?.descriptionNew, 2000);
+    if (next) return next;
     const written = cleanText(row?.description, 2000);
-    if (written && row?.descriptionOld == null && row?.descriptionNew == null) return written;
-    return cleanText(row?.descriptionOld, 2000) || cleanText(row?.descriptionNew, 2000) || written;
+    const old = cleanText(row?.descriptionOld, 2000);
+    if (written && written !== old) return written;
+    return next || written;
 }
 
 function cleanMrDate(value) {
@@ -2593,6 +2607,9 @@ async function saveActualBoqUpdate(req, res, order, actorName) {
     if (order.actualBoq?.status !== 'approved') {
         return res.status(400).json({ message: 'The actual BOQ must be approved before adding updates' });
     }
+    if (addBoqPreparationCompleted(order)) {
+        return res.status(400).json({ message: 'Add BOQ preparation is completed, so actual BOQ can no longer be added.' });
+    }
     const tables = cleanBoqTables(req.body?.actualBoqUpdateTables);
     if (!tables.length) return res.status(400).json({ message: 'Add at least one row before saving this update' });
     const actor = await findActorEmployee(req);
@@ -2769,12 +2786,52 @@ function sameEmployee(left, right) {
     return ids.some((id) => other.includes(id));
 }
 
-async function closeMaterialRequestNotice(order, requestType, status, comment) {
-    if (!order?._id || !requestType) return;
+function mrNoticeExtra3(order, sourceKey) {
+    return JSON.stringify({
+        mrSourceKey: String(sourceKey || ''),
+        path: workOrderDetailsPath(order._id, 'mr'),
+    });
+}
+
+function parsedNoticeExtra3(value) {
+    try {
+        const parsed = JSON.parse(value || '{}');
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+async function materialRequestActionIds(order, index, sourceKey) {
+    if (!order?._id) return [];
+    const legacyType = mrRequestType(index);
+    const wantedKey = String(sourceKey || '');
+    const rows = await DashboardAction.find({
+        requestId: order._id,
+        status: { $in: ['Pending', 'On Hold'] },
+        requestType: { $in: [MATERIAL_REQUEST, legacyType] },
+    }).select('_id requestType extra3').lean();
+    return rows.filter((row) => {
+        const key = String(parsedNoticeExtra3(row.extra3).mrSourceKey || '');
+        if (key) return key === wantedKey;
+        return row.requestType === legacyType;
+    }).map((row) => row._id);
+}
+
+async function closeMaterialRequestNotice(order, index, sourceKey, status, comment, actorName) {
+    const ids = await materialRequestActionIds(order, index, sourceKey);
+    if (!ids.length) return;
     await DashboardAction.updateMany(
-        { requestId: order._id, requestType, status: 'Pending' },
+        { _id: { $in: ids } },
         { $set: { status, actionedDate: new Date(), comment: comment || '' } },
     );
+    const taskStatus = status === 'Approved' ? 'Completed' : status === 'Rejected' ? 'Rejected' : 'Cancelled';
+    await finishWorkflowTasksForActions(ids, {
+        taskStatus,
+        event: status === 'Approved' ? 'Approved' : status === 'Rejected' ? 'Rejected' : 'Recalled',
+        detail: comment || '',
+        actorName: actorName || '',
+    });
 }
 
 async function purchaseOfficerEmployee() {
@@ -2791,18 +2848,19 @@ async function purchaseOfficerEmployee() {
     return { officer, employee: named };
 }
 
-async function sendMaterialRequestNotice(order, employee, actorName, notice, requestType) {
+async function sendMaterialRequestNotice(order, employee, actorName, notice, sourceKey) {
     await syncDashboardAction({
         requestId: order._id,
-        requestType,
+        requestType: MATERIAL_REQUEST,
         assignedTo: employee?._id,
         status: 'Pending',
         subjectName: order.customer || '',
         requestedByName: actorName,
         extra1: notice.extra1,
         extra2: notice.extra2,
-        extra3: JSON.stringify({ path: `${workOrderDetailsPath(order._id, 'mr')}` }),
+        extra3: mrNoticeExtra3(order, sourceKey),
     });
+    await markMaterialRequestProjectTask(order, sourceKey);
     if (!employee) return 'The approval was saved. No employee is assigned.';
     try {
         const sent = await sendWorkOrderFollowUpEmail({
@@ -2818,12 +2876,30 @@ async function sendMaterialRequestNotice(order, employee, actorName, notice, req
     }
 }
 
+async function markMaterialRequestProjectTask(order, sourceKey) {
+    if (!order?._id) return;
+    const action = await DashboardAction.findOne({
+        requestId: order._id,
+        requestType: MATERIAL_REQUEST,
+        status: 'Pending',
+        extra3: mrNoticeExtra3(order, sourceKey),
+    }).select('_id').lean();
+    if (!action?._id) return;
+    const task = await TaskManagerTask.findOne({
+        sourceDashboardActionId: action._id,
+        status: { $nin: ['Cancelled'] },
+    }).sort({ updatedAt: -1 });
+    if (!task || task.taskType === 'Project Task') return;
+    task.taskType = 'Project Task';
+    await task.save();
+}
+
 function mrApprovalNotice(order, title, detail) {
     return {
-        extra1: `Approve ${title} on ${order.workOrderNo}`,
+        extra1: `${title} pending for approval`,
         extra2: detail,
         subject: `${order.workOrderNo}: ${title} approval`,
-        message: `Approve ${title} on ${order.workOrderNo}`,
+        message: `${title} pending for approval`,
     };
 }
 
@@ -2908,15 +2984,9 @@ async function saveMaterialRequest(req, res, order, actorName) {
         });
     }
 
-    const officerRecord = await purchaseOfficerEmployee();
     const manager = await findProjectManager();
-    const submitterIsPurchaser = actorIsPurchaseOfficer(req, officerRecord.officer) || sameEmployee(actor, officerRecord.employee);
     const submitterIsManager = sameEmployee(actor, manager);
-    const stage = submitterIsPurchaser ? 'manager' : 'purchaser';
-    if (stage === 'purchaser' && !officerRecord.employee?._id) {
-        return res.status(400).json({ message: 'Assign an active Purchase Officer on the flowchart before submitting the material request.' });
-    }
-    if (stage === 'manager' && !manager?._id) {
+    if (!manager?._id) {
         return res.status(400).json({ message: 'Assign an active Project Manager on the flowchart before submitting the material request.' });
     }
     pushMrActivity(batch, byName, { action: 'submitted', item: batch.title, detail: 'Submitted for approval.' });
@@ -2924,7 +2994,7 @@ async function saveMaterialRequest(req, res, order, actorName) {
     batch.requestedById = String(actor._id);
     batch.requestedAt = new Date();
     batch.reason = '';
-    if (stage === 'manager' && submitterIsManager) {
+    if (submitterIsManager) {
         batch.status = 'approved';
         batch.approvalStage = '';
         batch.decidedByName = actorName;
@@ -2943,7 +3013,7 @@ async function saveMaterialRequest(req, res, order, actorName) {
         });
     }
     batch.status = 'pending';
-    batch.approvalStage = stage;
+    batch.approvalStage = 'manager';
     batch.decidedByName = '';
     batch.decidedAt = null;
     persistMrBatches(order, batches);
@@ -2955,10 +3025,10 @@ async function saveMaterialRequest(req, res, order, actorName) {
     );
     const emailMessage = await sendMaterialRequestNotice(
         order,
-        stage === 'purchaser' ? officerRecord.employee : manager,
+        manager,
         actorName,
         notice,
-        mrRequestType(index),
+        batch.sourceKey,
     );
     return res.status(200).json({
         workOrder: await presentedForViewer(order, req),
@@ -3004,7 +3074,6 @@ async function decideMaterialRequest(req, res, order, actorName) {
     recordMrRowDiff(batch, previousRows, batch.rows, byName);
     batch.decidedByName = actorName;
     batch.decidedAt = new Date();
-    const requestType = mrRequestType(index);
     if (decision === 'reject') {
         batch.status = 'rejected';
         batch.approvalStage = '';
@@ -3012,13 +3081,7 @@ async function decideMaterialRequest(req, res, order, actorName) {
         pushMrActivity(batch, byName, { action: 'rejected', item: batch.title, detail: reason });
         persistMrBatches(order, batches);
         await order.save();
-        await closeMaterialRequestNotice(order, requestType, 'Rejected', reason);
-        await finishEmployeeWorkflowTasks(order._id, requestType, {
-            taskStatus: 'Rejected',
-            event: 'Rejected',
-            detail: reason,
-            actorName,
-        });
+        await closeMaterialRequestNotice(order, index, batch.sourceKey, 'Rejected', reason, actorName);
         return res.status(200).json({
             workOrder: await presentedForViewer(order, req),
             emailMessage: '',
@@ -3042,13 +3105,7 @@ async function decideMaterialRequest(req, res, order, actorName) {
             });
             persistMrBatches(order, batches);
             await order.save();
-            await closeMaterialRequestNotice(order, requestType, 'Approved', `${batch.title} approved`);
-            await finishEmployeeWorkflowTasks(order._id, requestType, {
-                taskStatus: 'Completed',
-                event: 'Approved',
-                detail: `${batch.title} approved.`,
-                actorName,
-            });
+            await closeMaterialRequestNotice(order, index, batch.sourceKey, 'Approved', `${batch.title} approved`, actorName);
             return res.status(200).json({
                 workOrder: await presentedForViewer(order, req),
                 emailMessage: `${batch.title} approved. The project manager is the same person, so it was not sent again.`,
@@ -3061,12 +3118,13 @@ async function decideMaterialRequest(req, res, order, actorName) {
         pushMrActivity(batch, byName, { action: 'approved', item: batch.title, detail: 'Approved and sent to the project manager.' });
         persistMrBatches(order, batches);
         await order.save();
+        await closeMaterialRequestNotice(order, index, batch.sourceKey, 'Approved', `${batch.title} sent to the project manager`, actorName);
         const notice = mrApprovalNotice(
             order,
             batch.title,
             `${actorName} approved ${batch.title}. It is waiting for your approval. You can edit the lines, then approve or reject.`,
         );
-        const emailMessage = await sendMaterialRequestNotice(order, manager, actorName, notice, requestType);
+        const emailMessage = await sendMaterialRequestNotice(order, manager, actorName, notice, batch.sourceKey);
         return res.status(200).json({
             workOrder: await presentedForViewer(order, req),
             emailMessage,
@@ -3079,13 +3137,7 @@ async function decideMaterialRequest(req, res, order, actorName) {
     pushMrActivity(batch, byName, { action: 'approved', item: batch.title, detail: 'Approved this material request.' });
     persistMrBatches(order, batches);
     await order.save();
-    await closeMaterialRequestNotice(order, requestType, 'Approved', `${batch.title} approved`);
-    await finishEmployeeWorkflowTasks(order._id, requestType, {
-        taskStatus: 'Completed',
-        event: 'Approved',
-        detail: `${batch.title} approved.`,
-        actorName,
-    });
+    await closeMaterialRequestNotice(order, index, batch.sourceKey, 'Approved', `${batch.title} approved`, actorName);
     return res.status(200).json({
         workOrder: await presentedForViewer(order, req),
         emailMessage: `${batch.title} approved.`,
@@ -3119,14 +3171,14 @@ async function recallMaterialRequest(req, res, order, actorName) {
     });
     persistMrBatches(order, batches);
     await order.save();
-    const requestType = mrRequestType(index);
-    await closeMaterialRequestNotice(order, requestType, 'Dismissed', 'Recalled before approval');
-    await finishEmployeeWorkflowTasks(order._id, requestType, {
-        taskStatus: 'Cancelled',
-        event: 'Recalled',
-        detail: `${byName} recalled ${batch.title}. It is back before submission.`,
-        actorName: byName,
-    });
+    await closeMaterialRequestNotice(
+        order,
+        index,
+        batch.sourceKey,
+        'Dismissed',
+        `${byName} recalled ${batch.title}. It is back before submission.`,
+        byName,
+    );
     return res.status(200).json({
         workOrder: await presentedForViewer(order, req),
         emailMessage: `${batch.title} is back before submission.`,
@@ -3286,11 +3338,112 @@ async function completeSalesKickOff(req, res, order, actorName) {
     });
 }
 
+async function ensureOpenMaterialRequestApprovals(order) {
+    if (!order?._id || !order.materialRequest) return;
+    const batches = loadMrBatches(order);
+    const manager = await findProjectManager();
+    if (!manager?._id) return;
+    let changed = false;
+    for (let index = 0; index < batches.length; index += 1) {
+        const batch = batches[index];
+        if (batch.status !== 'pending') continue;
+        if (sameEmployee({ _id: batch.requestedById }, manager)) continue;
+        if (batch.approvalStage !== 'manager') {
+            batch.approvalStage = 'manager';
+            changed = true;
+        }
+        const extra3 = mrNoticeExtra3(order, batch.sourceKey);
+        const wantedName = `${batch.title} pending for approval`;
+        let kept = await DashboardAction.findOne({
+            requestId: order._id,
+            requestType: MATERIAL_REQUEST,
+            status: { $in: ['Pending', 'On Hold'] },
+            extra3,
+            assignedTo: manager._id,
+        }).select('_id extra1').lean();
+        const openTask = kept?._id
+            ? await TaskManagerTask.findOne({
+                sourceDashboardActionId: kept._id,
+                assignee: manager._id,
+                status: { $nin: ['Cancelled', 'Completed', 'Rejected', 'Closed'] },
+            }).select('status closeRequest.closedAt closeRequest.reviewPending').lean()
+            : null;
+        if (!kept || !openTask || taskIsFinished(openTask)) {
+            const actorName = batch.requestedByName || 'An employee';
+            const notice = mrApprovalNotice(
+                order,
+                batch.title,
+                `${actorName} submitted ${batch.title} for your approval. You can edit the lines, then approve or reject.`,
+            );
+            await syncDashboardAction({
+                requestId: order._id,
+                requestType: MATERIAL_REQUEST,
+                assignedTo: manager._id,
+                status: 'Pending',
+                subjectName: order.customer || '',
+                requestedByName: actorName,
+                extra1: notice.extra1,
+                extra2: notice.extra2,
+                extra3,
+            });
+            await markMaterialRequestProjectTask(order, batch.sourceKey);
+            kept = await DashboardAction.findOne({
+                requestId: order._id,
+                requestType: MATERIAL_REQUEST,
+                status: { $in: ['Pending', 'On Hold'] },
+                extra3,
+                assignedTo: manager._id,
+            }).select('_id extra1').lean();
+        }
+        if (kept?._id && kept.extra1 !== wantedName) {
+            await DashboardAction.updateOne({ _id: kept._id }, { $set: { extra1: wantedName } });
+            await TaskManagerTask.updateMany(
+                {
+                    sourceDashboardActionId: kept._id,
+                    status: { $nin: ['Cancelled', 'Completed', 'Rejected', 'Closed'] },
+                },
+                { $set: { taskName: wantedName, taskType: 'Project Task' } },
+            );
+            kept.extra1 = wantedName;
+        }
+        const stale = await DashboardAction.find({
+            requestId: order._id,
+            status: { $in: ['Pending', 'On Hold'] },
+            requestType: { $in: [MATERIAL_REQUEST, mrRequestType(index)] },
+            ...(kept?._id ? { _id: { $ne: kept._id } } : {}),
+        }).select('_id extra3 requestType').lean();
+        const staleIds = stale.filter((row) => {
+            const key = String(parsedNoticeExtra3(row.extra3).mrSourceKey || '');
+            if (key) return key === String(batch.sourceKey || '');
+            return row.requestType === mrRequestType(index);
+        }).map((row) => row._id);
+        if (!staleIds.length) continue;
+        await DashboardAction.updateMany(
+            { _id: { $in: staleIds } },
+            { $set: { status: 'Dismissed', actionedDate: new Date(), comment: 'Material request approval moved to the project manager' } },
+        );
+        await finishWorkflowTasksForActions(staleIds, {
+            taskStatus: 'Cancelled',
+            event: 'Reassigned',
+            detail: `${batch.title} is waiting for the project manager.`,
+            actorName: batch.requestedByName || 'Employee',
+        });
+    }
+    if (changed) {
+        persistMrBatches(order, batches);
+        await order.save();
+    }
+}
+
 async function presentedForViewer(order, req) {
+    await syncFinishedMomRows(order);
+    await ensureOpenMaterialRequestApprovals(order);
     const presented = presentWorkOrder(order, { includeFiles: true });
     presented.viewerCanCompleteLpo = Boolean(order.lpoFollowUp) && await canCompleteLpoFollowUp(req, order);
     presented.viewerIsProjectManager = await isProjectManager(req);
     presented.viewerIsProjectCoordinator = await isProjectCoordinator(req);
+    const viewer = await findActorEmployee(req);
+    presented.viewerEmployeeId = viewer?._id ? String(viewer._id) : '';
     const officer = await findPurchaseOfficer();
     presented.viewerIsPurchaseOfficer = isJwtSystemSuperUser(req.user) || actorIsPurchaseOfficer(req, officer);
     presented.viewerSubmitsMaterialRequestToManager = actorIsPurchaseOfficer(req, officer);
@@ -3301,11 +3454,15 @@ async function presentedForViewer(order, req) {
         ? await accountsName()
         : await projectCoordinatorName();
     presented.viewerIsAccounts = await isAccounts(req);
+    presented.viewerCanGenerateVendorLpo = Boolean(
+        presented.viewerIsProjectManager || presented.viewerIsPurchaseOfficer || presented.viewerIsAccounts,
+    );
     presented.projectManagerName = await projectManagerName();
     presented.projectTask = await projectTaskNotice(order);
     presented.pendingTasks = await pendingWorkOrderTasks(order);
     presented.salesKickOff = await presentSalesKickOff(order);
-    const recallActor = await findActorEmployee(req);
+    await applyMomReassignees(order._id, presented);
+    const recallActor = viewer;
     const mrBatchesForViewer = presented.materialRequest?.batches;
     if (Array.isArray(mrBatchesForViewer)) {
         mrBatchesForViewer.forEach((batch) => {
@@ -3325,8 +3482,10 @@ async function projectTaskNotice(order) {
     if (!action) return null;
     const task = await TaskManagerTask.findOne({ sourceDashboardActionId: action._id })
         .sort({ updatedAt: -1 })
-        .select('taskNumber taskName taskType status assigneeName requestedByName')
+        .select('taskNumber taskName taskType status assigneeName requestedByName closeRequest.closedAt closeRequest.reviewPending')
         .lean();
+    if (taskIsFinished(task)) return null;
+    if (!task && !['Pending', 'On Hold'].includes(String(action.status || ''))) return null;
     const stored = String(task?.taskNumber || action.taskNumber || '').trim();
     return {
         actionId: String(action._id),
@@ -3964,6 +4123,94 @@ async function markMomProjectTask(orderId, rowId = '') {
     await task.save();
 }
 
+/** After the MOM is approved, each row becomes a project task for its assignee. */
+async function openApprovedMomTasks(order, actorName) {
+    const rows = (order?.mom || []).filter((row) => (
+        String(row?.kind || '') !== 'header'
+        && String(row?.taskName || '').trim()
+        && String(row?.assigneeId || '').trim()
+    ));
+    if (!rows.length || !order?._id) return 0;
+    const actions = await DashboardAction.find({
+        requestId: order._id,
+        requestType: MOM_REQUEST,
+    }).select('_id extra3 status assignedTo').lean();
+    const byRow = new Map();
+    for (const action of actions) {
+        const id = momRowIdOf(action);
+        if (!id) continue;
+        const current = byRow.get(id);
+        if (!current || action.status === 'Pending' || action.status === 'On Hold') byRow.set(id, action);
+    }
+    const number = order.workOrderNo || 'this work order';
+    let opened = 0;
+    for (const row of rows) {
+        if (row.taskStatus === 'completed') continue;
+        const rowId = String(row.id || '');
+        const assigneeId = String(row.assigneeId || '').trim();
+        if (!mongoose.Types.ObjectId.isValid(assigneeId)) continue;
+        const prior = byRow.get(rowId);
+        if (prior) {
+            const existing = await TaskManagerTask.findOne({
+                sourceDashboardActionId: prior._id,
+                status: { $nin: ['Cancelled'] },
+            }).sort({ updatedAt: -1 }).select('status closeRequest.closedAt closeRequest.reviewPending').lean();
+            if (existing && taskIsFinished(existing)) continue;
+            const samePerson = String(prior.assignedTo || '') === assigneeId;
+            const stillOpen = prior.status === 'Pending' || prior.status === 'On Hold';
+            if (existing && samePerson && stillOpen) continue;
+        }
+        const employee = await EmployeeBasic.findById(assigneeId)
+            .select('firstName lastName companyEmail workEmail status profileStatus employeeId primaryReportee')
+            .populate('primaryReportee', 'companyEmail workEmail status profileStatus')
+            .lean();
+        if (!employee?._id) continue;
+        const assigneeName = [employee.firstName, employee.lastName].filter(Boolean).join(' ').trim()
+            || String(row.assigneeName || '').trim()
+            || 'the assignee';
+        const notice = {
+            extra1: row.taskName,
+            extra2: `${actorName} assigned ${row.taskName} on ${number} to ${assigneeName}.`,
+            subject: `${number}: ${row.taskName}`,
+            message: `${row.taskName} on ${number} is assigned to ${assigneeName}.`,
+        };
+        await syncDashboardAction({
+            requestId: order._id,
+            requestType: MOM_REQUEST,
+            assignedTo: employee._id,
+            status: 'Pending',
+            subjectName: order.customer || '',
+            requestedByName: actorName,
+            extra1: notice.extra1,
+            extra2: notice.extra2,
+            extra3: JSON.stringify({
+                momRowId: rowId,
+                path: workOrderDetailsPath(order._id, 'mom'),
+            }),
+        });
+        await markMomProjectTask(order._id, rowId);
+        opened += 1;
+        try {
+            await sendWorkOrderFollowUpEmail({
+                employee,
+                notice,
+                workOrderId: String(order._id),
+                section: 'mom',
+            });
+        } catch (error) {
+            console.error('MOM assignee email failed:', error);
+        }
+    }
+    return opened;
+}
+
+function momApprovedMessage(opened) {
+    if (!opened) return 'MOM approved.';
+    return opened === 1
+        ? 'MOM approved. 1 task was assigned.'
+        : `MOM approved. ${opened} tasks were assigned.`;
+}
+
 function storeMomRows(order, raw) {
     order.mom = cleanMomRows(raw, order.mom);
     order.momReady = true;
@@ -3997,6 +4244,10 @@ async function submitMom(req, res, order, actorName) {
     if (!rows.some((row) => row.taskName)) {
         return res.status(400).json({ message: 'Add at least one MOM task before submitting' });
     }
+    const missingAssignee = rows.find((row) => row.taskName && !String(row.assigneeId || '').trim());
+    if (missingAssignee) {
+        return res.status(400).json({ message: `Choose an assignee for ${missingAssignee.taskName} before submitting the MOM.` });
+    }
     const manager = await findProjectManager();
     if (!manager?._id) {
         return res.status(400).json({ message: 'Assign an active Project Manager on the flowchart before submitting the MOM.' });
@@ -4025,9 +4276,10 @@ async function submitMom(req, res, order, actorName) {
             detail: 'MOM approved.',
             actorName,
         });
+        const opened = await openApprovedMomTasks(order, actorName);
         return res.status(200).json({
             workOrder: await presentedForViewer(order, req),
-            emailMessage: 'MOM approved.',
+            emailMessage: momApprovedMessage(opened),
             momSaved: true,
         });
     }
@@ -4108,9 +4360,10 @@ async function decideMom(req, res, order, actorName) {
         detail: decision === 'approve' ? 'MOM approved.' : reason,
         actorName,
     });
+    const opened = decision === 'approve' ? await openApprovedMomTasks(order, actorName) : 0;
     return res.status(200).json({
         workOrder: await presentedForViewer(order, req),
-        emailMessage: decision === 'approve' ? 'MOM approved.' : '',
+        emailMessage: decision === 'approve' ? momApprovedMessage(opened) : '',
         momSaved: true,
     });
 }
@@ -4128,9 +4381,6 @@ async function completeMomRow(req, res, order, actorName) {
     if (!rowId) return res.status(400).json({ message: 'Choose a MOM task to complete' });
     const managerActor = await isProjectManager(req);
     const coordinatorActor = await isProjectCoordinator(req);
-    if (!managerActor && !coordinatorActor) {
-        return res.status(403).json({ message: 'Only the project coordinator or project manager can complete a MOM task' });
-    }
     if (!momWasSubmitted(order.momStatus)) {
         return res.status(400).json({ message: 'Submit the MOM at least once before completing a task' });
     }
@@ -4138,6 +4388,11 @@ async function completeMomRow(req, res, order, actorName) {
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'mom')) storeMomRows(order, req.body.mom);
     const row = findMomTask(order, rowId);
     if (!row?.taskName) return res.status(400).json({ message: 'Add a name before completing this MOM task' });
+    const actor = await findActorEmployee(req);
+    const assigneeActor = Boolean(actor?._id) && String(row.assigneeId || '') === String(actor._id);
+    if (!managerActor && !coordinatorActor && !assigneeActor) {
+        return res.status(403).json({ message: 'Only this row’s assignee, the project coordinator, or the project manager can complete it' });
+    }
     if (!momCompletionIsDue(row.completionDate, dubaiDateKey())) {
         return res.status(400).json({ message: 'Complete is available on the completion date.' });
     }
@@ -4154,6 +4409,7 @@ async function completeMomRow(req, res, order, actorName) {
         row.rejectReason = '';
         order.markModified('mom');
         await order.save();
+        await closeMomRowNotice(order, rowId, 'Approved', 'MOM task completed.', actorName);
         return res.status(200).json({
             workOrder: await presentedForViewer(order, req),
             emailMessage: `${row.taskName} is completed.`,
@@ -4259,6 +4515,236 @@ async function decideMomRow(req, res, order, actorName) {
     });
 }
 
+function formatLocationAddress(location) {
+    const nested = location?.address || location?.shipping_address || location?.location_address;
+    if (typeof nested === 'string' && nested.trim()) return nested.trim();
+    const source = nested && typeof nested === 'object' ? nested : {};
+    const parts = [
+        source.attention,
+        source.address,
+        source.street_address1 || source.street1,
+        source.street_address2 || source.street2,
+        source.city,
+        source.state,
+        source.zip || source.postal_code,
+        source.country,
+    ].map((part) => cleanText(part, 200)).filter(Boolean);
+    return parts.join(', ');
+}
+
+function vegaDxbLocation(locations) {
+    return (Array.isArray(locations) ? locations : []).find((location) => {
+        const name = String(location?.location_name || location?.name || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        return name === 'vega dxb' || name.includes('vega dxb');
+    }) || null;
+}
+
+function zohoPaymentTerms(label, contact) {
+    const contactDays = Number(contact?.payment_terms);
+    const contactLabel = cleanText(contact?.payment_terms_label, 160);
+    if (contact && Number.isFinite(contactDays) && (contactLabel || contact.payment_terms != null)) {
+        return {
+            days: contactDays,
+            label: contactLabel || cleanText(label, 160) || 'Due on Receipt',
+        };
+    }
+    const text = cleanText(label, 160);
+    if (!text) return { days: 0, label: 'Due on Receipt' };
+    if (/due on receipt|cash|immediate|\bcod\b|net 0/i.test(text)) return { days: 0, label: text };
+    const match = text.match(/(\d+)/);
+    return { days: match ? Number(match[1]) : 0, label: text };
+}
+
+function mrLinesForVendor(order, vendorName) {
+    const wanted = nameKey(vendorName);
+    const rows = [];
+    loadMrBatches(order).forEach((batch) => {
+        if (batch.status !== 'pending' && batch.status !== 'approved') return;
+        (Array.isArray(batch.rows) ? batch.rows : []).forEach((row) => {
+            if (nameKey(row?.vendorName) !== wanted) return;
+            const line = syncMrTotal({
+                sourceKey: cleanText(row?.sourceKey, 80),
+                mrTitle: cleanText(batch.title, 80),
+                description: mrDescription(row) || cleanText(row?.description, 2000),
+                quantity: mrAmount(row?.quantity),
+                unitPrice: mrAmount(row?.unitPrice),
+                paymentTerms: cleanText(row?.paymentTerms, 120),
+                vendorName: cleanText(row?.vendorName, 160) || vendorName,
+            });
+            if (line.description) rows.push(line);
+        });
+    });
+    return rows;
+}
+
+async function findInventoryVendorByName(vendorName) {
+    const key = nameKey(vendorName);
+    if (!key) return null;
+    const rows = await InventoryVendor.find({ nameKey: key })
+        .select('name zohoContactId paymentTerms status')
+        .lean();
+    return rows.find((row) => row.status !== 'Inactive') || rows[0] || null;
+}
+
+async function vendorLpoContext(order, vendorName) {
+    const name = cleanText(vendorName, 160);
+    if (!name) return { error: 'Choose the vendor who should receive the LPO', status: 400 };
+    const onMr = mrLinesForVendor(order, name);
+    const known = loadMrBatches(order).some((batch) => (
+        (batch.status === 'pending' || batch.status === 'approved')
+        && (batch.rows || []).some((row) => nameKey(row?.vendorName) === nameKey(name))
+    ));
+    if (!known && !onMr.length) {
+        return { error: 'That vendor is not on a submitted material request', status: 400 };
+    }
+    const vendor = await findInventoryVendorByName(name);
+    if (!vendor?.zohoContactId) {
+        return { error: 'This vendor is not linked to a Zoho vendor', status: 400 };
+    }
+    let contact = null;
+    try {
+        contact = await fetchVendorContact(vendor.zohoContactId);
+    } catch (error) {
+        console.error('Vendor payment terms could not be loaded from Zoho:', error?.message || error);
+    }
+    let location = null;
+    try {
+        location = vegaDxbLocation(await fetchLocations());
+    } catch (error) {
+        console.error('Zoho locations could not be loaded:', error?.message || error);
+    }
+    if (!location?.location_id) {
+        return { error: 'The VEGA DXB location was not found in Zoho', status: 400 };
+    }
+    let located = location;
+    if (!formatLocationAddress(located)) {
+        try {
+            located = await fetchLocation(location.location_id) || location;
+        } catch (error) {
+            console.error('Zoho location address could not be loaded:', error?.message || error);
+        }
+    }
+    const terms = zohoPaymentTerms(vendor.paymentTerms, contact);
+    return {
+        vendorName: vendor.name || name,
+        vendorId: String(vendor.zohoContactId),
+        placeOfSupply: 'Dubai',
+        placeOfSupplyCode: 'DU',
+        locationId: String(located.location_id || location.location_id),
+        locationName: String(located.location_name || located.name || location.location_name || 'VEGA DXB').trim(),
+        deliveryAddress: formatLocationAddress(located) || formatLocationAddress(location),
+        purchaseOrderNumber: 'Auto',
+        reference: cleanText(order.workOrderNo, 80),
+        date: dubaiDateKey(new Date()),
+        paymentTerms: terms.label,
+        paymentTermsDays: terms.days,
+        rows: onMr,
+    };
+}
+
+async function assertVendorLpoRole(req, res) {
+    const manager = await isProjectManager(req);
+    const accounts = await isAccounts(req);
+    const officer = await findPurchaseOfficer();
+    const purchase = isJwtSystemSuperUser(req.user) || actorIsPurchaseOfficer(req, officer);
+    if (manager || accounts || purchase) return true;
+    res.status(403).json({ message: 'Only the project manager, purchase officer, or accounts can generate an LPO' });
+    return false;
+}
+
+export const getVendorLpoDraft = async (req, res) => {
+    try {
+        if (!await assertVendorLpoRole(req, res)) return;
+        const order = await findWorkOrder(req.params.id);
+        if (!order) return res.status(404).json({ message: 'Work order was not found' });
+        const draft = await vendorLpoContext(order, req.query?.vendorName);
+        if (draft.error) return res.status(draft.status || 400).json({ message: draft.error });
+        return res.status(200).json({ draft });
+    } catch (error) {
+        console.error('Error preparing vendor LPO:', error);
+        return res.status(500).json({ message: error?.message || 'Could not prepare the purchase order' });
+    }
+};
+
+function cleanPoLines(rows, vendorName) {
+    return (Array.isArray(rows) ? rows : []).slice(0, 200).map((row) => {
+        const description = cleanText(row?.description, 2000);
+        const quantity = mrQtyNumber(row?.quantity);
+        const price = Number(row?.unitPrice);
+        const unitPrice = Number.isFinite(price) ? Math.round(price * 100) / 100 : NaN;
+        return syncMrTotal({
+            sourceKey: cleanText(row?.sourceKey, 80),
+            mrTitle: cleanText(row?.mrTitle, 80),
+            description,
+            quantity: Number.isFinite(quantity) ? quantity : '',
+            unitPrice: Number.isFinite(unitPrice) ? unitPrice : '',
+            paymentTerms: cleanText(row?.paymentTerms, 120),
+            vendorName: cleanText(row?.vendorName, 160) || vendorName,
+        });
+    }).filter((row) => row.description);
+}
+
+async function createVendorZohoLpo(req, res, order) {
+    if (!await assertVendorLpoRole(req, res)) return;
+    const vendorName = cleanText(req.body?.vendorName, 160);
+    const context = await vendorLpoContext(order, vendorName);
+    if (context.error) return res.status(context.status || 400).json({ message: context.error });
+    const date = cleanMrDate(req.body?.date) || context.date;
+    const reference = cleanText(req.body?.reference, 80) || context.reference;
+    const rows = cleanPoLines(req.body?.rows, context.vendorName);
+    if (!rows.length) return res.status(400).json({ message: 'Add at least one item before creating the purchase order' });
+    const invalid = rows.find((row) => mrQtyNumber(row.quantity) <= 0 || !Number.isFinite(Number(row.unitPrice)));
+    if (invalid) {
+        return res.status(400).json({ message: `${invalid.description} needs a quantity and a rate` });
+    }
+    let purchaseOrder;
+    try {
+        purchaseOrder = await createPurchaseOrder({
+            vendor_id: context.vendorId,
+            reference_number: reference,
+            date,
+            location_id: context.locationId,
+            destination_of_supply: context.placeOfSupplyCode,
+            payment_terms: context.paymentTermsDays,
+            payment_terms_label: context.paymentTerms,
+            line_items: rows.map((row) => ({
+                name: cleanText(row.description, 200) || 'Item',
+                description: row.description,
+                rate: Number(row.unitPrice),
+                quantity: mrQtyNumber(row.quantity),
+                location_id: context.locationId,
+            })),
+        });
+    } catch (error) {
+        return res.status(400).json({ message: error?.message || 'Zoho could not create the purchase order' });
+    }
+    const purchaseOrderId = cleanText(purchaseOrder?.purchaseorder_id, 80);
+    const purchaseOrderNumber = cleanText(purchaseOrder?.purchaseorder_number, 80);
+    const entry = {
+        vendorName: context.vendorName,
+        lpoNo: purchaseOrderNumber,
+        lpoDate: date,
+        status: 'open',
+        zohoPurchaseOrderId: purchaseOrderId,
+        rows: rows.map((row) => ({ ...row, vendorName: context.vendorName })),
+        removed: [],
+    };
+    const current = cleanVendorLpos(order.vendorLpos);
+    const next = current.some((item) => nameKey(item.vendorName) === nameKey(entry.vendorName))
+        ? current.map((item) => (nameKey(item.vendorName) === nameKey(entry.vendorName) ? { ...item, ...entry } : item))
+        : [...current, entry];
+    order.vendorLpos = cleanVendorLpos(next);
+    order.markModified('vendorLpos');
+    await order.save();
+    return res.status(200).json({
+        workOrder: await presentedForViewer(order, req),
+        emailMessage: purchaseOrderNumber
+            ? `Zoho purchase order ${purchaseOrderNumber} was created.`
+            : 'The Zoho purchase order was created.',
+        purchaseOrderNumber,
+    });
+}
+
 function cleanVendorLpoLine(row) {
     return {
         sourceKey: cleanText(row?.sourceKey, 80),
@@ -4286,6 +4772,7 @@ function cleanVendorLpos(list) {
             lpoNo: cleanText(entry?.lpoNo, 80),
             lpoDate: cleanMrDate(entry?.lpoDate),
             status: entry?.status === 'close' ? 'close' : 'open',
+            zohoPurchaseOrderId: cleanText(entry?.zohoPurchaseOrderId, 80),
             rows: (Array.isArray(entry?.rows) ? entry.rows : []).slice(0, 500).map(cleanVendorLpoLine),
             removed: (Array.isArray(entry?.removed) ? entry.removed : []).slice(0, 500).map(cleanVendorLpoLine),
         });
@@ -4367,6 +4854,9 @@ export const updateWorkOrder = async (req, res) => {
         }
         if (req.body?.recallMaterialRequest) {
             return recallMaterialRequest(req, res, order, actorName);
+        }
+        if (req.body?.createVendorZohoLpo) {
+            return createVendorZohoLpo(req, res, order);
         }
         if (req.body?.saveVendorLpos) {
             return saveVendorLpos(req, res, order);

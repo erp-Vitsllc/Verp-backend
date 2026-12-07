@@ -1,10 +1,3 @@
-/**
- * Completion-date changes.
- * Requester applies the date and emails requester, assignee, and reassignee.
- * Assignee asks the requester to approve. Reassignee asks the assignee to approve.
- * A person who is the requester uses the requester path.
- * A person who is both assignee and reassignee uses the assignee path.
- */
 
 export function dateChangeActorRole({ requester = false, assignee = false, reassignee = false } = {}) {
     if (requester) return "requester";
