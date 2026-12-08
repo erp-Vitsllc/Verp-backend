@@ -21,6 +21,8 @@ const DEFAULT_OAUTH_SCOPES = [
     'ZohoBooks.bills.READ',
     'ZohoBooks.bills.CREATE',
     'ZohoBooks.bills.UPDATE',
+    'ZohoBooks.purchaseorders.READ',
+    'ZohoBooks.purchaseorders.CREATE',
     'ZohoBooks.expenses.READ',
     'ZohoBooks.expenses.CREATE',
     'ZohoBooks.accountants.READ',
@@ -1896,14 +1898,32 @@ export async function fetchPurchaseOrdersByStatus(filterBy) {
     });
 }
 
+function wrapPurchaseOrderAuthError(error) {
+    const message = String(error?.message || '');
+    if (/not authorized|unauthorized|invalid oauth scope|code.?57|permission|access denied/i.test(message)) {
+        return new Error(
+            'Zoho blocked this purchase order. This is not the ERP project manager, accounts, or purchase officer check. Reconnect Zoho, sign in as a Zoho user who can create purchase orders, and accept ZohoBooks.purchaseorders.CREATE. Then click Create in Zoho again.',
+        );
+    }
+    return error instanceof Error ? error : new Error(message || 'Zoho could not create the purchase order');
+}
+
 export async function createPurchaseOrder(payload = {}, requestParams = {}) {
-    const response = await requestZohoBooks('/purchaseorders', {
-        method: 'post',
-        data: payload,
-        params: requestParams,
-        timeout: 30000,
-    });
-    return response.purchaseorder || response;
+    try {
+        const { grantedScope } = await getBooksRequestContext();
+        if (tokenHasScope(grantedScope, 'ZohoBooks.purchaseorders.CREATE') === false) {
+            throw wrapPurchaseOrderAuthError(new Error('not authorized: missing ZohoBooks.purchaseorders.CREATE'));
+        }
+        const response = await requestZohoBooks('/purchaseorders', {
+            method: 'post',
+            data: payload,
+            params: requestParams,
+            timeout: 30000,
+        });
+        return response.purchaseorder || response;
+    } catch (error) {
+        throw wrapPurchaseOrderAuthError(error);
+    }
 }
 
 export async function fetchLocation(locationId) {
