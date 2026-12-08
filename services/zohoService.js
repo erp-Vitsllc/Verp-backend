@@ -2831,6 +2831,70 @@ export async function fetchNextBillNumber() {
     return `${best.prefix}${String(nextNumber).padStart(best.width, '0')}`;
 }
 
+function formatZohoSeriesNumber(prefix, nextNumber) {
+    const raw = String(nextNumber ?? '').trim();
+    if (!raw) return '';
+    const prefixText = String(prefix || '');
+    if (prefixText && raw.startsWith(prefixText)) return raw;
+    return `${prefixText}${raw}`;
+}
+
+function purchaseOrderSeriesNumber(group) {
+    const rows = Array.isArray(group?.autonumbergenerations)
+        ? group.autonumbergenerations
+        : (Array.isArray(group?.autonumbergeneration) ? group.autonumbergeneration : []);
+    const series = rows.find((row) => /purchaseorder|purchase_order/i.test(String(row?.entity_type || row?.entity || '')));
+    if (!series) return '';
+    return formatZohoSeriesNumber(series.prefix_string || series.prefix, series.next_number);
+}
+
+/**
+ * Next purchase order number from Zoho's own series (prefix + next number).
+ * Falls back to one past the highest existing purchase order number.
+ */
+export async function fetchNextPurchaseOrderNumber(location = null) {
+    const groupId = String(location?.autonumbergenerationgroup_id || '').trim();
+    try {
+        const data = await requestZohoBooks('/settings/autonumbergroups', { timeout: 20000 });
+        const groups = data.autonumbergenerationgroups || data.autonumbergroups || [];
+        const preferred = groupId
+            ? groups.find((group) => String(group.autonumbergenerationgroup_id || '') === groupId)
+            : null;
+        const fromPreferred = preferred ? purchaseOrderSeriesNumber(preferred) : '';
+        if (fromPreferred) return fromPreferred;
+        for (const group of groups) {
+            const number = purchaseOrderSeriesNumber(group);
+            if (number) return number;
+        }
+    } catch (error) {
+        console.warn('[ZohoPurchaseOrderNumber] Series lookup failed:', error?.message || error);
+    }
+
+    let best = { prefix: 'PO-', number: 0, width: 1 };
+    try {
+        const data = await requestZohoBooks('/purchaseorders', {
+            params: {
+                page: 1,
+                per_page: 200,
+                sort_column: 'created_time',
+                sort_order: 'D',
+            },
+            timeout: 20000,
+        });
+        const rows = Array.isArray(data?.purchaseorders) ? data.purchaseorders : [];
+        rows.forEach((row) => {
+            const parts = parsePaymentNumberParts(row?.purchaseorder_number);
+            if (parts.number > best.number) best = parts;
+        });
+    } catch (error) {
+        console.warn('[ZohoPurchaseOrderNumber] List lookup failed:', error?.message || error);
+        return '';
+    }
+    if (!best.number) return '';
+    const nextNumber = best.number + 1;
+    return `${best.prefix}${String(nextNumber).padStart(best.width, '0')}`;
+}
+
 function zohoMoney(value) {
     const amount = Number(value);
     if (!Number.isFinite(amount)) return 0;

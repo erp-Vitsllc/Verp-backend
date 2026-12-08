@@ -35,7 +35,7 @@ import { oneTaskNumber } from '../utils/taskNumberStore.js';
 import DashboardAction from '../models/DashboardAction.js';
 import TaskManagerTask from '../models/TaskManagerTask.js';
 import { finishEmployeeWorkflowTasks, finishWorkflowTasksForActions } from '../utils/employeeWorkflowTask.js';
-import { createPurchaseOrder, createZohoItem, fetchBillExpenseAccounts, fetchLocation, fetchLocations, fetchVendorContact, searchZohoItems, updateZohoItem } from '../services/zohoService.js';
+import { createPurchaseOrder, fetchBillExpenseAccounts, fetchLocation, fetchLocations, fetchNextPurchaseOrderNumber, fetchVendorContact } from '../services/zohoService.js';
 import {
     pendingTaskLabel,
     pendingTaskLine,
@@ -4679,10 +4679,11 @@ async function vendorLpoContext(order, vendorName) {
         placeOfSupply: 'Dubai',
         placeOfSupplyCode: 'DU',
         locationId: String(located.location_id || location.location_id),
+        autonumberGroupId: String(located.autonumbergenerationgroup_id || location.autonumbergenerationgroup_id || '').trim(),
         locationName: String(located.location_name || located.name || location.location_name || 'VEGA DXB').trim(),
         deliveryAddress: formatLocationAddress(located) || formatLocationAddress(location),
         deliveryOrgAddressId: deliveryOrgAddressId(located) || deliveryOrgAddressId(location),
-        purchaseOrderNumber: 'Auto',
+        purchaseOrderNumber: await fetchNextPurchaseOrderNumber(located),
         reference: cleanText(order.workOrderNo, 80),
         date: dubaiDateKey(new Date()),
         paymentTerms: terms.label,
@@ -4733,16 +4734,6 @@ function cleanPoLines(rows, vendorName) {
     }).filter((row) => row.description);
 }
 
-function zohoItemCanBePurchased(item) {
-    const type = String(item?.item_type || '').toLowerCase();
-    return type === 'purchases' || type === 'sales_and_purchases' || type === 'inventory';
-}
-
-function sameItemName(left, right) {
-    return String(left || '').replace(/\s+/g, ' ').trim().toLowerCase()
-        === String(right || '').replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
 async function purchaseAccountId() {
     const accounts = await fetchBillExpenseAccounts();
     const named = accounts.find((account) => /cost of goods sold/i.test(String(account?.account_name || '')));
@@ -4750,42 +4741,6 @@ async function purchaseAccountId() {
     const typed = accounts.find((account) => /cost_of_goods_sold|expense/i.test(String(account?.account_type || account?.account_type_formatted || '')));
     if (typed?.account_id) return String(typed.account_id);
     return String(accounts[0]?.account_id || '');
-}
-
-async function ensurePurchasableZohoItem(name, description, rate) {
-    const itemName = cleanText(name, 200) || 'Item';
-    const purchaseRate = Number(rate);
-    const matches = await searchZohoItems(itemName);
-    const existing = matches.find((item) => sameItemName(item?.name, itemName)) || null;
-    const accountId = await purchaseAccountId();
-    if (!accountId) throw new Error('Zoho has no purchase account for this item');
-    if (existing && zohoItemCanBePurchased(existing)) return String(existing.item_id);
-    if (existing?.item_id) {
-        const updated = await updateZohoItem(existing.item_id, {
-            name: existing.name || itemName,
-            description: cleanText(existing.description || description, 2000),
-            rate: Number(existing.rate) || purchaseRate,
-            account_id: existing.account_id || undefined,
-            purchase_rate: purchaseRate,
-            purchase_description: cleanText(description, 2000),
-            purchase_account_id: existing.purchase_account_id || accountId,
-            item_type: 'sales_and_purchases',
-            product_type: existing.product_type || 'goods',
-        });
-        return String(updated?.item_id || existing.item_id);
-    }
-    const created = await createZohoItem({
-        name: itemName,
-        description: cleanText(description, 2000),
-        purchase_description: cleanText(description, 2000),
-        rate: purchaseRate,
-        purchase_rate: purchaseRate,
-        item_type: 'purchases',
-        product_type: 'goods',
-        purchase_account_id: accountId,
-    });
-    if (!created?.item_id) throw new Error(`Zoho did not create a purchase item for ${itemName}`);
-    return String(created.item_id);
 }
 
 async function createVendorZohoLpo(req, res, order) {
@@ -4803,19 +4758,15 @@ async function createVendorZohoLpo(req, res, order) {
     }
     let purchaseOrder;
     try {
-        const lineItems = [];
-        for (const row of rows) {
-            const itemName = cleanText(row.description, 200) || 'Item';
-            const itemId = await ensurePurchasableZohoItem(itemName, row.description, Number(row.unitPrice));
-            lineItems.push({
-                item_id: itemId,
-                name: itemName,
-                description: row.description,
-                rate: Number(row.unitPrice),
-                quantity: mrQtyNumber(row.quantity),
-                location_id: context.locationId,
-            });
-        }
+        const accountId = await purchaseAccountId();
+        if (!accountId) throw new Error('Zoho has no purchase account for this order');
+        const lineItems = rows.map((row) => ({
+            description: row.description,
+            rate: Number(row.unitPrice),
+            quantity: mrQtyNumber(row.quantity),
+            account_id: accountId,
+            location_id: context.locationId,
+        }));
         const purchaseOrderPayload = {
             vendor_id: context.vendorId,
             reference_number: reference,
@@ -4827,16 +4778,17 @@ async function createVendorZohoLpo(req, res, order) {
             attention: context.locationName,
             line_items: lineItems,
         };
+        const nextPurchaseOrderNumber = cleanText(req.body?.purchaseOrderNumber, 80);
+        const purchaseOrderNumber = nextPurchaseOrderNumber && nextPurchaseOrderNumber.toLowerCase() !== 'auto'
+            ? nextPurchaseOrderNumber
+            : await fetchNextPurchaseOrderNumber({ location_id: context.locationId, autonumbergenerationgroup_id: context.autonumberGroupId });
+        if (purchaseOrderNumber) purchaseOrderPayload.purchaseorder_number = purchaseOrderNumber;
         if (context.deliveryOrgAddressId) {
             purchaseOrderPayload.delivery_org_address_id = context.deliveryOrgAddressId;
         }
         purchaseOrder = await createPurchaseOrder(purchaseOrderPayload);
     } catch (error) {
-        const message = String(error?.message || '');
-        const text = /not authorized|invalid oauth scope/i.test(message) && !/Reconnect Zoho/i.test(message)
-            ? 'Zoho blocked this because that item is sales-only, and this Zoho connection cannot update items yet. Reconnect Zoho and accept ZohoBooks.items.UPDATE, then click Create in Zoho again.'
-            : (message || 'Zoho could not create the purchase order');
-        return res.status(400).json({ message: text });
+        return res.status(400).json({ message: error?.message || 'Zoho could not create the purchase order' });
     }
     const purchaseOrderId = cleanText(purchaseOrder?.purchaseorder_id, 80);
     const purchaseOrderNumber = cleanText(purchaseOrder?.purchaseorder_number, 80);
