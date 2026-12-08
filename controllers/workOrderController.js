@@ -40,6 +40,7 @@ import {
     pendingTaskLabel,
     pendingTaskLine,
     taskIsFinished,
+    workOrderStatusForPendings,
     workOrderStepIsOpen,
 } from '../utils/workOrderProjectCompletion.js';
 import { isJwtSystemSuperUser } from '../utils/systemSuperUser.js';
@@ -1103,7 +1104,7 @@ function applyLpoUpdate(order, payload, actorName) {
         };
         order.markModified('supportingDocument');
         order.lpoMode = 'not_required';
-        if (LPO_WAITING_STATUSES.has(order.status)) order.status = 'Completed';
+        if (LPO_WAITING_STATUSES.has(order.status)) order.status = 'Created';
         clearSavedLpoRows(order);
     } else if (payload.mode === 'required') {
         order.lpoMode = 'required';
@@ -3435,9 +3436,46 @@ async function ensureOpenMaterialRequestApprovals(order) {
     }
 }
 
+async function alignWorkOrderCompletion(orders) {
+    const list = (Array.isArray(orders) ? orders : [orders]).filter((order) => order?._id);
+    if (!list.length) return;
+    const actions = await DashboardAction.find({
+        requestId: { $in: list.map((order) => order._id) },
+        requestType: /^Work Order /,
+    }).select('_id requestId requestType status').lean();
+    const tasks = actions.length
+        ? await TaskManagerTask.find({
+            sourceDashboardActionId: { $in: actions.map((item) => item._id) },
+        }).select('sourceDashboardActionId status closeRequest.closedAt closeRequest.reviewPending').lean()
+        : [];
+    const actionsByOrder = new Map();
+    for (const action of actions) {
+        const key = String(action.requestId);
+        const rows = actionsByOrder.get(key) || [];
+        rows.push(action);
+        actionsByOrder.set(key, rows);
+    }
+    const writes = [];
+    const docs = [];
+    for (const order of list) {
+        const next = workOrderStatusForPendings(
+            order.status,
+            actionsByOrder.get(String(order._id)) || [],
+            tasks,
+        );
+        if (!next || next === order.status) continue;
+        order.status = next;
+        if (typeof order.save === 'function') docs.push(order);
+        else writes.push({ updateOne: { filter: { _id: order._id }, update: { $set: { status: next } } } });
+    }
+    if (writes.length) await WorkOrder.bulkWrite(writes);
+    for (const order of docs) await order.save();
+}
+
 async function presentedForViewer(order, req) {
     await syncFinishedMomRows(order);
     await ensureOpenMaterialRequestApprovals(order);
+    await alignWorkOrderCompletion(order);
     const presented = presentWorkOrder(order, { includeFiles: true });
     presented.viewerCanCompleteLpo = Boolean(order.lpoFollowUp) && await canCompleteLpoFollowUp(req, order);
     presented.viewerIsProjectManager = await isProjectManager(req);
@@ -3533,6 +3571,7 @@ export const getWorkOrders = async (_req, res) => {
             .limit(500)
             .select('-lpos.attachmentData -lpoAlert.attachmentData -oldDocuments.data -budgets -quotationFile.data -lpoApproval.attachmentData')
             .lean();
+        await alignWorkOrderCompletion(workOrders);
         return res.status(200).json({ workOrders });
     } catch (error) {
         console.error('Error listing work orders:', error);
@@ -4539,6 +4578,17 @@ function vegaDxbLocation(locations) {
     }) || null;
 }
 
+function deliveryOrgAddressId(location) {
+    const address = location?.address && typeof location.address === 'object' ? location.address : {};
+    return [
+        location?.delivery_org_address_id,
+        location?.organization_address_id,
+        location?.address_id,
+        address.organization_address_id,
+        address.address_id,
+    ].map((value) => String(value || '').trim()).find(Boolean) || '';
+}
+
 function zohoPaymentTerms(label, contact) {
     const contactDays = Number(contact?.payment_terms);
     const contactLabel = cleanText(contact?.payment_terms_label, 160);
@@ -4617,12 +4667,10 @@ async function vendorLpoContext(order, vendorName) {
         return { error: 'The VEGA DXB location was not found in Zoho', status: 400 };
     }
     let located = location;
-    if (!formatLocationAddress(located)) {
-        try {
-            located = await fetchLocation(location.location_id) || location;
-        } catch (error) {
-            console.error('Zoho location address could not be loaded:', error?.message || error);
-        }
+    try {
+        located = await fetchLocation(location.location_id) || location;
+    } catch (error) {
+        console.error('Zoho location address could not be loaded:', error?.message || error);
     }
     const terms = zohoPaymentTerms(vendor.paymentTerms, contact);
     return {
@@ -4633,6 +4681,7 @@ async function vendorLpoContext(order, vendorName) {
         locationId: String(located.location_id || location.location_id),
         locationName: String(located.location_name || located.name || location.location_name || 'VEGA DXB').trim(),
         deliveryAddress: formatLocationAddress(located) || formatLocationAddress(location),
+        deliveryOrgAddressId: deliveryOrgAddressId(located) || deliveryOrgAddressId(location),
         purchaseOrderNumber: 'Auto',
         reference: cleanText(order.workOrderNo, 80),
         date: dubaiDateKey(new Date()),
@@ -4699,14 +4748,15 @@ async function createVendorZohoLpo(req, res, order) {
     }
     let purchaseOrder;
     try {
-        purchaseOrder = await createPurchaseOrder({
+        const purchaseOrderPayload = {
             vendor_id: context.vendorId,
             reference_number: reference,
             date,
             location_id: context.locationId,
-            destination_of_supply: context.placeOfSupplyCode,
+            place_of_supply: context.placeOfSupplyCode,
             payment_terms: context.paymentTermsDays,
             payment_terms_label: context.paymentTerms,
+            attention: context.locationName,
             line_items: rows.map((row) => ({
                 name: cleanText(row.description, 200) || 'Item',
                 description: row.description,
@@ -4714,7 +4764,11 @@ async function createVendorZohoLpo(req, res, order) {
                 quantity: mrQtyNumber(row.quantity),
                 location_id: context.locationId,
             })),
-        });
+        };
+        if (context.deliveryOrgAddressId) {
+            purchaseOrderPayload.delivery_org_address_id = context.deliveryOrgAddressId;
+        }
+        purchaseOrder = await createPurchaseOrder(purchaseOrderPayload);
     } catch (error) {
         return res.status(400).json({ message: error?.message || 'Zoho could not create the purchase order' });
     }
@@ -5044,7 +5098,7 @@ export const updateWorkOrder = async (req, res) => {
                 }
                 order.supportingNote = note;
                 order.lpoMode = 'not_required';
-                order.status = 'Completed';
+                order.status = 'Created';
             } else if (mode === 'required') {
                 order.lpoMode = 'required';
                 order.status = 'Created';
@@ -5088,7 +5142,7 @@ export const updateWorkOrder = async (req, res) => {
                 order.markModified('lpoAlert');
             }
             const detail = mode === 'not_required'
-                ? 'Supporting document and note saved. Status is Completed.'
+                ? 'Supporting document and note saved.'
                 : mode === 'required'
                     ? 'Work order created.'
                     : 'LPO received. Work order created.';

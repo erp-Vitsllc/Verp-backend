@@ -72,6 +72,27 @@ export function openWorkOrderSteps(root, actions, tasks = []) {
     });
 }
 
+const BEFORE_WORK_STARTS = new Set(["Draft", "Awaiting LPO", "LPO Pending"]);
+
+/** Completed is allowed only after every work-order step is finished. */
+export function workOrderStatusForPendings(status, actions = [], tasks = []) {
+    const current = String(status || "").trim() || "Draft";
+    const steps = (actions || []).filter((action) => String(action?.requestType || "").startsWith("Work Order "));
+    const grouped = new Map();
+    for (const task of tasks || []) {
+        const key = String(task?.sourceDashboardActionId || "");
+        const list = grouped.get(key) || [];
+        list.push(task);
+        grouped.set(key, list);
+    }
+    const stillOpen = steps.some((action) => workOrderStepIsOpen(action, grouped.get(String(action?._id || "")) || []));
+    if (!steps.length || stillOpen) {
+        return current === "Completed" ? "In Progress" : current;
+    }
+    if (BEFORE_WORK_STARTS.has(current)) return current;
+    return "Completed";
+}
+
 export function projectCompletionBlockMessage(steps) {
     const names = [...new Set((steps || []).map((step) => String(step?.label || "").trim()).filter(Boolean))];
     if (!names.length) return "";

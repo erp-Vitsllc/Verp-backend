@@ -5,6 +5,7 @@ import {
     pendingTaskLabel,
     pendingTaskLine,
     projectCompletionBlockMessage,
+    workOrderStatusForPendings,
     workOrderStepIsOpen,
 } from "./workOrderProjectCompletion.js";
 
@@ -68,6 +69,43 @@ test("a pending line names the task and the employee", () => {
     assert.equal(pendingTaskLabel("Create work order WO-26-004", "WO-26-004"), "Create work order");
     assert.equal(pendingTaskLabel("Create the MR for WO-26-004", "WO-26-004"), "Create the MR");
     assert.equal(pendingTaskLine("Sales kick off", ""), "pending Sales kick off");
+});
+
+test("a work order stays incomplete while any of its steps are still pending", () => {
+    const actions = [
+        { _id: "lpo", requestType: "Work Order LPO", status: "Approved" },
+        { _id: "mom", requestType: "Work Order MOM", status: "Pending" },
+    ];
+    const tasks = [
+        { sourceDashboardActionId: "lpo", status: "Completed" },
+        { sourceDashboardActionId: "mom", status: "Pending", taskName: "Approve the MOM" },
+    ];
+    assert.equal(workOrderStatusForPendings("Completed", actions, tasks), "In Progress");
+    assert.equal(workOrderStatusForPendings("Created", actions, tasks), "Created");
+});
+
+test("a work order completes only after every step is finished", () => {
+    const actions = [
+        { _id: "lpo", requestType: "Work Order LPO", status: "Approved" },
+        { _id: "mom", requestType: "Work Order MOM", status: "Approved" },
+    ];
+    const tasks = [
+        { sourceDashboardActionId: "lpo", status: "Completed" },
+        { sourceDashboardActionId: "mom", status: "Completed" },
+    ];
+    assert.equal(workOrderStatusForPendings("In Progress", actions, tasks), "Completed");
+    assert.equal(workOrderStatusForPendings("Not Started", actions, tasks), "Completed");
+    assert.equal(workOrderStatusForPendings("Completed", actions, tasks), "Completed");
+});
+
+test("an early work order is not completed just because it has no pending steps yet", () => {
+    assert.equal(workOrderStatusForPendings("Completed", [], []), "In Progress");
+    assert.equal(workOrderStatusForPendings("Draft", [], []), "Draft");
+    assert.equal(workOrderStatusForPendings("LPO Pending", [
+        { _id: "lpo", requestType: "Work Order LPO", status: "Approved" },
+    ], [
+        { sourceDashboardActionId: "lpo", status: "Completed" },
+    ]), "LPO Pending");
 });
 
 test("several pending tasks are named together", () => {
