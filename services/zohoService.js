@@ -23,6 +23,9 @@ const DEFAULT_OAUTH_SCOPES = [
     'ZohoBooks.bills.UPDATE',
     'ZohoBooks.purchaseorders.READ',
     'ZohoBooks.purchaseorders.CREATE',
+    'ZohoBooks.items.READ',
+    'ZohoBooks.items.CREATE',
+    'ZohoBooks.items.UPDATE',
     'ZohoBooks.expenses.READ',
     'ZohoBooks.expenses.CREATE',
     'ZohoBooks.accountants.READ',
@@ -1906,6 +1909,36 @@ function wrapPurchaseOrderAuthError(error) {
         );
     }
     return error instanceof Error ? error : new Error(message || 'Zoho could not create the purchase order');
+}
+
+export async function searchZohoItems(text) {
+    const query = String(text || '').trim();
+    if (!query) return [];
+    const data = await requestZohoBooks('/items', {
+        params: { search_text: query.slice(0, 100), status: 'active' },
+        timeout: 30000,
+    });
+    return Array.isArray(data.items) ? data.items : [];
+}
+
+export async function updateZohoItem(itemId, payload = {}) {
+    const id = String(itemId || '').trim();
+    if (!id) throw new Error('Zoho item id is required.');
+    const data = await requestZohoBooks(`/items/${encodeURIComponent(id)}`, {
+        method: 'put',
+        data: payload,
+        timeout: 30000,
+    });
+    return data.item || data;
+}
+
+export async function createZohoItem(payload = {}) {
+    const data = await requestZohoBooks('/items', {
+        method: 'post',
+        data: payload,
+        timeout: 30000,
+    });
+    return data.item || data;
 }
 
 export async function createPurchaseOrder(payload = {}, requestParams = {}) {
