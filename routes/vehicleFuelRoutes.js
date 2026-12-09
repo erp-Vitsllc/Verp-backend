@@ -4,6 +4,7 @@ import {
     requireCanManageFuel,
     listFuelVehicles,
     listAccessFuel,
+    listKilometerUpdates,
     createAccessFuelMonthlyLimits,
     listFuelGpsStats,
     listVehicleFuelBills,
@@ -21,6 +22,7 @@ const router = express.Router();
 
 router.get('/vehicles', protect, listFuelVehicles);
 router.get('/access-list', protect, listAccessFuel);
+router.get('/kilometer-updates', protect, listKilometerUpdates);
 router.post('/monthly-limits', protect, requireCanManageFuel, createAccessFuelMonthlyLimits);
 router.get('/gps-stats', protect, listFuelGpsStats);
 router.get('/lookup', protect, lookupVehicleFuel);

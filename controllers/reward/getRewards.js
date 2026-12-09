@@ -3,7 +3,6 @@ import EmployeeBasic from "../../models/EmployeeBasic.js";
 import mongoose from "mongoose";
 import { getSignedFileUrl } from "../../utils/s3Upload.js";
 import { escapeRegex } from "../../utils/regexHelper.js";
-import { isUserAdministrator } from "../../services/permissionService.js";
 
 export const getRewards = async (req, res) => {
     // Check database connection first
@@ -79,16 +78,18 @@ export const getRewards = async (req, res) => {
             ];
         }
 
-        // Visibility: Draft - only creator sees; Pending+ - everyone. Admin sees all.
-        const isAdmin = await isUserAdministrator(req.user?.id);
-        if (!isAdmin && req.user?.id) {
-            filters.$and = filters.$and || [];
+        // A draft is visible only to the person who created it.
+        const creatorRaw = req.user?._id || req.user?.id;
+        filters.$and = filters.$and || [];
+        if (creatorRaw && mongoose.Types.ObjectId.isValid(creatorRaw)) {
             filters.$and.push({
                 $or: [
                     { rewardStatus: { $ne: 'Draft' } },
-                    { createdBy: new mongoose.Types.ObjectId(req.user.id) }
-                ]
+                    { createdBy: new mongoose.Types.ObjectId(String(creatorRaw)) },
+                ],
             });
+        } else {
+            filters.$and.push({ rewardStatus: { $ne: 'Draft' } });
         }
 
         const queryOptions = { maxTimeMS: 20000 }; // 20 seconds max query time

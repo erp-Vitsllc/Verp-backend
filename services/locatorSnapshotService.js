@@ -2077,6 +2077,73 @@ async function computeSnapshotMonthStats(deviceIds, monthKey) {
     return result;
 }
 
+function monthKeysSince(date, now = new Date()) {
+    const start = new Date(date.getFullYear(), date.getMonth(), 1);
+    const end = new Date(now.getFullYear(), now.getMonth(), 1);
+    const keys = [];
+    for (let cursor = start; cursor <= end; cursor = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1)) {
+        keys.push(`${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}`);
+    }
+    return keys;
+}
+
+/** Recent calendar months, newest first. GPS samples are kept about 400 days. Does not call Locator. */
+export function listKilometerUpdateMonthKeys(now = new Date()) {
+    const oldest = new Date(now.getFullYear(), now.getMonth() - 13, 1);
+    return monthKeysSince(oldest, now).reverse();
+}
+
+/**
+ * One kilometer per vehicle per day, using the same odometer delta as the fuel month total.
+ * Reads stored GPS samples only. Does not call the idling report.
+ */
+export async function buildKilometerDaySheet(deviceIds = [], monthKey) {
+    const key = String(monthKey || '').trim();
+    const now = new Date();
+    const { start, end } = monthBoundsForKey(key, now);
+    const dates = [];
+    for (let cursor = new Date(start); cursor < end; cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 1)) {
+        dates.push(localDateKey(cursor));
+    }
+    const ids = [...new Set((deviceIds || []).map((id) => Number(id)).filter((n) => Number.isFinite(n) && n > 0))];
+    const daysByDevice = Object.fromEntries(ids.map((id) => [String(id), Object.fromEntries(dates.map((date) => [date, 0]))]));
+    if (!ids.length || !/^\d{4}-(0[1-9]|1[0-2])$/.test(key) || !dates.length) {
+        return { dates, daysByDevice };
+    }
+
+    const [priorRows, rows] = await Promise.all([
+        lastOdometerRowsBefore(ids, start),
+        LocatorGpsSnapshot.find({
+            deviceId: { $in: ids },
+            capturedAt: { $gte: start, $lt: end },
+        })
+            .select(GPS_SNAPSHOT_POINT_SELECT)
+            .maxTimeMS(12000)
+            .lean(),
+    ]);
+
+    const byDevice = new Map();
+    for (const row of [...priorRows, ...rows]) {
+        const id = String(row.deviceId);
+        if (!byDevice.has(id)) byDevice.set(id, []);
+        byDevice.get(id).push(row);
+    }
+
+    for (const id of ids) {
+        const deviceRows = (byDevice.get(String(id)) || []).sort(
+            (left, right) => new Date(left.capturedAt) - new Date(right.capturedAt),
+        );
+        const days = daysByDevice[String(id)];
+        for (const date of dates) {
+            const dayStart = startOfDayFromLocalKey(date);
+            const dayEnd = new Date(dayStart.getFullYear(), dayStart.getMonth(), dayStart.getDate() + 1);
+            days[date] = runningKmSumForDeviceInRange(deviceRows, dayStart, dayEnd) || 0;
+        }
+    }
+
+    return { dates, daysByDevice };
+}
+
 async function computeFuelMonthStats(ids, monthKey) {
     const now = new Date();
     const { start, end } = monthBoundsForKey(monthKey, now);

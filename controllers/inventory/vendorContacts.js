@@ -113,7 +113,7 @@ async function readLines(entries) {
     return lines;
 }
 
-async function readContactBody(body) {
+export async function readContactBody(body) {
     const name = requireName(body?.name, 'Name');
     const entries = Array.isArray(body?.entries) ? body.entries.slice(0, 100) : [];
     assertContactChannels(entries);

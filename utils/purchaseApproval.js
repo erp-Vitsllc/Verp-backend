@@ -351,7 +351,7 @@ export async function readHeldPurchaseApproval(req) {
     const row = await PurchaseApproval.findOne({ _id: req.params.id, status: 'pending' });
     if (!row) throw httpError(404, 'This approval was not found.');
     if (!(await canReviseHeld(req, row))) {
-        throw httpError(403, 'Only the person who submitted this can change it while it is pending for approval.');
+        throw httpError(403, 'Only the purchase officer or the person who submitted this can change it while it is pending for approval.');
     }
     const officer = await findPurchaseOfficer();
     return {
@@ -366,12 +366,16 @@ export async function updateHeldPurchaseApproval(req) {
     const row = await PurchaseApproval.findOne({ _id: req.params.id, status: 'pending' });
     if (!row) throw httpError(404, 'This approval was not found.');
     if (!(await canReviseHeld(req, row))) {
-        throw httpError(403, 'Only the person who submitted this can change it while it is pending for approval.');
+        throw httpError(403, 'Only the purchase officer or the person who submitted this can change it while it is pending for approval.');
     }
     const incoming = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
     const previous = row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload) ? row.payload : {};
     const body = { ...previous, ...incoming };
     if (!incoming.image?.data && previous.image?.data) body.image = previous.image;
+    if (row.kind === 'vendorContact') {
+        const { readContactBody } = await import('../controllers/inventory/vendorContacts.js');
+        await readContactBody(body);
+    }
     row.payload = body;
     row.markModified('payload');
     row.title = String(body.name || body.itemName || row.title || '').trim().slice(0, 200);
@@ -384,7 +388,7 @@ export async function withdrawHeldPurchaseApproval(req) {
     const row = await PurchaseApproval.findOne({ _id: req.params.id, status: 'pending' });
     if (!row) throw httpError(404, 'This approval was not found.');
     if (!(await canReviseHeld(req, row))) {
-        throw httpError(403, 'Only the person who submitted this can change it while it is pending for approval.');
+        throw httpError(403, 'Only the purchase officer or the person who submitted this can change it while it is pending for approval.');
     }
     await cancelHeldRecord(row._id);
     return { ok: true };

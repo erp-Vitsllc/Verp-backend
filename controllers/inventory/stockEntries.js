@@ -581,6 +581,19 @@ function summarizePending(row) {
     };
 }
 
+function addedTime(row) {
+    const created = row?.createdAt ? new Date(row.createdAt).getTime() : 0;
+    if (Number.isFinite(created) && created > 0) return created;
+    const id = row?._id;
+    if (id && typeof id.getTimestamp === 'function') {
+        const stamp = id.getTimestamp().getTime();
+        if (Number.isFinite(stamp)) return stamp;
+    }
+    const hex = String(id || '');
+    if (/^[a-f\d]{24}$/i.test(hex)) return parseInt(hex.slice(0, 8), 16) * 1000;
+    return 0;
+}
+
 export async function listInventoryBills(req, res) {
     try {
         const filter = { status: { $in: ['draft', 'pending', 'posted'] } };
@@ -590,7 +603,7 @@ export async function listInventoryBills(req, res) {
             filter.purchaseSource = 'vendor';
         }
         const rows = await InventoryStockEntry.find(filter)
-            .select('status purchaseSource vendorId purchaseDate billNo lpoNo lines attachment updatedAt createdBy submittedByName editPending pendingEdit.submittedByName')
+            .select('status purchaseSource vendorId purchaseDate billNo lpoNo lines attachment createdAt updatedAt createdBy submittedByName editPending pendingEdit.submittedByName')
             .lean();
         const vendorIds = [...new Set(rows.map((row) => (row.vendorId ? String(row.vendorId) : '')).filter(Boolean))];
         const vendors = vendorIds.length
@@ -600,15 +613,7 @@ export async function listInventoryBills(req, res) {
             name: vendor.name || '',
             paymentTerms: vendor.paymentTerms || '',
         }]));
-        rows.sort((left, right) => {
-            const leftOpen = left.status === 'draft' || left.status === 'pending' ? 0 : 1;
-            const rightOpen = right.status === 'draft' || right.status === 'pending' ? 0 : 1;
-            if (leftOpen !== rightOpen) return leftOpen - rightOpen;
-            const leftTime = left.purchaseDate ? new Date(left.purchaseDate).getTime() : 0;
-            const rightTime = right.purchaseDate ? new Date(right.purchaseDate).getTime() : 0;
-            if (rightTime !== leftTime) return rightTime - leftTime;
-            return new Date(right.updatedAt || 0).getTime() - new Date(left.updatedAt || 0).getTime();
-        });
+        rows.sort((left, right) => addedTime(right) - addedTime(left));
         const viewerId = String(req.user?.id || req.user?._id || '');
         const deleteReasons = await deleteReasonsByBill(rows);
         const [viewerIsManagement, officer] = await Promise.all([
@@ -647,6 +652,7 @@ export async function listInventoryBills(req, res) {
                     status: billListStatus(row),
                     awaitingApproval: row.status === 'pending' || Boolean(row.editPending),
                     submittedByName: row.submittedByName || '',
+                    createdAt: row.createdAt || null,
                     updatedAt: row.updatedAt || null,
                     vendorId: row.vendorId ? String(row.vendorId) : '',
                     purchaseSource: manual ? 'manual' : 'vendor',

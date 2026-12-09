@@ -12,6 +12,8 @@ import {
     getLocatorMonthStatsMap,
     loadFuelAccessGps,
     buildFuelGpsPageStats,
+    listKilometerUpdateMonthKeys,
+    buildKilometerDaySheet,
     formatLocatorIdleLabel,
 } from '../services/locatorSnapshotService.js';
 import { isLocatorConfigured } from '../services/locatorService.js';
@@ -621,6 +623,70 @@ export async function listFuelVehicles(req, res) {
         });
     } catch (error) {
         return res.status(500).json({ message: error.message || 'Failed to load vehicles.' });
+    }
+}
+
+const DAILY_EXCESS_KM = 50;
+
+function excessKilometers(value) {
+    const km = Number(value) || 0;
+    if (km <= DAILY_EXCESS_KM) return 0;
+    return Number((km - DAILY_EXCESS_KM).toFixed(2));
+}
+
+export async function listKilometerUpdates(req, res) {
+    try {
+        const vehicles = await loadFuelFleetVehicles(req);
+        const deviceIds = vehicles.map((vehicle) => vehicle.locatorDeviceId);
+        const monthKeys = listKilometerUpdateMonthKeys();
+        const months = [];
+        for (let index = 0; index < monthKeys.length; index += 3) {
+            const batch = monthKeys.slice(index, index + 3);
+            const sheets = await Promise.all(batch.map((monthKey) => buildKilometerDaySheet(deviceIds, monthKey)));
+            batch.forEach((monthKey, batchIndex) => {
+                const sheet = sheets[batchIndex];
+                const rows = vehicles.map((vehicle) => {
+                    const days = sheet.daysByDevice[String(vehicle.locatorDeviceId)] || {};
+                    const filled = {};
+                    let kmUsed = 0;
+                    let excessUsed = 0;
+                    for (const date of sheet.dates) {
+                        const km = Number(days[date]) || 0;
+                        filled[date] = km;
+                        kmUsed += km;
+                        excessUsed += excessKilometers(km);
+                    }
+                    return {
+                        vehicleId: String(vehicle._id),
+                        plate: vehicle.plateNumber || plateOf(vehicle) || vehicle.assetId || '—',
+                        driver: ownerOf(vehicle).toUpperCase(),
+                        days: filled,
+                        kmUsed: Number(kmUsed.toFixed(2)),
+                        excessUsed: Number(excessUsed.toFixed(2)),
+                    };
+                }).sort((left, right) => String(left.plate).localeCompare(String(right.plate), undefined, {
+                    numeric: true,
+                    sensitivity: 'base',
+                }));
+                const totals = {};
+                for (const date of sheet.dates) {
+                    const sum = rows.reduce((total, row) => total + (Number(row.days[date]) || 0), 0);
+                    totals[date] = Number(sum.toFixed(2));
+                }
+                months.push({
+                    monthKey,
+                    monthLabel: monthLabelFromKey(monthKey),
+                    dates: sheet.dates,
+                    rows,
+                    totals,
+                    kmUsed: Number(rows.reduce((total, row) => total + row.kmUsed, 0).toFixed(2)),
+                    excessUsed: Number(rows.reduce((total, row) => total + row.excessUsed, 0).toFixed(2)),
+                });
+            });
+        }
+        return res.json({ dailyExcessKm: DAILY_EXCESS_KM, months });
+    } catch (error) {
+        return res.status(500).json({ message: error.message || 'Failed to load kilometer updates.' });
     }
 }
 
