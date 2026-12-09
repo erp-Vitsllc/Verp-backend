@@ -29,6 +29,7 @@ import {
     returnLpoTaskAfterRejection,
 } from '../utils/lpoApprovalHandoff.js';
 import { addBoqPreparationCompleted, momCompletionIsDue, momRowIdOf, momWasSubmitted } from '../utils/momRow.js';
+import { MOM_LPO_ROW_ID, buildMomLpoRow, placeMomLpoRow } from '../utils/momLpoRow.js';
 import { applyMomReassignees, syncFinishedMomRows } from '../utils/syncMomPendingWith.js';
 import { listedProjectTaskNumber, sendProjectCoordinatorTaskEmail } from '../utils/sendProjectTaskEmail.js';
 import { oneTaskNumber } from '../utils/taskNumberStore.js';
@@ -3472,11 +3473,64 @@ async function alignWorkOrderCompletion(orders) {
     for (const order of docs) await order.save();
 }
 
+const LPO_TASK_TYPES = ['Work Order LPO', 'Work Order LPO Attachment', 'Work Order LPO Approval'];
+
+/** True when every LPO task is finished, false when one is still open, null when this work order has no LPO task. */
+async function lpoFollowUpFinished(orderId) {
+    if (!orderId) return null;
+    const actions = await DashboardAction.find({
+        requestId: orderId,
+        requestType: { $in: LPO_TASK_TYPES },
+    }).select('_id status').lean();
+    if (!actions.length) return null;
+    const tasks = await TaskManagerTask.find({
+        sourceDashboardActionId: { $in: actions.map((action) => action._id) },
+        status: { $nin: ['Cancelled'] },
+    }).select('status closeRequest.closedAt closeRequest.reviewPending').lean();
+    if (!tasks.length) {
+        return !actions.some((action) => action.status === 'Pending' || action.status === 'On Hold');
+    }
+    return tasks.every((task) => taskIsFinished(task));
+}
+
+/** Keep one MOM row aligned with the work order LPO and its task manager task. */
+async function ensureMomLpoRow(order) {
+    if (!order) return;
+    const accounts = await findAccounts();
+    const accountsPerson = [accounts?.firstName, accounts?.lastName].filter(Boolean).join(' ').trim() || await accountsName();
+    const next = buildMomLpoRow(order, {
+        accountsId: accounts?._id ? String(accounts._id) : '',
+        accountsName: accountsPerson,
+    }, await lpoFollowUpFinished(order._id));
+    order.lpoMom = next;
+    if (!order.momReady) return;
+    const live = placeMomLpoRow(order.mom, next);
+    const published = order.momPublishedReady ? placeMomLpoRow(order.momPublished, next) : { changed: false, rows: null };
+    if (live.changed) order.mom = live.rows;
+    if (published.changed) order.momPublished = published.rows;
+    if (!live.changed && !published.changed) return;
+    if (typeof order.markModified === 'function') {
+        if (live.changed) order.markModified('mom');
+        if (published.changed) order.markModified('momPublished');
+    }
+    if (typeof order.save === 'function') {
+        await order.save();
+        return;
+    }
+    if (!order._id) return;
+    const patch = {};
+    if (live.changed) patch.mom = live.rows;
+    if (published.changed) patch.momPublished = published.rows;
+    await WorkOrder.updateOne({ _id: order._id }, { $set: patch });
+}
+
 async function presentedForViewer(order, req) {
     await syncFinishedMomRows(order);
+    await ensureMomLpoRow(order);
     await ensureOpenMaterialRequestApprovals(order);
     await alignWorkOrderCompletion(order);
     const presented = presentWorkOrder(order, { includeFiles: true });
+    presented.lpoMom = order.lpoMom || null;
     presented.viewerCanCompleteLpo = Boolean(order.lpoFollowUp) && await canCompleteLpoFollowUp(req, order);
     presented.viewerIsProjectManager = await isProjectManager(req);
     presented.viewerIsProjectCoordinator = await isProjectCoordinator(req);
@@ -4186,6 +4240,7 @@ async function openApprovedMomTasks(order, actorName) {
     for (const row of rows) {
         if (row.taskStatus === 'completed') continue;
         const rowId = String(row.id || '');
+        if (rowId === MOM_LPO_ROW_ID) continue;
         const assigneeId = String(row.assigneeId || '').trim();
         if (!mongoose.Types.ObjectId.isValid(assigneeId)) continue;
         const prior = byRow.get(rowId);
@@ -4283,7 +4338,9 @@ async function submitMom(req, res, order, actorName) {
     if (!rows.some((row) => row.taskName)) {
         return res.status(400).json({ message: 'Add at least one MOM task before submitting' });
     }
-    const missingAssignee = rows.find((row) => row.taskName && !String(row.assigneeId || '').trim());
+    const missingAssignee = rows.find((row) => (
+        row.id !== MOM_LPO_ROW_ID && row.taskName && !String(row.assigneeId || '').trim()
+    ));
     if (missingAssignee) {
         return res.status(400).json({ message: `Choose an assignee for ${missingAssignee.taskName} before submitting the MOM.` });
     }
@@ -4418,6 +4475,9 @@ function findMomTask(order, rowId) {
 async function completeMomRow(req, res, order, actorName) {
     const rowId = cleanText(req.body?.completeMomRow, 40);
     if (!rowId) return res.status(400).json({ message: 'Choose a MOM task to complete' });
+    if (rowId === MOM_LPO_ROW_ID) {
+        return res.status(400).json({ message: 'This LPO row follows its task in Task Manager.' });
+    }
     const managerActor = await isProjectManager(req);
     const coordinatorActor = await isProjectCoordinator(req);
     if (!momWasSubmitted(order.momStatus)) {

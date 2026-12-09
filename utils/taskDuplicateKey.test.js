@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
     activityTaskKey,
+    dismissedMomRowShouldReopen,
     chooseKeptDuplicate,
     documentTaskLabel,
     duplicateOverlayShouldClose,
@@ -51,6 +52,23 @@ test("each material request keeps its own task", () => {
     );
 });
 
+test("a MOM row closed as a duplicate of the approval notice can reopen", () => {
+    const row = {
+        requestType: "Work Order MOM",
+        status: "Dismissed",
+        comment: "Closed: this activity already has one task",
+        extra3: JSON.stringify({ momRowId: "boq", path: "/mom" }),
+    };
+    assert.equal(dismissedMomRowShouldReopen(row), true);
+    assert.equal(dismissedMomRowShouldReopen({ ...row, comment: "MOM task removed" }), false);
+    assert.equal(dismissedMomRowShouldReopen({
+        requestType: "Work Order MOM",
+        status: "Dismissed",
+        comment: "Closed: duplicate task",
+        extra3: JSON.stringify({ path: "/mom" }),
+    }), false);
+});
+
 test("each MOM row keeps its own task", () => {
     const row = (id) => ({
         requestType: "Work Order MOM",
@@ -64,8 +82,13 @@ test("each MOM row keeps its own task", () => {
             requestId: "wo1",
             extra3: JSON.stringify({ path: "/mom" }),
         }),
-        "activity|Work Order MOM|wo1",
+        "activity|Work Order MOM|wo1|mom:approval",
     );
+    assert.notEqual(activityTaskKey(row("a")), activityTaskKey({
+        requestType: "Work Order MOM",
+        requestId: "wo1",
+        extra3: JSON.stringify({ path: "/mom" }),
+    }));
 });
 
 test("the same expiry document shares one label when only the date differs", () => {
@@ -216,6 +239,8 @@ test("a second service or the admin track is its own task", () => {
     assert.equal(activityTaskKey(hr), activityTaskKey(accounts));
     assert.notEqual(activityTaskKey(hr), activityTaskKey(otherService));
     assert.notEqual(activityTaskKey(hr), activityTaskKey(adminTrack));
+    const returned = service("return", JSON.stringify({ serviceRecordId: "service-a", serviceRejectionReturn: true }));
+    assert.notEqual(activityTaskKey(hr), activityTaskKey(returned));
 });
 
 test("a later approver stays when an older step was reassigned", () => {

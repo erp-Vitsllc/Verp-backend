@@ -332,6 +332,7 @@ import {
     submitTireChangeGarage,
     completeTireChangeService,
     appendTireChangeActivity,
+    ensureTireChangeRejectionReturnTask,
     updateTireChangeQuoteEmployeeRows,
 } from '../utils/tireChangeWorkflow.js';
 import {
@@ -5622,6 +5623,14 @@ export const getAssetItemDetail = async (req, res) => {
                             'services activeServiceWorkflow onServiceActive status assignedTo plateEmirate plateNumber assetId name currentKilometer nextServiceDate vehicleProfileActivationStatus vehicleInspectionStatus vehicleBrand modelYear imagePreview photo images documents registrationExpiryDate insuranceExpiryDate typeId',
                         );
                         if (!bgItem) return;
+                        try {
+                            await ensureTireChangeRejectionReturnTask(bgItem);
+                        } catch (returnTaskErr) {
+                            console.warn(
+                                '[getAssetItemDetail] tire change return task (light) failed:',
+                                returnTaskErr?.message || returnTaskErr,
+                            );
+                        }
                         await healStaleOilServicePendingDashboardActions({ assetIds: [assetIdForBg] });
                         await ensureOilAccountsMakePaymentNotification(bgItem);
                         await activateOilServiceOnStartDate(bgItem, { byName: 'System' });
@@ -6810,6 +6819,14 @@ export const getAssetItemDetail = async (req, res) => {
                             'services activeServiceWorkflow onServiceActive status assignedTo plateEmirate plateNumber assetId currentKilometer nextServiceDate vehicleProfileActivationStatus typeId',
                         );
                         if (!bgItem) return;
+                        try {
+                            await ensureTireChangeRejectionReturnTask(bgItem);
+                        } catch (returnTaskErr) {
+                            console.warn(
+                                '[getAssetItemDetail] tire change return task failed:',
+                                returnTaskErr?.message || returnTaskErr,
+                            );
+                        }
                         try {
                             await syncVehicleServicePaymentStatusFromZoho(bgItem, {
                                 fetchLive: 'unpaidOnly',

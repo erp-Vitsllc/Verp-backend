@@ -50,6 +50,56 @@ export function tireChangeDashboardMeta(asset, serviceRecordId) {
     });
 }
 
+export function tireChangeRejectionReturnMeta(asset, serviceRecordId) {
+    const base = JSON.parse(tireChangeDashboardMeta(asset, serviceRecordId));
+    return JSON.stringify({ ...base, serviceRejectionReturn: true });
+}
+
+/** A rejected tire change goes back to the person who submitted it as an open task. */
+export async function ensureTireChangeRejectionReturnTask(asset, {
+    actorName = 'System',
+    comment = '',
+    stageLabel = 'HR Approval',
+} = {}) {
+    const wf = asset?.activeServiceWorkflow;
+    const serviceId = wf?.serviceRecordId;
+    const service = serviceId && asset?.services?.id ? asset.services.id(serviceId) : null;
+    if (!isTireChangeWorkflow(wf, service)) return;
+    const stage = String(wf?.stage || service?.workflowSnapshot?.stage || '').toLowerCase();
+    if (stage !== TIRE_CHANGE_STAGE.REJECTED) return;
+    const requesterId = service?.requestedBy?._id || service?.requestedBy;
+    if (!requesterId) return;
+    const requester = await EmployeeBasic.findById(requesterId)
+        .select('_id firstName lastName employeeId')
+        .lean();
+    if (!requester?._id) return;
+    const history = Array.isArray(wf?.history) ? wf.history : [];
+    const lastReject = [...history].reverse().find((row) => String(row?.action || '').toLowerCase() === 'reject');
+    const reason = String(comment || lastReject?.note || '').trim();
+    const stageNames = {
+        pending_hr: 'HR Approval',
+        pending_accounts: 'Accounts Approve',
+        pending_admin: 'On Service',
+        pending_admin_officer: 'Schedule',
+        scheduled: 'Scheduled service',
+    };
+    const historyStage = String(lastReject?.stage || '').toLowerCase();
+    const where = stageLabel || stageNames[historyStage] || 'HR Approval';
+    await syncDashboardAction({
+        requestId: asset._id,
+        requestType: 'Vehicle Service Request',
+        status: 'Pending',
+        assignedTo: requester._id,
+        subjectEmployee: asset.assignedTo,
+        requestedByName: actorName || 'System',
+        extra1: 'Tire change rejected — update and resubmit',
+        extra2: reason
+            ? `Rejected at ${where}. ${reason}`
+            : `Rejected at ${where}. Update this tire change and submit it again.`,
+        extra3: tireChangeRejectionReturnMeta(asset, serviceId),
+    });
+}
+
 function parseRemark(service) {
     try {
         return service?.remark ? JSON.parse(service.remark) : {};

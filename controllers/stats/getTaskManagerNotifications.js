@@ -38,7 +38,7 @@ import { ensureOpenPurchaserTasks } from "../../utils/ensureOpenPurchaserTasks.j
 import { ensureOpenNoticeTasks } from "../../utils/ensureOpenNoticeTasks.js";
 import { restoreMissingFleetHandoverNotices } from "../../utils/vehicleHandoverApprovalFlow.js";
 import { completeFinishedSystemWorkflowTasks } from "../../utils/completeFinishedSystemWorkflowTasks.js";
-import { activityTaskKey, duplicateOverlayShouldClose, keepActivityCopy, taskMatchHints } from "../../utils/taskDuplicateKey.js";
+import { activityTaskKey, dismissedMomRowShouldReopen, duplicateOverlayShouldClose, keepActivityCopy, taskMatchHints } from "../../utils/taskDuplicateKey.js";
 import { isModuleBarShare } from "../../utils/moduleBarShare.js";
 import { noticeSkipsTaskManager } from "../../utils/taskManagerExcludedNotices.js";
 import { finishedOverlayBySource, overlayForListRow } from "../../utils/finishedTaskOverlay.js";
@@ -1256,6 +1256,26 @@ function assigneeIsViewer(viewer, assigneeId, assigneeEmpId, assigneeName = "") 
 
 const DUPLICATE_TASK_COMMENT = "Closed: duplicate task";
 
+/** Put MOM row tasks back when an approval save closed them as duplicates. */
+async function reopenAutoCancelledMomRows() {
+    const dismissed = await DashboardAction.find({
+        requestType: "Work Order MOM",
+        status: "Dismissed",
+        comment: { $in: ["Closed: this activity already has one task", "Closed: duplicate task"] },
+    }).select("_id extra3 comment status requestType").lean();
+    const rows = dismissed.filter(dismissedMomRowShouldReopen);
+    if (!rows.length) return;
+    const ids = rows.map((row) => row._id);
+    await DashboardAction.updateMany(
+        { _id: { $in: ids } },
+        { $set: { status: "Pending", comment: "" } },
+    );
+    await TaskManagerTask.updateMany(
+        { sourceDashboardActionId: { $in: ids }, status: "Cancelled" },
+        { $set: { status: "Pending" } },
+    );
+}
+
 /** One activity is one task. Later approval steps of that same fine, loan, or advance are not new tasks. */
 function actionDuplicateKey(action) {
     return activityTaskKey(action, {
@@ -1606,6 +1626,8 @@ export const getTaskManagerNotifications = async (req, res) => {
         } catch (error) {
             console.error("Handover notices:", error?.message || error);
         }
+
+        await reopenAutoCancelledMomRows();
 
         const [actions, people] = await Promise.all([
             DashboardAction.find({})

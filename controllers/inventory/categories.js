@@ -31,6 +31,7 @@ function presentCategory(row, subcategoryCount, stats) {
         brandCount: brandIds.length,
         itemCount: stats?.itemCount || 0,
         stockQuantity: stats?.stockQuantity || 0,
+        stockAmount: Math.round((Number(stats?.stockAmount) || 0) * 100) / 100,
         ...approvalView(row),
     };
 }
@@ -63,6 +64,14 @@ export async function listCategories(req, res) {
                         itemCount: { $sum: 1 },
                         brandIds: { $addToSet: '$brandId' },
                         stockQuantity: { $sum: '$availableQuantity' },
+                        stockAmount: {
+                            $sum: {
+                                $multiply: [
+                                    { $ifNull: ['$availableQuantity', 0] },
+                                    { $ifNull: ['$lastStockPrice', 0] },
+                                ],
+                            },
+                        },
                     },
                 },
             ]),

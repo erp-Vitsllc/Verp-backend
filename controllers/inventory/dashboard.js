@@ -49,7 +49,7 @@ async function loadModel() {
             .select('status purchaseSource vendorId purchaseDate postedAt createdAt billNo lines.itemId lines.quantity lines.unitPrice lines.total')
             .lean(),
         DeliveryOrder.find({ status: 'Confirmed' })
-            .select('status doDate createdAt lines.inventoryItemId lines.quantity')
+            .select('status deliveryNo doDate createdAt lines.inventoryItemId lines.quantity')
             .lean(),
     ]);
     const categoryNames = new Map(categories.map((row) => [String(row._id), row.name || '']));
@@ -85,6 +85,7 @@ async function loadModel() {
         categoryNames: [...new Set([...categoryNames.values()].map((name) => String(name || '').trim()).filter(Boolean))],
         deliveries: deliveries.map((row) => ({
             id: String(row._id),
+            deliveryNo: row.deliveryNo || '',
             date: (/^\d{4}-\d{2}-\d{2}$/.test(row.doDate || '') ? row.doDate : '') || dateKey(row.createdAt),
             status: 'Confirmed',
             lines: (row.lines || []).map((line) => ({
@@ -133,6 +134,7 @@ export async function getInventoryDashboard(req, res) {
             stockByCategory: current.stockByCategory,
             stockStatus: current.stockStatus,
             billStatus: current.billStatus,
+            lists: current.lists,
         });
     } catch (error) {
         sendError(res, error);

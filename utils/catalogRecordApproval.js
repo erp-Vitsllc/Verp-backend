@@ -311,6 +311,7 @@ export function heldCatalogView(kind, row) {
             brandCount: 0,
             itemCount: 0,
             stockQuantity: 0,
+            stockAmount: 0,
         };
     }
     if (kind === 'brand') {
@@ -320,6 +321,7 @@ export function heldCatalogView(kind, row) {
             subcategoryCount: 0,
             itemCount: 0,
             stockQuantity: 0,
+            stockAmount: 0,
             inStock: false,
         };
     }
@@ -329,6 +331,7 @@ export function heldCatalogView(kind, row) {
         brandCount: 0,
         itemCount: 0,
         stockQuantity: 0,
+        stockAmount: 0,
     };
 }
 

@@ -28,6 +28,7 @@ import {
     isTireChangeWorkflow,
     notifyTireChangeAccountsHoldToAdmin,
     appendTireChangeActivity,
+    ensureTireChangeRejectionReturnTask,
     TIRE_CHANGE_STAGE,
 } from '../utils/tireChangeWorkflow.js';
 import {
@@ -1740,19 +1741,27 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                             detailLine: `Your service request was rejected at ${STAGE_LABEL[stage] || stage}. Reason: ${comment || 'No reason provided'}. You can edit and re-submit.`,
                             linkPath: vehicleServiceDetailsPathForWorkflow(asset, wf),
                         });
-                        await syncDashboardAction({
-                            requestId: asset._id,
-                            requestType: 'Vehicle Service Request',
-                            status: 'Rejected',
-                            assignedTo: requester._id,
-                            actionedBy: (await resolveActorEmployee(req.user))?._id,
-                            comment: comment || 'Rejected',
-                            subjectEmployee: asset.assignedTo,
-                            requestedByName: actorName,
-                            extra1: `${asset.assetId} — ${wf.serviceTypeLabel || 'Service'}`,
-                            extra2: `Rejected at ${STAGE_LABEL[stage] || stage}`,
-                            extra3: vehicleServiceDashboardMetaForWorkflow(asset, wf),
-                        });
+                        if (isTireChangeWorkflow(wf, serviceSub)) {
+                            await ensureTireChangeRejectionReturnTask(asset, {
+                                actorName,
+                                comment: comment || '',
+                                stageLabel: STAGE_LABEL[stage] || stage,
+                            });
+                        } else {
+                            await syncDashboardAction({
+                                requestId: asset._id,
+                                requestType: 'Vehicle Service Request',
+                                status: 'Rejected',
+                                assignedTo: requester._id,
+                                actionedBy: (await resolveActorEmployee(req.user))?._id,
+                                comment: comment || 'Rejected',
+                                subjectEmployee: asset.assignedTo,
+                                requestedByName: actorName,
+                                extra1: `${asset.assetId} — ${wf.serviceTypeLabel || 'Service'}`,
+                                extra2: `Rejected at ${STAGE_LABEL[stage] || stage}`,
+                                extra3: vehicleServiceDashboardMetaForWorkflow(asset, wf),
+                            });
+                        }
                     }
                 }
             } catch (notifyErr) {
@@ -2875,6 +2884,17 @@ export const respondVehicleServiceScheduledPeriod = async (req, res) => {
             });
             persistWorkflowSnapshotToServiceSubdoc(asset);
             await asset.save();
+            if (isTireChangeWorkflow(wf, asset.services?.id?.(serviceRecordId))) {
+                try {
+                    await ensureTireChangeRejectionReturnTask(asset, {
+                        actorName,
+                        comment: comment || '',
+                        stageLabel: 'Scheduled service',
+                    });
+                } catch (returnTaskErr) {
+                    console.error('[VehicleServiceWorkflow] tire change return task failed:', returnTaskErr);
+                }
+            }
             const doneFresh = await AssetItem.findById(asset._id).populate('assignedTo', 'firstName lastName employeeId');
             return res.json({ message: 'Scheduled service rejected and vehicle status restored.', asset: doneFresh });
         }

@@ -75,10 +75,25 @@ function viewerRole(meta) {
     return String(role).trim().toLowerCase();
 }
 
+const AUTO_CLOSED_MOM_COMMENTS = new Set([
+    "Closed: this activity already has one task",
+    "Closed: duplicate task",
+]);
+
+/** A MOM row task closed because the approval notice was treated as the same activity. */
+export function dismissedMomRowShouldReopen(action) {
+    if (String(action?.requestType || "") !== "Work Order MOM") return false;
+    if (String(action?.status || "") !== "Dismissed") return false;
+    if (!AUTO_CLOSED_MOM_COMMENTS.has(String(action?.comment || ""))) return false;
+    const lane = activityLane(action.requestType, action.extra3);
+    return lane.startsWith("mom:") && lane !== "mom:approval";
+}
+
 /**
  * A second open job on the same record.
  * One vehicle can have two services, and the admin create-track stays beside the approval.
  * A profile can sit with HR and with the person who must fix it. Those are not approval copies.
+ * A MOM approval notice is its own lane, so it does not close the MOM row tasks.
  */
 export function activityLane(requestType, extra3) {
     const type = String(requestType || "");
@@ -93,6 +108,7 @@ export function activityLane(requestType, extra3) {
     if (type === "Vehicle Service Request") {
         if (meta?.adminOfficerServiceTrack) return "admin-track";
         const serviceId = String(meta?.serviceRecordId || "").trim();
+        if (meta?.serviceRejectionReturn && serviceId) return `service:${serviceId}:return`;
         if (serviceId) return `service:${serviceId}`;
         const oil = String(meta?.oilStage || "").trim();
         if (oil) return `oil:${oil}`;
@@ -107,7 +123,7 @@ export function activityLane(requestType, extra3) {
     }
     if (type === "Work Order MOM") {
         const id = String(meta?.momRowId || "").trim();
-        return id ? `mom:${id}` : "";
+        return id ? `mom:${id}` : "mom:approval";
     }
     if (type === "Work Order MR") {
         const id = String(meta?.mrSourceKey || "").trim();

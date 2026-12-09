@@ -47,6 +47,7 @@ function presentSubcategory(row, stats) {
         brandCount: brandIds.length,
         itemCount: stats?.itemCount || 0,
         stockQuantity: stats?.stockQuantity || 0,
+        stockAmount: Math.round((Number(stats?.stockAmount) || 0) * 100) / 100,
         ...approvalView(row),
     };
 }
@@ -84,6 +85,14 @@ export async function listSubcategories(req, res) {
                         brandIds: { $addToSet: '$brandId' },
                         categoryIds: { $addToSet: '$categoryId' },
                         stockQuantity: { $sum: '$availableQuantity' },
+                        stockAmount: {
+                            $sum: {
+                                $multiply: [
+                                    { $ifNull: ['$availableQuantity', 0] },
+                                    { $ifNull: ['$lastStockPrice', 0] },
+                                ],
+                            },
+                        },
                     },
                 },
             ])

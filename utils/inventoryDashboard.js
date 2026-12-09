@@ -1,6 +1,6 @@
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const BILL_STATUS_ORDER = ['Draft', 'Pending', 'Approved'];
-const STOCK_STATUS_ORDER = ['Stock In', 'Low Stock', 'Out of Stock'];
+const STOCK_STATUS_ORDER = ['Stock In', 'Out of Stock'];
 
 function roundMoney(value) {
     return Math.round((Number(value) || 0) * 100) / 100;
@@ -170,16 +170,11 @@ export function parseDashboardScope(query, todayKey) {
     return withIncludes(scope, withIncludes(previousOf(scope)));
 }
 
-/** Same rule as item master: subcategory stock total against that subcategory's reservation quantity. */
-export function stockPosition(availableQuantity, reservationQuantity) {
+/** Same rule as item master: this item's own quantity. Above 0 is Stock In. 0 or less is Out of Stock. */
+export function stockPosition(availableQuantity) {
     const stock = Number(availableQuantity);
     const onHand = Number.isFinite(stock) ? stock : 0;
-    if (onHand === 0) return 'Out of Stock';
-    if (reservationQuantity == null || reservationQuantity === '') return 'Stock In';
-    const reserve = Number(reservationQuantity);
-    if (!Number.isFinite(reserve)) return 'Stock In';
-    if (reserve > onHand) return 'Low Stock';
-    return 'Stock In';
+    return onHand > 0 ? 'Stock In' : 'Out of Stock';
 }
 
 function lineAmount(line) {
@@ -358,6 +353,7 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
     const purchases = Array.isArray(model?.purchases) ? model.purchases : [];
     const deliveries = Array.isArray(model?.deliveries) ? model.deliveries : [];
     const books = priceBooks(model);
+    const names = new Map(items.map((item) => [item.id, itemLabel(item)]));
     const end = scope.end;
     const asOf = dateParts(asOfInput) && String(asOfInput) <= end ? String(asOfInput) : end;
     const billed = new Set();
@@ -388,6 +384,8 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
     const monthly = chartBuckets(scope).map((bucket) => ({ ...bucket, value: 0 }));
     const billCounts = new Map(BILL_STATUS_ORDER.map((name) => [name, 0]));
     const recent = [];
+    const billRows = [];
+    const purchaseLineRows = [];
 
     purchases.forEach((purchase) => {
         const day = purchase.date;
@@ -396,7 +394,7 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
         const amount = roundMoney((purchase.lines || []).reduce((sum, line) => sum + lineAmount(line), 0));
         if (inScope && billCounts.has(purchase.status)) billCounts.set(purchase.status, billCounts.get(purchase.status) + 1);
         if (inScope) {
-            recent.push({
+            const bill = {
                 id: purchase.id,
                 billNo: purchase.billNo || 'Bill',
                 vendorId: purchase.vendorId || '',
@@ -404,9 +402,11 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
                 amount,
                 date: day,
                 status: purchase.status || 'Draft',
-            });
+            };
+            recent.push(bill);
+            if (approved) billRows.push(bill);
         }
-        (purchase.lines || []).forEach((line) => {
+        (purchase.lines || []).forEach((line, index) => {
             const quantity = Number(line.quantity) || 0;
             if (approved && day && day > end) addQty(inboundAfter, line.itemId, quantity);
             if (approved && day && quantity && line.itemId) {
@@ -418,7 +418,21 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
                 billed.add(line.itemId);
                 const category = itemCategory.get(line.itemId) || 'Uncategorized';
                 purchaseQty.set(category, (purchaseQty.get(category) || 0) + quantity);
-                purchaseValueByCategory.set(category, roundMoney((purchaseValueByCategory.get(category) || 0) + lineAmount(line)));
+                const lineValue = lineAmount(line);
+                purchaseValueByCategory.set(category, roundMoney((purchaseValueByCategory.get(category) || 0) + lineValue));
+                purchaseLineRows.push({
+                    id: `${purchase.id}-${index}`,
+                    billId: purchase.id,
+                    billNo: purchase.billNo || 'Bill',
+                    vendorId: purchase.vendorId || '',
+                    vendor: purchase.vendorName || 'Manual',
+                    itemId: line.itemId,
+                    item: names.get(line.itemId) || 'Item',
+                    category,
+                    quantity,
+                    amount: lineValue,
+                    date: day,
+                });
             }
         });
         if (!approved || !inScope) return;
@@ -434,10 +448,12 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
     });
 
     let deliveredValue = 0;
+    const deliveryLineRows = [];
+    const deliveryOrders = new Map();
     deliveries.forEach((delivery) => {
         if (delivery.status !== 'Confirmed' || !delivery.date) return;
         const day = delivery.date;
-        (delivery.lines || []).forEach((line) => {
+        (delivery.lines || []).forEach((line, index) => {
             const quantity = Number(line.quantity) || 0;
             if (!quantity || !line.itemId) return;
             if (day > end) addQty(outboundAfter, line.itemId, quantity);
@@ -451,6 +467,27 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
             const lineValue = roundMoney(quantity * cost);
             deliveryValueByCategory.set(category, roundMoney((deliveryValueByCategory.get(category) || 0) + lineValue));
             deliveredValue = roundMoney(deliveredValue + lineValue);
+            deliveryLineRows.push({
+                id: `${delivery.id}-${index}`,
+                deliveryId: delivery.id,
+                deliveryNo: delivery.deliveryNo || 'Delivery',
+                itemId: line.itemId,
+                item: names.get(line.itemId) || 'Item',
+                category,
+                quantity,
+                value: lineValue,
+                date: day,
+            });
+            const order = deliveryOrders.get(delivery.id) || {
+                id: delivery.id,
+                deliveryNo: delivery.deliveryNo || 'Delivery',
+                date: day,
+                quantity: 0,
+                value: 0,
+            };
+            order.quantity += quantity;
+            order.value = roundMoney(order.value + lineValue);
+            deliveryOrders.set(delivery.id, order);
         });
     });
 
@@ -470,13 +507,10 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
     const categoryQty = new Map();
     const stockCounts = new Map(STOCK_STATUS_ORDER.map((name) => [name, 0]));
     const lowRows = [];
+    const itemRows = [];
+    const deadRows = [];
+    const addedRows = [];
     const changes = new Map();
-    const stockBySubcategory = new Map();
-    items.forEach((item) => {
-        if (!existedBy(item, end)) return;
-        const key = item.subcategoryId ? String(item.subcategoryId) : `item:${item.id}`;
-        stockBySubcategory.set(key, (stockBySubcategory.get(key) || 0) + (quantityAtEnd.get(item.id) || 0));
-    });
 
     items.forEach((item) => {
         if (addedIn(item, scope)) itemsAdded += 1;
@@ -489,11 +523,10 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
         const category = item.categoryName || 'Uncategorized';
         categoryValue.set(category, roundMoney((categoryValue.get(category) || 0) + value));
         categoryQty.set(category, (categoryQty.get(category) || 0) + quantity);
-        const groupKey = item.subcategoryId ? String(item.subcategoryId) : `item:${item.id}`;
-        const status = stockPosition(stockBySubcategory.get(groupKey) || 0, item.reservation);
+        const status = stockPosition(quantity);
         stockCounts.set(status, (stockCounts.get(status) || 0) + 1);
-        if (status === 'Low Stock') lowStock += 1;
-        if (status === 'Low Stock' || status === 'Out of Stock') {
+        if (status === 'Out of Stock') {
+            lowStock += 1;
             lowRows.push({
                 id: item.id,
                 item: itemLabel(item),
@@ -505,6 +538,20 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
         }
         const untouched = !addedIn(item, scope) && !billed.has(item.id) && !delivered.has(item.id);
         if (untouched) deadStock += 1;
+        const row = {
+            id: item.id,
+            model: item.modelNumber || item.itemCode || '',
+            item: itemLabel(item),
+            category,
+            quantity,
+            value,
+            uom: item.unit || '',
+            createdOn: item.createdOn || '',
+            status,
+        };
+        itemRows.push(row);
+        if (untouched) deadRows.push(row);
+        if (addedIn(item, scope)) addedRows.push(row);
     });
 
     const events = [];
@@ -573,11 +620,18 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
     });
     nonMovingItems.sort((left, right) => right.idleDays - left.idleDays || left.model.localeCompare(right.model) || String(left.id).localeCompare(String(right.id)));
 
-    const names = new Map(items.map((item) => [item.id, itemLabel(item)]));
-    lowRows.sort((left, right) => {
-        const rank = (status) => (status === 'Out of Stock' ? 0 : 1);
-        return rank(left.status) - rank(right.status) || left.available - right.available || left.item.localeCompare(right.item);
-    });
+    lowRows.sort((left, right) => left.available - right.available || left.item.localeCompare(right.item));
+    const byValue = (left, right) => right.value - left.value || left.item.localeCompare(right.item);
+    itemRows.sort(byValue);
+    deadRows.sort(byValue);
+    addedRows.sort((left, right) => right.createdOn.localeCompare(left.createdOn) || left.item.localeCompare(right.item));
+    billRows.sort((left, right) => right.date.localeCompare(left.date) || String(right.id).localeCompare(String(left.id)));
+    purchaseLineRows.sort((left, right) => right.date.localeCompare(left.date) || right.amount - left.amount || left.item.localeCompare(right.item));
+    deliveryLineRows.sort((left, right) => right.date.localeCompare(left.date) || right.value - left.value || left.item.localeCompare(right.item));
+    const deliveryRows = [...deliveryOrders.values()]
+        .sort((left, right) => right.value - left.value || right.date.localeCompare(left.date) || left.deliveryNo.localeCompare(right.deliveryNo));
+    const vendorRows = [...vendorTotals.values()]
+        .sort((left, right) => right.value - left.value || left.name.localeCompare(right.name));
 
     return {
         stats: {
@@ -592,9 +646,7 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
         },
         categories: packCategories([...categoryValue.entries()].map(([name, value]) => ({ name, value }))),
         monthly: monthly.map((bucket) => ({ month: bucket.month, value: bucket.value })),
-        vendors: [...vendorTotals.values()]
-            .sort((left, right) => right.value - left.value || left.name.localeCompare(right.name))
-            .slice(0, 5),
+        vendors: vendorRows.slice(0, 5),
         lowStock: lowRows.slice(0, 5),
         purchases: recent
             .sort((left, right) => right.date.localeCompare(left.date) || String(right.id).localeCompare(String(left.id)))
@@ -623,5 +675,16 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
         billStatus: BILL_STATUS_ORDER
             .map((name) => ({ name, value: billCounts.get(name) || 0 }))
             .filter((row) => row.value > 0),
+        lists: {
+            items: itemRows,
+            bills: billRows,
+            purchaseLines: purchaseLineRows,
+            deliveries: deliveryRows,
+            deliveryLines: deliveryLineRows,
+            lowStock: lowRows,
+            deadStock: deadRows,
+            vendors: vendorRows,
+            added: addedRows,
+        },
     };
 }

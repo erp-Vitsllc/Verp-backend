@@ -41,37 +41,24 @@ const DETAIL_POPULATE = [
     { path: 'brandId', select: 'name' },
 ];
 
-const DISPLAY_STATUSES = ['Stock In', 'Low Stock', 'Out of Stock'];
+const DISPLAY_STATUSES = ['Stock In', 'Out of Stock'];
 
-/**
- * Status for every item in a subcategory.
- * onHand is the sum of available quantity for all items in that subcategory.
- * Sum 0 is Out of Stock. Reservation above that sum is Low Stock. Reservation at or below the sum is Stock In.
- */
-export function stockStatus(availableQuantity, reservationQuantity) {
+/** This item's own quantity. Above 0 is Stock In. 0 or less is Out of Stock. */
+export function stockStatus(availableQuantity) {
     const stock = Number(availableQuantity);
     const onHand = Number.isFinite(stock) ? stock : 0;
-    if (onHand === 0) return 'Out of Stock';
+    return onHand > 0 ? 'Stock In' : 'Out of Stock';
+}
+
+/** Subcategory total. Zero is Out of Stock. At or above reservation is Stock In. Below reservation is Low Stock. */
+export function subcategoryStockStatus(totalQuantity, reservationQuantity) {
+    const quantity = Number(totalQuantity);
+    const onHand = Number.isFinite(quantity) ? quantity : 0;
+    if (onHand <= 0) return 'Out of Stock';
     if (reservationQuantity == null || reservationQuantity === '') return 'Stock In';
     const reserve = Number(reservationQuantity);
     if (!Number.isFinite(reserve)) return 'Stock In';
-    if (reserve > onHand) return 'Low Stock';
-    return 'Stock In';
-}
-
-export async function subcategoryOnHandMap(subcategoryIds) {
-    const ids = [...new Set((subcategoryIds || []).map((id) => String(id || '')).filter((id) => mongoose.isValidObjectId(id)))];
-    if (!ids.length) return new Map();
-    const rows = await InventoryItem.aggregate([
-        { $match: { subcategoryId: { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) } } },
-        { $group: { _id: '$subcategoryId', total: { $sum: { $ifNull: ['$availableQuantity', 0] } } } },
-    ]);
-    return new Map(rows.map((row) => [String(row._id), Number(row.total) || 0]));
-}
-
-export async function subcategoryStockStatus(subcategoryId, reservationQuantity) {
-    const totals = await subcategoryOnHandMap([subcategoryId]);
-    return stockStatus(totals.get(String(subcategoryId || '')) ?? 0, reservationQuantity);
+    return onHand >= reserve ? 'Stock In' : 'Low Stock';
 }
 
 function refId(value) {
@@ -80,9 +67,7 @@ function refId(value) {
     return String(value);
 }
 
-function presentItem(row, onHandBySubcategory) {
-    const subcategoryId = refId(row.subcategoryId);
-    const summed = onHandBySubcategory instanceof Map ? onHandBySubcategory.get(subcategoryId) : undefined;
+function presentItem(row) {
     return {
         _id: row._id,
         itemCode: row.itemCode,
@@ -95,7 +80,7 @@ function presentItem(row, onHandBySubcategory) {
         reservationQuantity: row.reservationQuantity || 0,
         hsCode: row.hsCode || '',
         countryOfOrigin: row.countryOfOrigin || '',
-        status: stockStatus(summed == null ? row.availableQuantity : summed, row.subcategoryId?.reservationQuantity),
+        status: stockStatus(row.availableQuantity),
         availableQuantity: row.availableQuantity || 0,
         lastStockPrice: Number(row.lastStockPrice) || 0,
         categoryId: refId(row.categoryId),
@@ -410,12 +395,12 @@ function matchesStockFilter(rowStatus, statusQuery) {
     }
     if (statusQuery === 'All') return true;
     if (!statusQuery || statusQuery === 'Stock In') {
-        return rowStatus === 'Stock In' || rowStatus === 'Low Stock';
+        return rowStatus === 'Stock In';
     }
     return rowStatus === statusQuery;
 }
 
-const SEARCH_STATUS_LABELS = ['Out of Stock', 'Low Stock', 'Stock In'];
+const SEARCH_STATUS_LABELS = ['Out of Stock', 'Stock In'];
 
 function searchTokens(search) {
     return cleanName(search)
@@ -498,7 +483,6 @@ async function buildItemSearchPlan(search, waiting) {
             options: namedHits(options, token),
         };
         const matchesOut = textHas('out of stock', token);
-        const matchesLow = textHas('low stock', token);
         const matchesIn = textHas('stock in', token);
         const regex = new RegExp(escapeRegex(token), 'i');
         const or = [
@@ -513,14 +497,14 @@ async function buildItemSearchPlan(search, waiting) {
         if (ids.options.ids.length) or.push({ itemOptionId: { $in: ids.options.ids } });
         const quantityClause = quantitySearchClause(token);
         if (quantityClause) or.push(quantityClause);
-        if (matchesOut) or.push({ availableQuantity: { $in: [0, null] } });
-        if (matchesLow || matchesIn) or.push({ availableQuantity: { $gt: 0 } });
+        if (matchesOut) or.push({ availableQuantity: { $not: { $gt: 0 } } });
+        if (matchesIn) or.push({ availableQuantity: { $gt: 0 } });
         const waitingIds = [];
         waiting.forEach((label, id) => {
             if (textHas(label, token) && mongoose.isValidObjectId(id)) waitingIds.push(new mongoose.Types.ObjectId(id));
         });
         if (waitingIds.length) or.push({ _id: { $in: waitingIds } });
-        const coversEveryQuantity = matchesOut && matchesLow && matchesIn;
+        const coversEveryQuantity = matchesOut && matchesIn;
         if (!coversEveryQuantity) clauses.push({ $or: or });
         return (row) => rowHasSearchToken(row, token, ids);
     });
@@ -640,18 +624,35 @@ export async function listItems(req, res) {
             .select('itemCode description moreDescription copyToDescription modelNumber unitOfMeasure manufacturerPartNumber reservationQuantity hsCode countryOfOrigin availableQuantity lastStockPrice categoryId subcategoryId itemOptionId brandId approvalStatus requestedByUserId requestedByName')
             .lean();
         const subcategoryIds = [...new Set(rows.map((row) => String(row.subcategoryId || '')).filter((id) => mongoose.isValidObjectId(id)))];
-        const [reservationRows, onHandBySubcategory] = await Promise.all([
+        const [reservationRows, stockRows] = await Promise.all([
             subcategoryIds.length
                 ? ItemSubcategory.find({ _id: { $in: subcategoryIds } }).select('reservationQuantity').lean()
                 : [],
-            subcategoryOnHandMap(subcategoryIds),
+            subcategoryIds.length
+                ? InventoryItem.aggregate([
+                    {
+                        $match: {
+                            subcategoryId: { $in: subcategoryIds.map((id) => new mongoose.Types.ObjectId(id)) },
+                            pendingStock: { $ne: true },
+                        },
+                    },
+                    { $group: { _id: '$subcategoryId', total: { $sum: { $ifNull: ['$availableQuantity', 0] } } } },
+                ])
+                : [],
         ]);
         const reservationById = new Map(reservationRows.map((row) => [String(row._id), row.reservationQuantity]));
+        const onHandBySubcategory = new Map(stockRows.map((row) => [String(row._id), Number(row.total) || 0]));
         const matched = rows
-            .map((row) => withWaitingStatus(presentItem({
-                ...row,
-                subcategoryId: { _id: row.subcategoryId, reservationQuantity: reservationById.get(String(row.subcategoryId)) },
-            }, onHandBySubcategory), waiting))
+            .map((row) => {
+                const item = withWaitingStatus(presentItem(row), waiting);
+                const subcategoryId = String(row.subcategoryId || '');
+                const total = onHandBySubcategory.get(subcategoryId) || 0;
+                return {
+                    ...item,
+                    subcategoryQuantity: total,
+                    subcategoryStatus: subcategoryStockStatus(total, reservationById.has(subcategoryId) ? reservationById.get(subcategoryId) : null),
+                };
+            })
             .filter((row) => {
                 if (!searchPlan.matches(row)) return false;
                 if (mode !== 'active' && row.approvalStatus === 'pending') return true;
@@ -744,12 +745,11 @@ export async function getItem(req, res) {
         if (!mongoose.isValidObjectId(req.params.id)) throw httpError(404, 'Item was not found.');
         const row = await InventoryItem.findById(req.params.id).populate(DETAIL_POPULATE).lean();
         if (!row) throw httpError(404, 'Item was not found.');
-        const [waiting, movement, onHandBySubcategory] = await Promise.all([
+        const [waiting, movement] = await Promise.all([
             waitingItemMap(),
             itemMovement(row._id),
-            subcategoryOnHandMap([refId(row.subcategoryId)]),
         ]);
-        res.json({ ...withWaitingStatus(presentItem(row, onHandBySubcategory), waiting), ...movement, viewerCanDecide: await savesDirectly(req) });
+        res.json({ ...withWaitingStatus(presentItem(row), waiting), ...movement, viewerCanDecide: await savesDirectly(req) });
     } catch (error) {
         sendError(res, error);
     }
@@ -776,8 +776,7 @@ export async function storeInventoryItem(body, stamp = null) {
         approvedSnapshot: null,
     });
     const saved = await InventoryItem.findById(item._id).populate(ITEM_POPULATE).lean();
-    const onHandBySubcategory = await subcategoryOnHandMap([refId(saved.subcategoryId)]);
-    return presentItem(saved, onHandBySubcategory);
+    return presentItem(saved);
 }
 
 export async function createItem(req, res) {
@@ -843,8 +842,7 @@ export async function updateItem(req, res) {
         if (existing.approvalStatus === 'pending' && saved.approvalStatus !== 'pending') {
             await syncBoqPendingItem(saved._id, { removed: false });
         }
-        const onHandBySubcategory = await subcategoryOnHandMap([refId(saved.subcategoryId)]);
-        res.json(presentItem(saved, onHandBySubcategory));
+        res.json(presentItem(saved));
     } catch (error) {
         sendError(res, error);
     }
@@ -911,8 +909,7 @@ export async function decideItem(req, res) {
                 description: saved.description,
             });
         }
-        const onHandBySubcategory = await subcategoryOnHandMap([refId(saved.subcategoryId)]);
-        res.json(presentItem(saved, onHandBySubcategory));
+        res.json(presentItem(saved));
     } catch (error) {
         sendError(res, error);
     }

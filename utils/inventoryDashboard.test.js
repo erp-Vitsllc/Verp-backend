@@ -180,19 +180,33 @@ test('2026 totals follow purchases, deliveries, and stock still on hand at year 
         { name: 'Approved', value: 2 },
     ]);
     assert.deepEqual(result.stockStatus, [
-        { name: 'Stock In', value: 1 },
-        { name: 'Low Stock', value: 1 },
+        { name: 'Stock In', value: 2 },
         { name: 'Out of Stock', value: 1 },
     ]);
+    assert.equal(result.lowStock.length, 1);
     assert.equal(result.lowStock[0].item, 'New Camera');
     assert.equal(result.lowStock[0].status, 'Out of Stock');
-    assert.equal(result.lowStock[1].item, 'CAT6 Cable');
-    assert.equal(result.lowStock[1].available, 10);
-    assert.equal(result.lowStock[1].reorder, 25);
+    assert.equal(result.lowStock[0].available, 0);
     assert.equal(result.purchases[0].billNo, 'B-MAN');
     assert.equal(result.priceChanges[0].oldPrice, 5);
     assert.equal(result.priceChanges[0].newPrice, 15);
     assert.equal(result.priceChanges[0].up, true);
+    const cable = result.lists.items.find((row) => row.id === 'cable');
+    assert.equal(cable.quantity, 10);
+    assert.equal(cable.value, 150);
+    assert.equal(cable.category, 'Cabling');
+    assert.deepEqual(result.lists.bills.map((row) => row.billNo), ['B-MAN', 'B-2026']);
+    assert.equal(result.lists.purchaseLines.length, 2);
+    assert.equal(result.lists.purchaseLines.reduce((sum, row) => sum + row.amount, 0), 45);
+    assert.equal(result.lists.purchaseLines.every((row) => row.category === 'Cabling'), true);
+    assert.equal(result.lists.deliveryLines[0].value, 20);
+    assert.equal(result.lists.deliveryLines[0].quantity, 4);
+    assert.equal(result.lists.deliveries[0].value, 20);
+    assert.deepEqual(result.lists.deadStock.map((row) => row.id), ['spare']);
+    assert.deepEqual(result.lists.added.map((row) => row.id), ['new-cam']);
+    assert.equal(result.lists.vendors[0].id, 'vendor-a');
+    assert.equal(result.lists.lowStock.length, 1);
+    assert.equal(result.lists.items.find((row) => row.id === 'cable').status, 'Stock In');
 });
 
 test('a past year rolls stock back to the prices and quantities of that year', () => {
@@ -202,7 +216,7 @@ test('a past year rolls stock back to the prices and quantities of that year', (
     assert.equal(result.stats.purchasedValue, 32);
     assert.equal(result.stats.deliveredValue, 0);
     assert.equal(result.stats.inventoryValue, 58);
-    assert.equal(result.stats.lowStock, 1);
+    assert.equal(result.stats.lowStock, 0);
     assert.equal(result.stats.deadStock, 1);
     assert.equal(result.stats.activeVendors, 1);
     assert.equal(result.priceChanges.length, 0);

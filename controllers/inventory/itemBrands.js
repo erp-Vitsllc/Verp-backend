@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import ItemBrand from '../../models/inventory/ItemBrand.js';
 import InventoryItem from '../../models/inventory/InventoryItem.js';
+import InventoryVendor from '../../models/inventory/InventoryVendor.js';
 import InventoryVendorContact from '../../models/inventory/InventoryVendorContact.js';
 import { httpError, idStrings, imageIdsFromQuery, nameKey, optionalImagePatch, readImage, requireName, sendError, sendStoredImages } from './http.js';
 import {
@@ -19,6 +20,27 @@ import {
     withdrawCatalogTask,
 } from '../../utils/catalogRecordApproval.js';
 
+async function vendorBrandUsage() {
+    const [brandIds, contactNames, vendorNames] = await Promise.all([
+        InventoryVendorContact.distinct('lines.brandId'),
+        InventoryVendorContact.distinct('lines.brandName'),
+        InventoryVendor.distinct('brands'),
+    ]);
+    return {
+        ids: new Set(brandIds.filter(Boolean).map((id) => String(id))),
+        names: new Set([...contactNames, ...vendorNames].map((name) => nameKey(name)).filter(Boolean)),
+    };
+}
+
+function withVendorFlag(row, usage) {
+    const id = String(row?._id || '');
+    const name = nameKey(row?.name);
+    return {
+        ...row,
+        onVendor: Boolean((id && usage.ids.has(id)) || (name && usage.names.has(name))),
+    };
+}
+
 function presentBrand(row, stats) {
     const categoryIds = idStrings(stats?.categoryIds);
     const subcategoryIds = idStrings(stats?.subcategoryIds);
@@ -32,6 +54,7 @@ function presentBrand(row, stats) {
         subcategoryCount: subcategoryIds.length,
         itemCount: stats?.itemCount || 0,
         stockQuantity: Number(stats?.stockQuantity) || 0,
+        stockAmount: Math.round((Number(stats?.stockAmount) || 0) * 100) / 100,
         inStock: Number(stats?.inStockCount) > 0,
         ...approvalView(row),
     };
@@ -48,7 +71,7 @@ export async function listBrandImages(req, res) {
 export async function listBrands(req, res) {
     try {
         const mode = approvalQueryMode(req.query?.approval);
-        const [brands, itemStats] = await Promise.all([
+        const [brands, itemStats, usage] = await Promise.all([
             ItemBrand.find(approvalMongoFilter(mode, req.query?.include))
                 .select('name imageName approvalStatus requestedByUserId requestedByName')
                 .sort({ name: 1 })
@@ -67,15 +90,24 @@ export async function listBrands(req, res) {
                             },
                         },
                         stockQuantity: { $sum: { $ifNull: ['$availableQuantity', 0] } },
+                        stockAmount: {
+                            $sum: {
+                                $multiply: [
+                                    { $ifNull: ['$availableQuantity', 0] },
+                                    { $ifNull: ['$lastStockPrice', 0] },
+                                ],
+                            },
+                        },
                     },
                 },
             ]),
+            vendorBrandUsage(),
         ]);
         const itemMap = new Map(itemStats.map((row) => [String(row._id), row]));
-        const listed = brands.map((row) => presentBrand(row, itemMap.get(String(row._id))));
+        const listed = brands.map((row) => withVendorFlag(presentBrand(row, itemMap.get(String(row._id))), usage));
         if (mode !== 'active') {
             const held = await heldRows('brand');
-            listed.push(...held.map((row) => heldCatalogView('brand', row)));
+            listed.push(...held.map((row) => withVendorFlag(heldCatalogView('brand', row), usage)));
         }
         listed.sort((left, right) => String(left.name || '').localeCompare(String(right.name || '')));
         res.json(listed);

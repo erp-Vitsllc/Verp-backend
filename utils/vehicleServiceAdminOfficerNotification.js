@@ -55,7 +55,7 @@ export async function foldIntoAdminOfficerServiceTrackIfOpen({
     extra3,
 }) {
     const meta = parseDashboardMeta(extra3);
-    if (meta?.adminOfficerServiceTrack) return false;
+    if (meta?.adminOfficerServiceTrack || meta?.serviceRejectionReturn) return false;
     if (isVehicleServiceAccountsBillingNotification({ extra1, extra2, extra3 })) return false;
     const serviceRecordId = String(meta?.serviceRecordId || '').trim();
     if (!requestId || !assignedTo || !serviceRecordId) return false;
@@ -116,7 +116,7 @@ export async function closeDuplicateAdminVehicleServicePendingRows(
     const idsToClose = pendingRows
         .filter((row) => {
             const rowMeta = parseDashboardMeta(row.extra3);
-            if (!rowMeta || rowMeta.adminOfficerServiceTrack) return false;
+            if (!rowMeta || rowMeta.adminOfficerServiceTrack || rowMeta.serviceRejectionReturn) return false;
             if (String(rowMeta.serviceRecordId || '') !== targetServiceId) return false;
             const oilStage = String(rowMeta.oilStage || '').toLowerCase();
             if (oilStage === 'accounts_payment' || oilStage === 'accounts_quote') return false;
