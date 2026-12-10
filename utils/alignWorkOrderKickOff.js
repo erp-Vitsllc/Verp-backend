@@ -8,12 +8,21 @@ const CHECKLIST_REQUEST = 'Work Order Checklist';
 const OPEN = new Set(['Pending', 'On Hold']);
 const KICK_OFF = 'Kick off';
 
-function checklistId(action) {
+function checklistMeta(action) {
     try {
-        return String(JSON.parse(action?.extra3 || '{}')?.checklistId || '').trim();
+        const parsed = JSON.parse(action?.extra3 || '{}');
+        return parsed && typeof parsed === 'object' ? parsed : {};
     } catch {
-        return '';
+        return {};
     }
+}
+
+function checklistId(action) {
+    return String(checklistMeta(action).checklistId || '').trim();
+}
+
+function kickOffAwaitingApproval(action) {
+    return checklistMeta(action).kickOffApproval === 'pending';
 }
 
 /** sales / kick off is the step created with the work order. completion is the old checklist row that should become that step. */
@@ -115,10 +124,13 @@ export async function alignOpenWorkOrderKickOffTasks(orderId) {
                 checklistId: 'sales',
                 path: workOrderDetailsPath(requestId, 'workflow'),
             });
-            const already = keep
-                && String(keep.extra1 || '').trim() === KICK_OFF
-                && String(keep.assignedTo || '') === String(coordinator._id)
-                && checklistId(keep) === 'sales';
+            const already = kickOffAwaitingApproval(keep)
+                || (
+                    keep
+                    && String(keep.extra1 || '').trim() === KICK_OFF
+                    && String(keep.assignedTo || '') === String(coordinator._id)
+                    && checklistId(keep) === 'sales'
+                );
             if (!already) {
                 await DashboardAction.updateOne(
                     { _id: plan.keepId },

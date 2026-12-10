@@ -129,6 +129,10 @@ export function activityLane(requestType, extra3) {
         const id = String(meta?.mrSourceKey || "").trim();
         return id ? `mr:${id}` : "";
     }
+    if (type === "Work Order Vendor LPO") {
+        const key = String(meta?.vendorKey || "").trim();
+        return key ? `vendor-lpo:${key}` : "";
+    }
     if (type === "Vehicle Access Fuel Reminder") {
         const kind = String(meta?.noticeKind || "monthly-limit").trim() || "monthly-limit";
         const month = String(meta?.monthKey || "").trim();
@@ -158,6 +162,7 @@ export function activityExtra3Lock(requestType, extra3) {
     if (type === "Work Order Checklist" && activityLane(type, raw)) return raw;
     if (type === "Work Order MOM" && activityLane(type, raw)) return raw;
     if (type === "Work Order MR" && activityLane(type, raw)) return raw;
+    if (type === "Work Order Vendor LPO" && activityLane(type, raw)) return raw;
     if (type === "Vehicle Service Request" && activityLane(type, raw)) return raw;
     if (type === "Vehicle Access Fuel Reminder" && activityLane(type, raw)) return raw;
     return "";

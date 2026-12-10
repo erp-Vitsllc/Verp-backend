@@ -23,6 +23,7 @@ const DEFAULT_OAUTH_SCOPES = [
     'ZohoBooks.bills.UPDATE',
     'ZohoBooks.purchaseorders.READ',
     'ZohoBooks.purchaseorders.CREATE',
+    'ZohoBooks.purchaseorders.UPDATE',
     'ZohoBooks.items.READ',
     'ZohoBooks.items.CREATE',
     'ZohoBooks.items.UPDATE',
@@ -1939,6 +1940,62 @@ export async function createZohoItem(payload = {}) {
         timeout: 30000,
     });
     return data.item || data;
+}
+
+export async function fetchPurchaseOrder(purchaseOrderId) {
+    const id = String(purchaseOrderId || '').trim();
+    if (!id) return null;
+    const data = await requestZohoBooks(`/purchaseorders/${encodeURIComponent(id)}`, { timeout: 20000 });
+    return data.purchaseorder || data;
+}
+
+export async function updatePurchaseOrder(purchaseOrderId, payload = {}) {
+    const id = String(purchaseOrderId || '').trim();
+    if (!id) throw new Error('Purchase order id is required.');
+    try {
+        const response = await requestZohoBooks(`/purchaseorders/${encodeURIComponent(id)}`, {
+            method: 'put',
+            data: payload,
+            timeout: 30000,
+        });
+        return response.purchaseorder || response;
+    } catch (error) {
+        throw wrapPurchaseOrderAuthError(error);
+    }
+}
+
+export async function fetchPurchaseOrderPdf(purchaseOrderId) {
+    const id = String(purchaseOrderId || '').trim();
+    if (!id) throw new Error('Purchase order id is required.');
+    const { organizationId, booksApiBase, accessToken } = await getBooksRequestContext();
+    const response = await axios({
+        method: 'get',
+        url: `${booksApiBase}/purchaseorders/${encodeURIComponent(id)}`,
+        params: { organization_id: organizationId, accept: 'pdf' },
+        headers: {
+            Authorization: `Zoho-oauthtoken ${accessToken}`,
+            Accept: 'application/pdf',
+        },
+        responseType: 'arraybuffer',
+        timeout: 60000,
+        validateStatus: () => true,
+    });
+    const contentType = String(response.headers?.['content-type'] || '').toLowerCase();
+    const buffer = Buffer.from(response.data || []);
+    if (response.status >= 400 || !contentType.includes('pdf')) {
+        let message = 'Zoho did not return a PDF for this purchase order.';
+        try {
+            const parsed = JSON.parse(buffer.toString('utf8'));
+            if (parsed?.message) message = parsed.message;
+        } catch {
+            /* keep default */
+        }
+        throw new Error(message);
+    }
+    const disposition = String(response.headers?.['content-disposition'] || '');
+    const match = disposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
+    const rawName = match?.[1] ? decodeURIComponent(match[1].replace(/"/g, '')) : '';
+    return { buffer, filename: rawName || `Purchase-order-${id}.pdf`, contentType: 'application/pdf' };
 }
 
 export async function createPurchaseOrder(payload = {}, requestParams = {}) {

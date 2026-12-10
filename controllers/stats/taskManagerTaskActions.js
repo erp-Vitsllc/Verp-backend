@@ -12,7 +12,7 @@ import { activeProjectCoordinator, isWorkOrderRequestType } from "../../utils/em
 import { syncExcessKmReviewFromTask } from "../../utils/vehicleExcessKmReview.js";
 import { projectTaskCompletionMessage } from "../../utils/workOrderProjectCompletion.js";
 import { workOrderNoInText } from "../../utils/workOrderNumber.js";
-import { projectNameForWorkOrder } from "../../utils/workOrderProjectNames.js";
+import { workOrderLabels } from "../../utils/workOrderProjectNames.js";
 import { isAttendanceTaskType } from "../../utils/attendanceTaskCopy.js";
 import { isLeaveAttendanceTaskType } from "../../utils/ensureRequestTask.js";
 import { alignOpenLeaveAttendanceAssignees } from "../../utils/ensureOpenLeaveAttendanceTasks.js";
@@ -1694,13 +1694,17 @@ async function buildDetail(target, viewer) {
     const workOrderNo = isWorkOrderRequestType(action?.requestType)
         ? workOrderNoInText(action?.extra1, action?.extra2, action?.subjectName, task?.taskName, task?.description)
         : "";
-    const projectName = await projectNameForWorkOrder(workOrderNo);
+    const labels = isWorkOrderRequestType(action?.requestType)
+        ? await workOrderLabels({ workOrderNo, requestId: action?.requestId })
+        : { projectName: "", workOrderDescription: "" };
+    const projectName = labels.projectName;
 
     return {
         actionId: manual ? `manual-${task._id}` : String(action._id),
         taskNumber,
         workOrderNo,
         projectName,
+        workOrderDescription: labels.workOrderDescription,
         manual,
         workflowLocked,
         canReassign: viewerCanReassign(viewer, currentAssigneeId, assigneeEmpId),

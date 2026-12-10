@@ -151,6 +151,7 @@ async function moveLpoTaskToApprover(order, target, approver, actorName) {
             assignedTo: approverId,
             assignedToEmpId: assignee?.employeeId || '',
             status: 'Pending',
+            extra1: `Approve the LPO on ${order.workOrderNo || 'this work order'}`,
             extra2: `${actorName || 'An employee'} sent this LPO for your approval.`,
             extra3: JSON.stringify({
                 ...meta,

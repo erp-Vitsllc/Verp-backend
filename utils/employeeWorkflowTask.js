@@ -17,6 +17,7 @@ export const EMPLOYEE_WORKFLOW_TYPES = new Set([
     "Work Order LPO",
     "Work Order LPO Attachment",
     "Work Order LPO Approval",
+    "Work Order Vendor LPO",
     "Work Order Actual BOQ",
     "Work Order Actual BOQ Update",
     "Work Order MR",

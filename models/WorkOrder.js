@@ -121,6 +121,7 @@ const workOrderSchema = new mongoose.Schema(
         vendorLpos: { type: [mongoose.Schema.Types.Mixed], default: [] },
         lpoApproval: {
             status: { type: String, enum: ['', 'draft', 'pending', 'rejected'], default: '' },
+            stage: { type: String, enum: ['', 'accounts', 'salesperson', 'manager'], default: '' },
             mode: { type: String, enum: ['', 'required', 'not_required', 'received'], default: '' },
             note: { type: String, default: '' },
             reason: { type: String, default: '' },
@@ -225,6 +226,21 @@ const workOrderSchema = new mongoose.Schema(
                     pendingWithId: { type: String, default: '' },
                     pendingWithName: { type: String, default: '', trim: true },
                     rejectReason: { type: String, default: '', trim: true },
+                },
+            ],
+            default: [],
+        },
+        momRevisions: {
+            type: [
+                {
+                    number: { type: Number, default: 1 },
+                    status: { type: String, enum: ['', 'pending', 'approved', 'rejected'], default: '' },
+                    requestedByName: { type: String, default: '', trim: true },
+                    requestedAt: { type: Date, default: null },
+                    decidedByName: { type: String, default: '', trim: true },
+                    decidedAt: { type: Date, default: null },
+                    reason: { type: String, default: '', trim: true },
+                    rows: { type: [mongoose.Schema.Types.Mixed], default: [] },
                 },
             ],
             default: [],

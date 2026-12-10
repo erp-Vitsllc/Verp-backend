@@ -98,9 +98,17 @@ export async function syncFinishedMomRows(order) {
             if (finishedIds.has(String(row?.id || ''))) changed = stampMomRowCompleted(row) || changed;
         }
     }
+    if (Array.isArray(order.momRevisions)) {
+        for (const revision of order.momRevisions) {
+            for (const row of revision?.rows || []) {
+                if (finishedIds.has(String(row?.id || ''))) changed = stampMomRowCompleted(row) || changed;
+            }
+        }
+    }
     if (changed) {
         order.markModified('mom');
         if (order.momPublishedReady) order.markModified('momPublished');
+        if (Array.isArray(order.momRevisions)) order.markModified('momRevisions');
         await order.save();
     }
     if (finishedActionIds.length) {

@@ -5,27 +5,40 @@ export function workOrderProjectLabel(order) {
     return String(order?.projectName || order?.quotationSnapshot?.projectName || "").replace(/\s+/g, " ").trim();
 }
 
-/** Name entered for the work order: its project, otherwise the first line of the description. */
+/** Description written on the work order, on one line. */
+export function workOrderDescriptionLabel(order) {
+    return String(order?.description || "").replace(/\s+/g, " ").trim();
+}
+
+/** Name entered for the work order: its description, otherwise the project. */
 export function workOrderAddedName(order) {
-    const project = workOrderProjectLabel(order);
-    if (project) return project;
-    const description = String(order?.description || "").split(/\r?\n/)[0].replace(/\s+/g, " ").trim();
-    if (!description) return "";
-    return description.length > 80 ? `${description.slice(0, 77).trim()}…` : description;
+    return workOrderDescriptionLabel(order) || workOrderProjectLabel(order);
 }
 
 export function createdWorkOrderTaskName(order) {
-    const name = workOrderAddedName(order);
-    return name ? `New work order created — ${name}` : "New work order created";
+    return workOrderAddedName(order) || "New work order created";
 }
 
 export async function projectNameForWorkOrder(workOrderNo) {
+    const labels = await workOrderLabels({ workOrderNo });
+    return labels.projectName;
+}
+
+/** Project and description for one work order, by number or id. */
+export async function workOrderLabels({ workOrderNo, requestId } = {}) {
     const number = String(workOrderNo || "").trim();
-    if (!number) return "";
-    const row = await WorkOrder.findOne({ workOrderNo: number })
-        .select("projectName quotationSnapshot.projectName")
-        .lean();
-    return workOrderProjectLabel(row);
+    const id = objectId(requestId);
+    if (!number && !id) return { projectName: "", workOrderDescription: "" };
+    const row = await WorkOrder.findOne({
+        $or: [
+            ...(id ? [{ _id: id }] : []),
+            ...(number ? [{ workOrderNo: number }] : []),
+        ],
+    }).select("workOrderNo projectName description quotationSnapshot.projectName").lean();
+    return {
+        projectName: workOrderProjectLabel(row),
+        workOrderDescription: workOrderDescriptionLabel(row),
+    };
 }
 
 function objectId(value) {
@@ -59,6 +72,7 @@ export async function attachWorkOrderProjectNames(tasks = []) {
         if (row.workOrderNo) task.workOrderNo = row.workOrderNo;
         task.projectName = workOrderProjectLabel(row);
         task.workOrderName = workOrderAddedName(row);
+        task.workOrderDescription = workOrderDescriptionLabel(row);
     }
     return tasks;
 }
