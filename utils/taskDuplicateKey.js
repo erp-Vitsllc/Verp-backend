@@ -134,6 +134,18 @@ export function activityLane(requestType, extra3) {
         const month = String(meta?.monthKey || "").trim();
         return month ? `fuel:${kind}:${month}` : `fuel:${kind}`;
     }
+    if (type === "Vehicle Excess Fuel Limit") {
+        const date = String(meta?.date || "").trim();
+        return /^\d{4}-\d{2}-\d{2}$/.test(date) ? `excess:${date}` : "";
+    }
+    if (type === "Vehicle Excess Km Approval") {
+        const date = String(meta?.date || "").trim();
+        return /^\d{4}-\d{2}-\d{2}$/.test(date) ? `excess-approval:${date}` : "";
+    }
+    if (type === "Vehicle Off Day Km") {
+        const date = String(meta?.date || "").trim();
+        return /^\d{4}-\d{2}-\d{2}$/.test(date) ? `off-day:${date}` : "";
+    }
     return "";
 }
 
@@ -164,6 +176,10 @@ export function activityTaskKey(action, { system = false } = {}) {
         if (type === "Vehicle Access Fuel Reminder") {
             const lane = activityLane(type, action?.extra3);
             if (lane) return `system|${type}|${lane}`;
+        }
+        if (type === "Vehicle Excess Fuel Limit" || type === "Vehicle Off Day Km") {
+            const lane = activityLane(type, action?.extra3);
+            if (lane && requestId) return `system|${type}|${requestId}|${lane}`;
         }
         if (!requestId && !extra) return "";
         return `system|${type}|${requestId}|${extra}`;

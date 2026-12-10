@@ -17,6 +17,20 @@ test("an open salary month is a system task", () => {
     assert.equal(taskTypeForOpenNotice({ requestType: "Salary Month Open" }), "System Task");
 });
 
+test("an excess fuel limit check is a system task", () => {
+    assert.equal(
+        taskTypeForOpenNotice({ requestType: "Vehicle Excess Fuel Limit" }),
+        "System Task",
+    );
+});
+
+test("a weekend or holiday kilometer check is a system task", () => {
+    assert.equal(
+        taskTypeForOpenNotice({ requestType: "Vehicle Off Day Km" }),
+        "System Task",
+    );
+});
+
 test("fuel limit and fuel close notices are system tasks", () => {
     assert.equal(taskTypeForOpenNotice({ requestType: "Vehicle Access Fuel Reminder" }), "System Task");
 });

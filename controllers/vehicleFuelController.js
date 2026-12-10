@@ -40,6 +40,18 @@ import {
     pendingAccessFuelLimitVehicles,
 } from '../utils/accessFuelMonthlyLimitGate.js';
 import VehicleAccessFuelMonthlyLimitLog from '../models/VehicleAccessFuelMonthlyLimitLog.js';
+import VehicleDailyKmLimit from '../models/VehicleDailyKmLimit.js';
+import { hasActiveProjectCoordinator, syncVehicleExcessKmNotices } from '../utils/vehicleExcessKmNotice.js';
+import { adminOfficerForUser, openExcessKmHrReview } from '../utils/vehicleExcessKmReview.js';
+import VehicleExcessKmReview from '../models/VehicleExcessKmReview.js';
+import VehicleOffDayKmUse from '../models/VehicleOffDayKmUse.js';
+import {
+    dateIsOffDay,
+    loadOffDayCalendar,
+    submitOffDayKmUse as saveOffDayKmUse,
+    syncVehicleOffDayKmNotices,
+    viewerIsActiveProjectCoordinator,
+} from '../utils/vehicleOffDayKm.js';
 import { getUserPermissions, isUserAdministrator } from '../services/permissionService.js';
 import { isJwtSystemSuperUser } from '../utils/systemSuperUser.js';
 import { isReqUserAdmin } from '../utils/sendAdminDeletionNotificationEmails.js';
@@ -626,17 +638,56 @@ export async function listFuelVehicles(req, res) {
     }
 }
 
-const DAILY_EXCESS_KM = 50;
-
-function excessKilometers(value) {
+function excessKilometers(value, limit) {
     const km = Number(value) || 0;
-    if (km <= DAILY_EXCESS_KM) return 0;
-    return Number((km - DAILY_EXCESS_KM).toFixed(2));
+    const cap = Number(limit);
+    if (!(cap > 0) || km <= cap) return 0;
+    return Number((km - cap).toFixed(2));
+}
+
+function assignedPerson(asset) {
+    if (asset?.assignedToType === 'Company' && asset?.assignedCompany) {
+        const company = asset.assignedCompany;
+        const companyId = company?._id || company;
+        return {
+            employeeId: companyId ? `company:${companyId}` : '',
+            employeeName: ownerOf(asset),
+        };
+    }
+    const employee = asset?.assignedTo;
+    if (employee && typeof employee === 'object') {
+        const name = `${employee.firstName || ''} ${employee.lastName || ''}`.trim();
+        return {
+            employeeId: String(employee.employeeId || employee._id || '').trim(),
+            employeeName: name || employee.employeeId || '',
+        };
+    }
+    return { employeeId: '', employeeName: '' };
+}
+
+function fleetVehicleOption(vehicle, limitByVehicle) {
+    const person = assignedPerson(vehicle);
+    const saved = limitByVehicle.get(String(vehicle._id));
+    return {
+        vehicleId: String(vehicle._id),
+        plate: vehicle.plateNumber || plateOf(vehicle) || vehicle.assetId || '—',
+        employeeId: person.employeeId,
+        employeeName: person.employeeName || (ownerOf(vehicle) === 'Unassigned' ? '' : ownerOf(vehicle)),
+        limitValue: Number(saved) > 0 ? Number(saved) : null,
+    };
 }
 
 export async function listKilometerUpdates(req, res) {
     try {
         const vehicles = await loadFuelFleetVehicles(req);
+        const savedLimits = await VehicleDailyKmLimit.find({
+            vehicleId: { $in: vehicles.map((vehicle) => vehicle._id) },
+        }).select('vehicleId limitValue').lean();
+        const limitByVehicle = new Map(
+            savedLimits
+                .filter((row) => Number(row.limitValue) > 0)
+                .map((row) => [String(row.vehicleId), Number(row.limitValue)]),
+        );
         const deviceIds = vehicles.map((vehicle) => vehicle.locatorDeviceId);
         const monthKeys = listKilometerUpdateMonthKeys();
         const months = [];
@@ -647,6 +698,8 @@ export async function listKilometerUpdates(req, res) {
                 const sheet = sheets[batchIndex];
                 const rows = vehicles.map((vehicle) => {
                     const days = sheet.daysByDevice[String(vehicle.locatorDeviceId)] || {};
+                    const option = fleetVehicleOption(vehicle, limitByVehicle);
+                    const dailyLimit = option.limitValue > 0 ? option.limitValue : null;
                     const filled = {};
                     let kmUsed = 0;
                     let excessUsed = 0;
@@ -654,12 +707,15 @@ export async function listKilometerUpdates(req, res) {
                         const km = Number(days[date]) || 0;
                         filled[date] = km;
                         kmUsed += km;
-                        excessUsed += excessKilometers(km);
+                        excessUsed += excessKilometers(km, dailyLimit);
                     }
                     return {
-                        vehicleId: String(vehicle._id),
-                        plate: vehicle.plateNumber || plateOf(vehicle) || vehicle.assetId || '—',
+                        vehicleId: option.vehicleId,
+                        plate: option.plate,
                         driver: ownerOf(vehicle).toUpperCase(),
+                        employeeId: option.employeeId,
+                        employeeName: option.employeeName,
+                        dailyLimit,
                         days: filled,
                         kmUsed: Number(kmUsed.toFixed(2)),
                         excessUsed: Number(excessUsed.toFixed(2)),
@@ -684,9 +740,256 @@ export async function listKilometerUpdates(req, res) {
                 });
             });
         }
-        return res.json({ dailyExcessKm: DAILY_EXCESS_KM, months });
+        const [projectCoordinatorSet, adminOfficer, excessReviews, offDayUses, viewerIsProjectCoordinator] = await Promise.all([
+            hasActiveProjectCoordinator(),
+            getDepartmentHOD('admincontroller'),
+            VehicleExcessKmReview.find({
+                vehicleId: { $in: vehicles.map((vehicle) => vehicle._id) },
+            }).select('vehicleId date status reason').lean(),
+            VehicleOffDayKmUse.find({
+                vehicleId: { $in: vehicles.map((vehicle) => vehicle._id) },
+            }).select('vehicleId date useType personalKind siteName reason fineNumber fineConfirmed').lean(),
+            viewerIsActiveProjectCoordinator(req.user),
+        ]);
+        const viewerIsAdminOfficer = Boolean(
+            adminOfficer?._id && (
+                (req.user?.employeeObjectId && String(adminOfficer._id) === String(req.user.employeeObjectId))
+                || (
+                    req.user?.employeeId
+                    && String(adminOfficer.employeeId || '').trim().toLowerCase() === String(req.user.employeeId).trim().toLowerCase()
+                )
+            ),
+        );
+        if (projectCoordinatorSet) {
+            const now = new Date();
+            const noticeMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+            const todayKey = `${noticeMonth}-${String(now.getDate()).padStart(2, '0')}`;
+            const noticeMonthSheet = months.find((month) => month.monthKey === noticeMonth);
+            const excessEvents = [];
+            for (const row of noticeMonthSheet?.rows || []) {
+                const limit = Number(row.dailyLimit);
+                if (!(limit > 0)) continue;
+                for (const date of noticeMonthSheet.dates || []) {
+                    if (date > todayKey) continue;
+                    const km = Number(row.days?.[date]) || 0;
+                    const excess = excessKilometers(km, limit);
+                    if (excess <= 0) continue;
+                    excessEvents.push({
+                        vehicleId: row.vehicleId,
+                        plate: row.plate,
+                        employeeName: row.employeeName || row.driver,
+                        date,
+                        km,
+                        limit,
+                        excess,
+                    });
+                }
+            }
+            syncVehicleExcessKmNotices({ monthKey: noticeMonth, events: excessEvents }).catch((error) => {
+                console.warn('[vehicle excess km notice]', error?.message || error);
+            });
+            const calendar = await loadOffDayCalendar(noticeMonth);
+            const offEvents = [];
+            for (const row of noticeMonthSheet?.rows || []) {
+                for (const date of noticeMonthSheet.dates || []) {
+                    if (date > todayKey) continue;
+                    const km = Number(row.days?.[date]) || 0;
+                    if (!(km > 0) || !dateIsOffDay(date, calendar)) continue;
+                    const employeeId = String(row.employeeId || '').trim();
+                    offEvents.push({
+                        vehicleId: row.vehicleId,
+                        plate: row.plate,
+                        employeeName: row.employeeName || row.driver,
+                        employeeId: employeeId.toLowerCase().startsWith('company:') ? '' : employeeId,
+                        date,
+                        km,
+                        kind: calendar.holidays.has(date) ? 'holiday' : 'weekend',
+                    });
+                }
+            }
+            syncVehicleOffDayKmNotices({ monthKey: noticeMonth, events: offEvents }).catch((error) => {
+                console.warn('[vehicle off day km notice]', error?.message || error);
+            });
+        }
+        return res.json({
+            projectCoordinatorSet,
+            viewerIsAdminOfficer,
+            viewerIsProjectCoordinator,
+            excessReviews: excessReviews.map((row) => ({
+                vehicleId: String(row.vehicleId),
+                date: row.date,
+                status: row.status,
+                reason: row.reason || '',
+            })),
+            offDayUses: offDayUses.map((row) => ({
+                vehicleId: String(row.vehicleId),
+                date: row.date,
+                useType: row.useType,
+                personalKind: row.personalKind || '',
+                siteName: row.siteName || '',
+                reason: row.reason || '',
+                fineNumber: row.fineNumber || '',
+                fineConfirmed: Boolean(row.fineConfirmed),
+            })),
+            vehicles: vehicles
+                .map((vehicle) => fleetVehicleOption(vehicle, limitByVehicle))
+                .sort((left, right) => String(left.plate).localeCompare(String(right.plate), undefined, {
+                    numeric: true,
+                    sensitivity: 'base',
+                })),
+            months,
+        });
     } catch (error) {
         return res.status(500).json({ message: error.message || 'Failed to load kilometer updates.' });
+    }
+}
+
+export async function saveDailyKmLimit(req, res) {
+    try {
+        const vehicleId = String(req.body?.vehicleId || '').trim();
+        const limitValue = Number(req.body?.limitValue);
+        if (!mongoose.Types.ObjectId.isValid(vehicleId)) {
+            return res.status(400).json({ message: 'Choose a vehicle.' });
+        }
+        if (!Number.isFinite(limitValue) || limitValue <= 0) {
+            return res.status(400).json({ message: 'Enter a limit greater than zero.' });
+        }
+        const vehicles = await loadFuelFleetVehicles(req);
+        const vehicle = vehicles.find((item) => String(item._id) === vehicleId);
+        if (!vehicle) {
+            return res.status(404).json({ message: 'That vehicle is not in the fleet list.' });
+        }
+        const option = fleetVehicleOption(vehicle, new Map());
+        const projectCoordinatorSet = await hasActiveProjectCoordinator();
+        await VehicleDailyKmLimit.updateOne(
+            { vehicleId: vehicle._id },
+            {
+                $set: {
+                    plate: option.plate,
+                    employeeId: option.employeeId,
+                    employeeName: option.employeeName,
+                    limitValue,
+                    updatedBy: req.user?._id || null,
+                },
+            },
+            { upsert: true },
+        );
+        return res.json({
+            vehicleId: option.vehicleId,
+            plate: option.plate,
+            employeeId: option.employeeId,
+            employeeName: option.employeeName,
+            limitValue,
+            projectCoordinatorSet,
+        });
+    } catch (error) {
+        return res.status(500).json({ message: error.message || 'Could not save the daily limit.' });
+    }
+}
+
+export async function submitExcessKmReason(req, res) {
+    try {
+        const officer = await adminOfficerForUser(req.user);
+        if (!officer) {
+            return res.status(403).json({ message: 'Only the flowchart admin officer can enter this reason.' });
+        }
+        const vehicleId = String(req.body?.vehicleId || '').trim();
+        const date = String(req.body?.date || '').trim();
+        const reason = String(req.body?.reason || '').trim();
+        if (!mongoose.Types.ObjectId.isValid(vehicleId)) {
+            return res.status(400).json({ message: 'Choose a vehicle.' });
+        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+            return res.status(400).json({ message: 'Choose a day.' });
+        }
+        if (!reason) {
+            return res.status(400).json({ message: 'Enter a reason.' });
+        }
+        const vehicles = await loadFuelFleetVehicles(req);
+        const vehicle = vehicles.find((item) => String(item._id) === vehicleId);
+        if (!vehicle) {
+            return res.status(404).json({ message: 'That vehicle is not in the fleet list.' });
+        }
+        const savedLimit = await VehicleDailyKmLimit.findOne({ vehicleId: vehicle._id }).select('limitValue').lean();
+        const limit = Number(savedLimit?.limitValue);
+        if (!(limit > 0)) {
+            return res.status(400).json({ message: 'This vehicle has no daily limit.' });
+        }
+        const monthKey = date.slice(0, 7);
+        const sheet = await buildKilometerDaySheet([vehicle.locatorDeviceId], monthKey);
+        const km = Number(sheet.daysByDevice?.[String(vehicle.locatorDeviceId)]?.[date]) || 0;
+        const excess = excessKilometers(km, limit);
+        if (excess <= 0) {
+            return res.status(400).json({ message: 'This day is not over the limit.' });
+        }
+        const option = fleetVehicleOption(vehicle, new Map([[String(vehicle._id), limit]]));
+        const result = await openExcessKmHrReview({
+            officer,
+            reason,
+            event: {
+                vehicleId: vehicle._id,
+                plate: option.plate,
+                employeeName: option.employeeName || ownerOf(vehicle),
+                date,
+                km,
+                limit,
+                excess,
+            },
+        });
+        if (!result.ok) {
+            return res.status(result.status || 400).json({ message: result.message });
+        }
+        return res.json(result.review);
+    } catch (error) {
+        return res.status(500).json({ message: error.message || 'Could not send the reason.' });
+    }
+}
+
+export async function submitOffDayKmUse(req, res) {
+    try {
+        const vehicleId = String(req.body?.vehicleId || '').trim();
+        const date = String(req.body?.date || '').trim();
+        if (!mongoose.Types.ObjectId.isValid(vehicleId)) {
+            return res.status(400).json({ message: 'Choose a vehicle.' });
+        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+            return res.status(400).json({ message: 'Choose a day.' });
+        }
+        const vehicles = await loadFuelFleetVehicles(req);
+        const vehicle = vehicles.find((item) => String(item._id) === vehicleId);
+        if (!vehicle) {
+            return res.status(404).json({ message: 'That vehicle is not in the fleet list.' });
+        }
+        const calendar = await loadOffDayCalendar(date.slice(0, 7));
+        if (!dateIsOffDay(date, calendar)) {
+            return res.status(400).json({ message: 'This day is not a weekend or holiday.' });
+        }
+        const sheet = await buildKilometerDaySheet([vehicle.locatorDeviceId], date.slice(0, 7));
+        const km = Number(sheet.daysByDevice?.[String(vehicle.locatorDeviceId)]?.[date]) || 0;
+        if (!(km > 0)) {
+            return res.status(400).json({ message: 'This day has no kilometers.' });
+        }
+        const option = fleetVehicleOption(vehicle, new Map());
+        const employeeId = String(option.employeeId || '').trim();
+        const result = await saveOffDayKmUse({
+            user: req.user,
+            event: {
+                vehicleId: vehicle._id,
+                plate: option.plate,
+                employeeName: option.employeeName || ownerOf(vehicle),
+                employeeId: employeeId.toLowerCase().startsWith('company:') ? '' : employeeId,
+                date,
+                km,
+                kind: calendar.holidays.has(date) ? 'holiday' : 'weekend',
+            },
+            body: req.body,
+        });
+        if (!result.ok) {
+            return res.status(result.status || 400).json({ message: result.message });
+        }
+        return res.json(result.use);
+    } catch (error) {
+        return res.status(500).json({ message: error.message || 'Could not save this day.' });
     }
 }
 

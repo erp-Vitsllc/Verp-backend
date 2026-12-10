@@ -30,7 +30,7 @@ export function taskTypeForOpenNotice(action = {}) {
     if (type.startsWith("Work Order ")) return "Project Task";
     if (type === "Salary Enrollment" && extra2 === "pending for enrollment") return "System Task";
     if (type === "Salary Month Open") return "System Task";
-    if (/expiry|not renew|card deleted|value missing|asset overdue|profile incomplete|payment reminder|fuel reminder|images missing|submit reminder/i.test(type)) {
+    if (/expiry|not renew|card deleted|value missing|asset overdue|profile incomplete|payment reminder|fuel reminder|excess fuel|off day km|images missing|submit reminder/i.test(type)) {
         return "System Task";
     }
     return "Workflow Task";

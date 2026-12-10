@@ -5,6 +5,9 @@ import {
     listFuelVehicles,
     listAccessFuel,
     listKilometerUpdates,
+    saveDailyKmLimit,
+    submitExcessKmReason,
+    submitOffDayKmUse,
     createAccessFuelMonthlyLimits,
     listFuelGpsStats,
     listVehicleFuelBills,
@@ -23,6 +26,9 @@ const router = express.Router();
 router.get('/vehicles', protect, listFuelVehicles);
 router.get('/access-list', protect, listAccessFuel);
 router.get('/kilometer-updates', protect, listKilometerUpdates);
+router.post('/daily-km-limits', protect, requireCanManageFuel, saveDailyKmLimit);
+router.post('/excess-reasons', protect, submitExcessKmReason);
+router.post('/off-day-uses', protect, submitOffDayKmUse);
 router.post('/monthly-limits', protect, requireCanManageFuel, createAccessFuelMonthlyLimits);
 router.get('/gps-stats', protect, listFuelGpsStats);
 router.get('/lookup', protect, lookupVehicleFuel);

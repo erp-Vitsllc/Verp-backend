@@ -35,6 +35,34 @@ test("fuel limit and fuel close stay two tasks for the same admin officer", () =
     );
 });
 
+test("each vehicle day over the fuel limit keeps its own task", () => {
+    const row = (vehicleId, date) => ({
+        requestType: "Vehicle Excess Fuel Limit",
+        requestId: vehicleId,
+        extra1: "Raza excess fuel limit check",
+        extra3: JSON.stringify({ date, monthKey: date.slice(0, 7) }),
+    });
+    const first = activityTaskKey(row("674a1b2c3d4e5f6789012345", "2026-12-06"), { system: true });
+    const nextDay = activityTaskKey(row("674a1b2c3d4e5f6789012345", "2026-12-07"), { system: true });
+    const otherVehicle = activityTaskKey(row("674a1b2c3d4e5f6789012346", "2026-12-06"), { system: true });
+    assert.notEqual(first, nextDay);
+    assert.notEqual(first, otherVehicle);
+    assert.equal(first, "system|Vehicle Excess Fuel Limit|674a1b2c3d4e5f6789012345|excess:2026-12-06");
+});
+
+test("each weekend or holiday kilometer day keeps its own task", () => {
+    const row = (vehicleId, date) => ({
+        requestType: "Vehicle Off Day Km",
+        requestId: vehicleId,
+        extra1: "Raza weekend or holiday kilometer check",
+        extra3: JSON.stringify({ date, monthKey: date.slice(0, 7) }),
+    });
+    const first = activityTaskKey(row("674a1b2c3d4e5f6789012345", "2026-12-06"), { system: true });
+    const nextDay = activityTaskKey(row("674a1b2c3d4e5f6789012345", "2026-12-07"), { system: true });
+    assert.notEqual(first, nextDay);
+    assert.equal(first, "system|Vehicle Off Day Km|674a1b2c3d4e5f6789012345|off-day:2026-12-06");
+});
+
 test("each material request keeps its own task", () => {
     const row = (id) => ({
         requestType: "Work Order MR",

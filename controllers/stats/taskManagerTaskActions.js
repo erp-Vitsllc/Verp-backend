@@ -9,6 +9,7 @@ import AttendanceChangeRequest from "../../models/AttendanceChangeRequest.js";
 import { attendanceFactsByActionId } from "../../utils/loadAttendanceTaskFacts.js";
 import { billItemsByRequestId } from "../inventory/stockApproval.js";
 import { activeProjectCoordinator, isWorkOrderRequestType } from "../../utils/employeeWorkflowTask.js";
+import { syncExcessKmReviewFromTask } from "../../utils/vehicleExcessKmReview.js";
 import { projectTaskCompletionMessage } from "../../utils/workOrderProjectCompletion.js";
 import { workOrderNoInText } from "../../utils/workOrderNumber.js";
 import { projectNameForWorkOrder } from "../../utils/workOrderProjectNames.js";
@@ -2940,6 +2941,9 @@ export const reviewGeneralTask = async (req, res) => {
                 text: `${viewer.name} approved this task. ${keptName} remains the assignee.`,
             }, SILENT_MAIL);
             await task.save();
+            await syncExcessKmReviewFromTask(task, 'approve').catch((error) => {
+                console.warn('[excess km review approve]', error?.message || error);
+            });
             try {
                 await closeReassignmentNotices(task);
                 await DashboardAction.updateMany(
@@ -3001,6 +3005,9 @@ export const reviewGeneralTask = async (req, res) => {
                 text: rejectionText,
             }, SILENT_MAIL);
             await task.save();
+            await syncExcessKmReviewFromTask(task, 'reject').catch((error) => {
+                console.warn('[excess km review reject]', error?.message || error);
+            });
             await closeReassignmentNotices(task);
             await syncManualTaskNotification(task);
             const assignee = isObjectId(saved.returnAssigneeId) ? await findAssignee(String(saved.returnAssigneeId)) : null;
@@ -3069,6 +3076,9 @@ export const reviewGeneralTask = async (req, res) => {
             text: rejectionText,
         }, SILENT_MAIL);
         await task.save();
+        await syncExcessKmReviewFromTask(task, 'reject').catch((error) => {
+            console.warn('[excess km review reject]', error?.message || error);
+        });
         await syncManualTaskNotification(task);
         let emailSent = false;
         try {

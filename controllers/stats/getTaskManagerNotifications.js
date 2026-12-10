@@ -1039,7 +1039,7 @@ function isGeneralHubRequest(requestType) {
 /** One step, created by the system (expiry and the same kind of reminder). */
 function isSingleStepSystemTask(requestType) {
     const type = String(requestType || "");
-    return /expiry|not renew|card deleted|value missing|asset overdue|profile incomplete|payment reminder|fuel reminder|images missing/i.test(type);
+    return /expiry|not renew|card deleted|value missing|asset overdue|profile incomplete|payment reminder|fuel reminder|excess fuel|off day km|images missing/i.test(type);
 }
 
 /**
