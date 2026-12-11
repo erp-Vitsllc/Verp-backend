@@ -154,6 +154,13 @@ const utilityBillPaymentSchema = new mongoose.Schema(
         zohoOrganizationId: { type: String, default: '', index: true },
         zohoSyncedAt: { type: Date, default: null },
         zohoSyncError: { type: String, default: '' },
+        /** Employee who last created or updated this bill in Zoho Books. */
+        zohoUpdatedBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'EmployeeBasic',
+            default: null,
+        },
+        zohoUpdatedByName: { type: String, default: '' },
         /** Set when the ERP bill PDF/image was uploaded to the Zoho bill. */
         zohoAttachmentSyncedAt: { type: Date, default: null },
         zohoAttachmentName: { type: String, default: '' },

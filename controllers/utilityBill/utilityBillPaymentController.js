@@ -24,6 +24,11 @@ import {
 } from '../../utils/utilityBillDuplicateCheck.js';
 import { attachZohoBillNumbers } from '../../utils/attachZohoDocumentNumbers.js';
 import { attachUtilityDifferencePaid } from '../../utils/utilityEmployeePortionStatus.js';
+import {
+    individualBillOutcomeMessage,
+    utilityBillNeedsHr,
+    zohoBillOpened,
+} from '../../utils/utilityBillIndividualFlow.js';
 
 const REQUEST_TYPE = 'Utility Bill Payment';
 
@@ -164,10 +169,19 @@ function decorateBill(bill) {
     const actionedByName =
         o.actionedBy && typeof o.actionedBy === 'object' ? empDisplayName(o.actionedBy) : '';
 
+    const zohoUpdatedRef = o.zohoUpdatedBy;
+    const zohoUpdatedFromRef =
+        zohoUpdatedRef && typeof zohoUpdatedRef === 'object'
+            ? `${zohoUpdatedRef.firstName || ''} ${zohoUpdatedRef.lastName || ''}`.trim() ||
+              String(zohoUpdatedRef.employeeId || '').trim()
+            : '';
+    const zohoUpdatedByName = zohoUpdatedFromRef || String(o.zohoUpdatedByName || '').trim();
+
     o.accountsApprovedByName = accountsApprovedByName;
     o.hrApprovedByName = hrApprovedByName;
     o.actionedByName = actionedByName;
     o.approvedByName = hrApprovedByName || accountsApprovedByName || actionedByName;
+    o.zohoUpdatedByName = zohoUpdatedByName;
     o.statusLabel = statusLabel(o.status, o.pendingWithName);
     o.reviewPath = billDetailsPath(o) || reviewPath(o.batchId, o.utilityType, o.billMonth, o);
     o.detailsPath = o.reviewPath;
@@ -338,11 +352,31 @@ function clearUtilityBillZohoFields(bill) {
     bill.zohoBillStatus = '';
     bill.zohoSyncError = '';
     bill.zohoSyncedAt = null;
+    bill.zohoUpdatedBy = null;
+    bill.zohoUpdatedByName = '';
     if (Array.isArray(bill.zohoLineItems)) {
         bill.zohoLineItems.forEach((line) => {
             if (line && typeof line === 'object') line.zohoBillId = '';
         });
     }
+}
+
+function zohoSyncRecordedUpdater(result) {
+    if (!result || result.ok !== true) return false;
+    if (String(result.zohoBillId || '').trim()) return true;
+    return (
+        Array.isArray(result.zohoBillIds) &&
+        result.zohoBillIds.some((id) => String(id || '').trim())
+    );
+}
+
+function stampZohoUpdatedBy(bill, actor, fallbackName = '') {
+    if (!bill) return false;
+    const name = empDisplayName(actor) || String(fallbackName || '').trim();
+    if (!actor?._id && !name) return false;
+    if (actor?._id) bill.zohoUpdatedBy = actor._id;
+    if (name) bill.zohoUpdatedByName = name;
+    return true;
 }
 
 function applySubmitStageToBills(bills, { stage, actor, accounts, hr, needsHr, now }) {
@@ -399,102 +433,44 @@ function applySubmitStageToBills(bills, { stage, actor, accounts, hr, needsHr, n
 
 async function notifyAfterSubmitStage({
     bills,
-    stage,
     requester,
     requestedByName,
     accounts,
     hr,
+    draftBillIds = new Set(),
 }) {
-    const leanBills = bills.map((b) => (typeof b.toObject === 'function' ? b.toObject() : b));
-    const first = leanBills[0];
-    if (!first) return { path: '', leanBills };
-    const batchId = first.batchId;
-    const path = reviewPath(batchId, first.utilityType, first.billMonth, first);
-    const totalAmount = leanBills.reduce((s, b) => s + Number(b.amount || 0), 0);
-    const accountsName = empDisplayName(accounts);
-    const hrName = empDisplayName(hr);
-
-    if (stage.status === 'Pending Accounts') {
-        await syncBatchDashboard({
-            batchId,
-            bills: leanBills,
-            assignedTo: accounts._id,
-            status: 'Pending',
-            subjectEmployee: requester,
-            requestedByName,
-            extra2: statusLabel('Pending Accounts', accountsName),
-        });
-        await sendUtilityBillPaymentEmail({
-            recipient: accounts,
-            bill: { ...leanBills[0], amount: totalAmount },
-            kind: 'pending_accounts',
-            batchMeta: { batchId: String(batchId), billCount: leanBills.length, reviewPath: path },
-        });
-    } else if (stage.status === 'Pending HR') {
-        await syncBatchDashboard({
-            batchId,
-            bills: leanBills,
-            assignedTo: hr._id,
-            status: 'Pending',
-            subjectEmployee: requester,
-            requestedByName,
-            extra2: statusLabel('Pending HR', hrName),
-        });
-        await sendUtilityBillPaymentEmail({
-            recipient: hr,
-            bill: { ...leanBills[0], amount: totalAmount },
-            kind: 'pending_hr',
-            batchMeta: { batchId: String(batchId), billCount: leanBills.length, reviewPath: path },
-        });
-    } else {
-        await syncBatchDashboard({
-            batchId,
-            bills: leanBills,
-            assignedTo: accounts._id,
-            status: 'Pending',
-            subjectEmployee: requester,
-            requestedByName,
-            extra2: 'not paid — awaiting Accounts payment',
-        });
-        await sendUtilityBillPaymentEmail({
-            recipient: accounts,
-            bill: { ...leanBills[0], amount: totalAmount },
-            kind: 'pending_pay',
-            batchMeta: { batchId: String(batchId), billCount: leanBills.length, reviewPath: path },
-        });
-    }
-
-    return { path, leanBills };
+    const list = Array.isArray(bills) ? bills : [];
+    const first = list[0];
+    if (!first) return { path: '', leanBills: [] };
+    await publishIndividualBills({
+        bills: list,
+        accounts,
+        hr,
+        requester,
+        requestedByName,
+        actionedBy: requester?._id || null,
+        comment: 'Bill submitted',
+        draftBillIds,
+        email: true,
+    });
+    const plain = typeof first.toObject === 'function' ? first.toObject() : first;
+    return {
+        path: reviewPath(first.batchId, first.utilityType, first.billMonth, first),
+        leanBills: list.map((bill) => (typeof bill.toObject === 'function' ? bill.toObject() : bill)),
+        first: plain,
+    };
 }
 
-/**
- * HR is required when the bill has a real difference — named shares or
- * |contract − actual|. A stored 0 must not hide a contract vs actual gap.
- */
+/** No contract → HR. Contract added → HR only when actual is larger than the contract. */
 function billHasHrDifference(billOrRow = {}) {
-    const monthly = Math.max(
-        0,
-        Number(
-            billOrRow.monthlyRental ??
-                billOrRow.contractAmount ??
-                billOrRow.contract ??
-                0,
-        ) || 0,
-    );
-    const amount = Number(
-        billOrRow.amount ?? billOrRow.actualAmount ?? billOrRow.actual ?? 0,
-    );
-    const named = [
-        billOrRow.differenceAmount,
-        billOrRow.difference,
-        billOrRow.employeeDiffAmount,
-        billOrRow.companyDiffAmount,
-    ];
-    if (named.some((v) => Number.isFinite(Number(v)) && Math.abs(Number(v)) > 0.01)) {
-        return true;
-    }
-    if (!Number.isFinite(amount)) return false;
-    return Math.abs(monthly - amount) > 0.01;
+    return utilityBillNeedsHr(billOrRow);
+}
+
+/** A missing contract is not a difference. */
+function storedBillDifference(monthly, actual, supplied) {
+    if (!(Number(monthly) > 0.009)) return 0;
+    if (Number.isFinite(Number(supplied))) return Number(supplied);
+    return Number(monthly) - Number(actual);
 }
 
 function batchNeedsHrApproval(billsOrRows = []) {
@@ -636,59 +612,339 @@ async function syncBatchDashboard({
     });
 }
 
+function billNotificationLabel(bill) {
+    const account = String(bill?.accountNo || bill?.provider || 'account').trim();
+    const amount = Number(bill?.amount) || 0;
+    return `${bill?.utilityType || 'Utility'} ${bill?.billMonth || ''} — ${account} · ${amount.toLocaleString()} AED`
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function billTaskMeta(bill) {
+    const path = reviewPath(bill?.batchId, bill?.utilityType, bill?.billMonth, bill);
+    return {
+        batchId: String(bill?.batchId || ''),
+        entryId: String(bill?.entryId || ''),
+        billId: String(bill?._id || ''),
+        utilityType: bill?.utilityType || '',
+        billMonth: bill?.billMonth || '',
+        billCount: 1,
+        individual: true,
+        stage: String(bill?.status || ''),
+        detailsPath: path,
+        reviewPath: path,
+    };
+}
+
+async function completeBillTasks(billIds, { status = 'Approved', actionedBy = null, comment = '' } = {}) {
+    const ids = (Array.isArray(billIds) ? billIds : [billIds]).filter(Boolean);
+    if (!ids.length) return;
+    await DashboardAction.updateMany(
+        { requestId: { $in: ids }, requestType: REQUEST_TYPE, status: 'Pending' },
+        {
+            status: status === 'Rejected' ? 'Rejected' : 'Approved',
+            actionedDate: new Date(),
+            actionedBy: actionedBy || null,
+            comment: comment || '',
+        },
+    );
+}
+
+async function closeGroupedBatchTask(batchId, { actionedBy = null, comment = '' } = {}) {
+    if (!batchId) return;
+    await DashboardAction.updateMany(
+        { requestId: batchId, requestType: REQUEST_TYPE, status: 'Pending' },
+        {
+            status: 'Approved',
+            actionedDate: new Date(),
+            actionedBy: actionedBy || null,
+            comment: comment || 'Each bill has its own notification',
+        },
+    );
+}
+
+async function syncOneBillDashboard({
+    bill,
+    assignedTo,
+    actionedBy = null,
+    comment = '',
+    extra2 = '',
+    subjectEmployee = null,
+    requestedByName = '',
+}) {
+    if (!bill?._id) return;
+    await completeBillTasks([bill._id], { actionedBy, comment });
+    if (!assignedTo) return;
+    await syncDashboardAction({
+        requestId: bill._id,
+        requestType: REQUEST_TYPE,
+        status: 'Pending',
+        assignedTo,
+        actionedBy,
+        comment,
+        subjectEmployee,
+        requestedByName: requestedByName || bill.requestedByName || '',
+        extra1: billNotificationLabel(bill),
+        extra2: extra2 || statusLabel(bill.status, bill.pendingWithName),
+        extra3: JSON.stringify(billTaskMeta(bill)),
+    });
+}
+
+function holdBillAsZohoDraft(bill, { role, personName, actor, reason }) {
+    const pendingRole = role === 'hr' ? 'hr' : 'accounts';
+    bill.status = pendingRole === 'hr' ? 'Pending HR' : 'Pending Accounts';
+    bill.pendingWithRole = pendingRole;
+    bill.pendingWithName = personName || '';
+    bill.actionedBy = actor?._id || null;
+    bill.actionedAt = new Date();
+    const why = String(reason || bill.zohoSyncError || 'Zoho bill was not added').trim();
+    bill.comment = `Zoho draft — ${why}`.slice(0, 500);
+    if (String(bill.zohoBillStatus || '').toLowerCase() !== 'open') {
+        bill.zohoBillStatus = bill.zohoBillStatus || 'draft';
+    }
+}
+
+async function pushBillsToZohoOrDraft(bills, {
+    holdRole,
+    holdName,
+    accountsName,
+    actor,
+    openComment,
+    userId = null,
+    stampApproval = null,
+    paymentBy = '',
+} = {}) {
+    const list = Array.isArray(bills) ? bills.filter(Boolean) : [];
+    if (!list.length) return { opened: [], drafted: [], zohoSync: [] };
+    const splitCheck = applyPaySplitToBills(list, paymentBy || list[0]?.paymentBy);
+    if (!splitCheck.ok) return { error: splitCheck.message, opened: [], drafted: [], zohoSync: [] };
+    const zohoSync = await syncApprovedUtilityBillsToZoho(list, { markAsOpen: true });
+    const opened = [];
+    const drafted = [];
+    const now = new Date();
+    for (let index = 0; index < list.length; index += 1) {
+        const bill = list[index];
+        const result = zohoSync[index];
+        if (zohoSyncRecordedUpdater(result)) {
+            stampZohoUpdatedBy(bill, actor);
+        }
+        if (zohoBillOpened(result, bill)) {
+            bill.status = 'Approved';
+            bill.pendingWithName = accountsName || '';
+            bill.pendingWithRole = 'accounts';
+            bill.comment = openComment || 'Zoho Open — awaiting Pay';
+            bill.actionedBy = actor?._id || bill.actionedBy || null;
+            bill.actionedAt = now;
+            if (typeof stampApproval === 'function') stampApproval(bill);
+            opened.push(bill);
+        } else {
+            holdBillAsZohoDraft(bill, {
+                role: holdRole,
+                personName: holdName,
+                actor,
+                reason: result?.message || bill.zohoSyncError,
+            });
+            drafted.push(bill);
+        }
+        await bill.save();
+    }
+    if (opened.length) {
+        try {
+            await upsertUtilityBalancePartyExpensesFromBills(opened, userId);
+        } catch (balanceErr) {
+            console.warn(
+                '[UtilityBill] PartyExpense balance upsert failed:',
+                balanceErr?.message || balanceErr,
+            );
+        }
+    }
+    return { opened, drafted, zohoSync };
+}
+
+function inboxKindForBill(bill) {
+    const status = String(bill?.status || '');
+    if (status === 'Pending HR') return 'pending_hr';
+    if (status === 'Approved') return 'pending_pay';
+    if (status === 'Rejected') return 'returned_creator';
+    return 'pending_accounts';
+}
+
+async function publishIndividualBills({
+    bills,
+    accounts,
+    hr,
+    requester = null,
+    requestedByName = '',
+    actionedBy = null,
+    comment = '',
+    draftBillIds = new Set(),
+    email = true,
+    emailBillIds = null,
+    coverBatchSiblings = true,
+}) {
+    const acted = (Array.isArray(bills) ? bills : []).filter(Boolean);
+    if (!acted.length && !coverBatchSiblings) return;
+    const emailIds = emailBillIds
+        ? new Set([...emailBillIds].map((id) => String(id)))
+        : new Set(acted.map((bill) => String(bill._id)));
+    const batchIds = [...new Set(acted.map((bill) => String(bill.batchId || '')).filter(Boolean))];
+    const queue = acted.slice();
+    if (coverBatchSiblings) {
+        for (const batchId of batchIds) {
+            const siblings = await UtilityBillPayment.find({
+                batchId,
+                status: { $in: ['Pending Accounts', 'Pending HR', 'Approved'] },
+            });
+            for (const sibling of siblings) {
+                if (!queue.some((bill) => String(bill._id) === String(sibling._id))) queue.push(sibling);
+            }
+        }
+    }
+    for (const batchId of batchIds) {
+        await closeGroupedBatchTask(batchId, { actionedBy, comment });
+    }
+    for (const bill of queue) {
+        const status = String(bill.status || '');
+        if (status === 'Rejected' || status === 'Paid') {
+            await completeBillTasks([bill._id], {
+                status: status === 'Rejected' ? 'Rejected' : 'Approved',
+                actionedBy,
+                comment,
+            });
+            continue;
+        }
+        const shouldEmail = email && emailIds.has(String(bill._id));
+        if (!shouldEmail) {
+            const existing = await DashboardAction.findOne({
+                requestId: bill._id,
+                requestType: REQUEST_TYPE,
+                status: 'Pending',
+            })
+                .select('_id')
+                .lean();
+            if (existing) continue;
+        }
+        const person = String(bill.pendingWithRole || '') === 'hr' ? hr : accounts;
+        const drafted = draftBillIds.has(String(bill._id));
+        const extra2 = status === 'Approved'
+            ? 'not paid — awaiting Accounts payment'
+            : drafted
+              ? `${statusLabel(status, bill.pendingWithName || empDisplayName(person))} · Zoho draft`
+              : statusLabel(status, bill.pendingWithName || empDisplayName(person));
+        await syncOneBillDashboard({
+            bill,
+            assignedTo: person?._id || null,
+            actionedBy,
+            comment,
+            extra2,
+            subjectEmployee: requester,
+            requestedByName: requestedByName || bill.requestedByName || '',
+        });
+        if (shouldEmail && person?._id) {
+            const path = reviewPath(bill.batchId, bill.utilityType, bill.billMonth, bill);
+            const plain = typeof bill.toObject === 'function' ? bill.toObject() : bill;
+            await sendUtilityBillPaymentEmail({
+                recipient: person,
+                bill: plain,
+                kind: inboxKindForBill(bill),
+                batchMeta: {
+                    batchId: String(bill.batchId || ''),
+                    billCount: 1,
+                    reviewPath: path,
+                },
+            });
+        }
+    }
+}
+
+async function releaseRejectedBills({
+    batchId,
+    rejectedBills,
+    requester,
+    accounts,
+    hr,
+    requestedByName = '',
+    actionedBy = null,
+    comment = '',
+}) {
+    const rejected = Array.isArray(rejectedBills) ? rejectedBills : [];
+    await completeBillTasks(
+        rejected.map((bill) => bill._id),
+        { status: 'Rejected', actionedBy, comment },
+    );
+    const remaining = batchId
+        ? await UtilityBillPayment.find({
+            batchId,
+            status: { $in: ['Pending Accounts', 'Pending HR', 'Approved'] },
+        })
+        : [];
+    if (remaining.length) {
+        await publishIndividualBills({
+            bills: remaining,
+            accounts,
+            hr,
+            requester,
+            requestedByName,
+            actionedBy,
+            comment,
+            email: false,
+            coverBatchSiblings: false,
+        });
+    } else if (batchId) {
+        await closeGroupedBatchTask(batchId, { actionedBy, comment });
+    }
+    if (!requester) return;
+    for (const bill of rejected) {
+        await sendUtilityBillPaymentEmail({
+            recipient: requester,
+            bill: typeof bill.toObject === 'function' ? bill.toObject() : bill,
+            kind: 'returned_creator',
+            batchMeta: {
+                batchId: String(batchId || ''),
+                billCount: 1,
+                reviewPath: reviewPath(batchId, bill.utilityType, bill.billMonth, bill),
+                comment,
+            },
+        });
+    }
+}
+
 /**
- * After an individual bill in a group is edited or deleted, keep the pending
- * inbox totals in sync without creating a new task (and without emailing).
+ * After an individual bill in a group is edited or deleted, keep each remaining
+ * bill on its own task (and without emailing).
  */
 async function refreshUtilityBillBatchInbox(batchId, { comment = '' } = {}) {
     const id = String(batchId || '').trim();
     if (!id) return { remainingPending: 0 };
 
+    const accounts = await getDepartmentHOD('accounts');
+    const hr = await getDepartmentHOD('hr');
     const remaining = await UtilityBillPayment.find({
         batchId: id,
-        status: { $in: ['Pending Accounts', 'Pending HR'] },
-    })
-        .sort({ createdAt: 1 })
-        .lean();
+        status: { $in: ['Pending Accounts', 'Pending HR', 'Approved'] },
+    }).sort({ createdAt: 1 });
 
     if (!remaining.length) {
-        await DashboardAction.updateMany(
-            { requestType: REQUEST_TYPE, requestId: id, status: 'Pending' },
-            {
-                status: 'Approved',
-                actionedDate: new Date(),
-                comment: comment || 'No remaining pending bills in this group',
-            },
-        );
+        await closeGroupedBatchTask(id, {
+            comment: comment || 'No remaining pending bills in this group',
+        });
         return { remainingPending: 0 };
     }
 
-    const first = remaining[0];
-    const total = remaining.reduce((sum, bill) => sum + (Number(bill.amount) || 0), 0);
-    const utilityType = first?.utilityType || 'Utility';
-    const billMonth = first?.billMonth || '';
-    const path = reviewPath(id, utilityType, billMonth, first);
-    await DashboardAction.updateMany(
-        { requestType: REQUEST_TYPE, requestId: id, status: 'Pending' },
-        {
-            $set: {
-                extra1: `${utilityType} ${billMonth || ''} — ${remaining.length} bill(s) · ${total.toLocaleString()} AED`.trim(),
-                extra2: statusLabel(first?.status, first?.pendingWithName),
-                extra3: JSON.stringify({
-                    batchId: id,
-                    entryId: String(first?.entryId || ''),
-                    billId: String(first?._id || ''),
-                    utilityType,
-                    billMonth,
-                    billCount: remaining.length,
-                    stage: String(first?.status || ''),
-                    detailsPath: path,
-                    reviewPath: path,
-                }),
-            },
-        },
-    );
-    return { remainingPending: remaining.length };
+    await publishIndividualBills({
+        bills: remaining,
+        accounts,
+        hr,
+        requestedByName: remaining[0]?.requestedByName || '',
+        comment: comment || 'Bill list updated',
+        email: false,
+        coverBatchSiblings: false,
+    });
+    return {
+        remainingPending: remaining.filter((bill) =>
+            ['Pending Accounts', 'Pending HR'].includes(String(bill.status)),
+        ).length,
+    };
 }
 
 const OVERVIEW_BILL_FIELDS =
@@ -922,6 +1178,7 @@ export async function listUtilityBillPayments(req, res) {
             .populate('accountsApprovedBy', 'firstName lastName employeeId')
             .populate('hrApprovedBy', 'firstName lastName employeeId')
             .populate('actionedBy', 'firstName lastName employeeId')
+            .populate('zohoUpdatedBy', 'firstName lastName employeeId')
             .sort({ createdAt: -1 })
             .lean();
 
@@ -932,6 +1189,7 @@ export async function listUtilityBillPayments(req, res) {
                 .populate('accountsApprovedBy', 'firstName lastName employeeId')
                 .populate('hrApprovedBy', 'firstName lastName employeeId')
                 .populate('actionedBy', 'firstName lastName employeeId')
+                .populate('zohoUpdatedBy', 'firstName lastName employeeId')
                 .sort({ createdAt: -1 })
                 .lean();
         }
@@ -1145,15 +1403,6 @@ export async function createUtilityBillBatch(req, res) {
         const hrName = empDisplayName(hr);
         const now = new Date();
 
-        const needsHr = batchNeedsHrApproval(rows);
-        const stage = resolveStageAfterActor({
-            actor: requester,
-            accounts,
-            hr,
-            from: 'submit',
-            needsHr,
-        });
-
         const modalDuplicate = findCurrentBatchVendorBillDuplicate(rows);
         if (modalDuplicate) {
             return res.status(400).json({ message: modalDuplicate.message });
@@ -1164,16 +1413,6 @@ export async function createUtilityBillBatch(req, res) {
             return res.status(400).json({ message: remoteHit.message });
         }
 
-        let pendingWithName = accountsName;
-        let pendingWithRole = 'accounts';
-        if (stage.status === 'Pending HR') {
-            pendingWithName = hrName;
-            pendingWithRole = 'hr';
-        } else if (stage.status === 'Approved') {
-            pendingWithName = accountsName;
-            pendingWithRole = 'accounts';
-        }
-
         const docs = [];
         for (const row of rows) {
             const entryId = row.entryId;
@@ -1182,10 +1421,7 @@ export async function createUtilityBillBatch(req, res) {
                 return res.status(400).json({ message: 'Each row needs entryId and a valid amount.' });
             }
             const monthly = Math.max(0, Number(row.contractAmount ?? row.monthlyRental) || 0);
-            const diff =
-                Number.isFinite(Number(row.difference ?? row.differenceAmount))
-                    ? Number(row.difference ?? row.differenceAmount)
-                    : monthly - amt;
+            const diff = storedBillDifference(monthly, amt, row.difference ?? row.differenceAmount);
             const payBy = String(row.payBy || '').trim();
             const underDiff = Math.max(0, monthly - amt);
             const overage = Math.max(0, amt - monthly);
@@ -1330,6 +1566,21 @@ export async function createUtilityBillBatch(req, res) {
                 }
             }
 
+            const needsHr = billHasHrDifference(row);
+            const stage = resolveStageAfterActor({
+                actor: requester,
+                accounts,
+                hr,
+                from: 'submit',
+                needsHr,
+            });
+            let pendingWithName = accountsName;
+            let pendingWithRole = 'accounts';
+            if (stage.status === 'Pending HR') {
+                pendingWithName = hrName;
+                pendingWithRole = 'hr';
+            }
+
             const doc = {
                 entryId: String(entryId),
                 utilityType: String(utilityType).trim(),
@@ -1393,119 +1644,83 @@ export async function createUtilityBillBatch(req, res) {
             docs.push(doc);
         }
 
-        // Ensure pay split ready when landing on Approved
-        if (stage.status === 'Approved') {
-            const splitCheck = applyPaySplitToBills(docs, docs[0]?.paymentBy);
-            if (!splitCheck.ok) {
-                return res.status(400).json({ message: splitCheck.message });
-            }
-        }
-
         const bills = await UtilityBillPayment.insertMany(docs);
         await clearZeroAmountPaymentDayReminders(bills);
-        let zohoSync = null;
-        if (stage.status === 'Approved') {
-            zohoSync = await syncApprovedUtilityBillsToZoho(bills, { markAsOpen: true });
-            try {
-                await upsertUtilityBalancePartyExpensesFromBills(
-                    bills,
-                    requester?._id || req.user?._id || null,
-                );
-            } catch (balanceErr) {
+        const zohoNow = bills.filter((bill) => String(bill.status) === 'Approved');
+        const pushed = await pushBillsToZohoOrDraft(zohoNow, {
+            holdRole: 'accounts',
+            holdName: accountsName,
+            accountsName,
+            actor: requester,
+            openComment: 'Accounts submitted — no difference — Zoho Open — awaiting Pay',
+            userId: requester?._id || req.user?._id || null,
+        });
+        if (pushed.error) {
+            for (const bill of zohoNow) {
+                holdBillAsZohoDraft(bill, {
+                    role: 'accounts',
+                    personName: accountsName,
+                    actor: requester,
+                    reason: pushed.error,
+                });
+                await bill.save();
+            }
+            pushed.opened = [];
+            pushed.drafted = zohoNow;
+            pushed.zohoSync = [];
+        }
+        if (pushed.opened.length) {
+            notifyUtilityBillZohoPayableParties({
+                bills: pushed.opened,
+                batchMeta: {
+                    batchId: String(batchId),
+                    billCount: pushed.opened.length,
+                    reviewPath: reviewPath(batchId, utilityType, billMonth, pushed.opened[0]),
+                },
+            }).catch((err) =>
                 console.warn(
-                    '[createUtilityBillBatch] PartyExpense balance upsert failed:',
-                    balanceErr?.message || balanceErr,
-                );
-            }
-            const zohoOk = bills.some(
-                (b) =>
-                    String(b.zohoBillId || '').trim() ||
-                    String(b.zohoBillStatus || '').toLowerCase() === 'open',
+                    '[createUtilityBillBatch] Zoho payable notify failed:',
+                    err?.message || err,
+                ),
             );
-            if (zohoOk) {
-                // Notify Payable-to employees after Zoho entry (best-effort).
-                notifyUtilityBillZohoPayableParties({
-                    bills,
-                    batchMeta: {
-                        batchId: String(batchId),
-                        billCount: bills.length,
-                        reviewPath: reviewPath(batchId, utilityType, billMonth, bills[0]),
-                    },
-                }).catch((err) =>
-                    console.warn(
-                        '[createUtilityBillBatch] Zoho payable notify failed:',
-                        err?.message || err,
-                    ),
-                );
-            }
         }
-        const leanBills = bills.map((b) => b.toObject());
-        const path = reviewPath(batchId, utilityType, billMonth, leanBills[0]);
-        const totalAmount = leanBills.reduce((s, b) => s + Number(b.amount || 0), 0);
-
-        if (stage.status === 'Pending Accounts') {
-            await syncBatchDashboard({
-                batchId,
-                bills: leanBills,
-                assignedTo: accounts._id,
-                status: 'Pending',
-                subjectEmployee: requester,
-                requestedByName,
-                extra2: statusLabel('Pending Accounts', accountsName),
-            });
-            await sendUtilityBillPaymentEmail({
-                recipient: accounts,
-                bill: { ...leanBills[0], amount: totalAmount },
-                kind: 'pending_accounts',
-                batchMeta: { batchId: String(batchId), billCount: leanBills.length, reviewPath: path },
-            });
-        } else if (stage.status === 'Pending HR') {
-            await syncBatchDashboard({
-                batchId,
-                bills: leanBills,
-                assignedTo: hr._id,
-                status: 'Pending',
-                subjectEmployee: requester,
-                requestedByName,
-                extra2: statusLabel('Pending HR', hrName),
-            });
-            await sendUtilityBillPaymentEmail({
-                recipient: hr,
-                bill: { ...leanBills[0], amount: totalAmount },
-                kind: 'pending_hr',
-                batchMeta: { batchId: String(batchId), billCount: leanBills.length, reviewPath: path },
-            });
-        } else {
-            // Approved — awaiting Accounts pay
-            await syncBatchDashboard({
-                batchId,
-                bills: leanBills,
-                assignedTo: accounts._id,
-                status: 'Pending',
-                subjectEmployee: requester,
-                requestedByName,
-                extra2: 'not paid — awaiting Accounts payment',
-            });
-            await sendUtilityBillPaymentEmail({
-                recipient: accounts,
-                bill: { ...leanBills[0], amount: totalAmount },
-                kind: 'pending_pay',
-                batchMeta: { batchId: String(batchId), billCount: leanBills.length, reviewPath: path },
-            });
-        }
+        const draftBillIds = new Set(pushed.drafted.map((bill) => String(bill._id)));
+        const notified = await notifyAfterSubmitStage({
+            bills,
+            requester,
+            requestedByName,
+            accounts,
+            hr,
+            draftBillIds,
+        });
+        const waitingAccounts = bills.filter(
+            (bill) => String(bill.status) === 'Pending Accounts' && !draftBillIds.has(String(bill._id)),
+        ).length;
+        const waitingHr = bills.filter((bill) => String(bill.status) === 'Pending HR').length;
+        const message = individualBillOutcomeMessage({
+            total: bills.length,
+            waitingAccounts,
+            waitingHr,
+            opened: pushed.opened.length,
+            drafted: pushed.drafted.length,
+            draftHolder: 'Accounts',
+        });
+        const leanBills = bills.map((bill) => (typeof bill.toObject === 'function' ? bill.toObject() : bill));
+        const statuses = [...new Set(leanBills.map((bill) => String(bill.status || '')))];
 
         return res.status(201).json({
             batchId: String(batchId),
             bills: leanBills.map(decorateBill),
-            status: stage.status,
-            statusLabel:
-                stage.status === 'Approved'
-                    ? 'not paid'
-                    : statusLabel(stage.status, pendingWithName),
-            reviewPath: path,
-            sentToAccounts: stage.status === 'Pending Accounts',
-            skippedStages: stage.skipped,
-            zohoSync,
+            status: statuses.length === 1 ? statuses[0] : 'Mixed',
+            statusLabel: message,
+            message,
+            reviewPath: notified.path,
+            individual: true,
+            sentToAccounts: waitingAccounts > 0,
+            openedCount: pushed.opened.length,
+            draftedCount: pushed.drafted.length,
+            sentToHrCount: waitingHr,
+            zohoSync: pushed.zohoSync,
         });
     } catch (err) {
         console.error('[createUtilityBillBatch]', err);
@@ -1804,64 +2019,61 @@ export async function updateUtilityBillBatch(req, res) {
                             )
                             .lean()
                       : actor;
-            const needsHr = batchNeedsHrApproval(rejectedTargets);
-            const stage = resolveStageAfterActor({
-                actor: submitter || actor,
-                accounts,
-                hr,
-                from: 'submit',
-                needsHr,
-            });
             const now = new Date();
-            applySubmitStageToBills(rejectedTargets, {
-                stage,
-                actor,
-                accounts,
-                hr,
-                needsHr,
-                now,
-            });
-
-            let zohoSync = null;
-            if (stage.status === 'Approved') {
-                const splitCheck = applyPaySplitToBills(
-                    rejectedTargets,
-                    rejectedTargets[0]?.paymentBy,
-                );
-                if (!splitCheck.ok) {
-                    return res.status(400).json({ message: splitCheck.message });
-                }
-            }
-
             for (const bill of rejectedTargets) {
-                await bill.save();
+                const needsHr = billHasHrDifference(bill);
+                const stage = resolveStageAfterActor({
+                    actor: submitter || actor,
+                    accounts,
+                    hr,
+                    from: 'submit',
+                    needsHr,
+                });
+                applySubmitStageToBills([bill], {
+                    stage,
+                    actor,
+                    accounts,
+                    hr,
+                    needsHr,
+                    now,
+                });
             }
 
-            if (stage.status === 'Approved') {
-                zohoSync = await syncApprovedUtilityBillsToZoho(rejectedTargets, {
-                    markAsOpen: true,
-                });
-                try {
-                    await upsertUtilityBalancePartyExpensesFromBills(
-                        rejectedTargets,
-                        actor?._id || req.user?._id || null,
-                    );
-                } catch (balanceErr) {
-                    console.warn(
-                        '[updateUtilityBillBatch] PartyExpense balance upsert failed:',
-                        balanceErr?.message || balanceErr,
-                    );
+            const zohoTargets = rejectedTargets.filter((bill) => String(bill.status) === 'Approved');
+            for (const bill of rejectedTargets) {
+                if (String(bill.status) !== 'Approved') await bill.save();
+            }
+            const pushed = await pushBillsToZohoOrDraft(zohoTargets, {
+                holdRole: 'accounts',
+                holdName: empDisplayName(accounts),
+                accountsName: empDisplayName(accounts),
+                actor: submitter || actor,
+                openComment: 'Sent again — no difference — Zoho Open — awaiting Pay',
+                userId: actor?._id || req.user?._id || null,
+            });
+            if (pushed.error) {
+                for (const bill of zohoTargets) {
+                    holdBillAsZohoDraft(bill, {
+                        role: 'accounts',
+                        personName: empDisplayName(accounts),
+                        actor: submitter || actor,
+                        reason: pushed.error,
+                    });
+                    await bill.save();
                 }
+                pushed.opened = [];
+                pushed.drafted = zohoTargets;
+            } else if (pushed.opened.length) {
                 notifyUtilityBillZohoPayableParties({
-                    bills: rejectedTargets,
+                    bills: pushed.opened,
                     batchMeta: {
                         batchId: String(rejectedTargets[0]?.batchId || batchId),
-                        billCount: rejectedTargets.length,
+                        billCount: pushed.opened.length,
                         reviewPath: reviewPath(
                             rejectedTargets[0]?.batchId || batchId,
                             rejectedTargets[0]?.utilityType,
                             rejectedTargets[0]?.billMonth,
-                            rejectedTargets[0],
+                            pushed.opened[0],
                         ),
                     },
                 }).catch((err) =>
@@ -1876,29 +2088,39 @@ export async function updateUtilityBillBatch(req, res) {
                 originalRequesterId && !isSameEmployee(actor, originalRequesterId)
                     ? submitter
                     : actor;
+            const draftBillIds = new Set((pushed.drafted || []).map((bill) => String(bill._id)));
             await notifyAfterSubmitStage({
                 bills: rejectedTargets,
-                stage,
                 requester: requesterDoc,
                 requestedByName: rejectedTargets[0]?.requestedByName || '',
                 accounts,
                 hr,
+                draftBillIds,
             });
 
             const outBatchId = String(rejectedTargets[0]?.batchId || batchId);
             const refreshed = await UtilityBillPayment.find({
                 _id: { $in: rejectedTargets.map((bill) => bill._id) },
             }).lean();
+            const message = individualBillOutcomeMessage({
+                total: rejectedTargets.length,
+                waitingAccounts: rejectedTargets.filter((bill) => String(bill.status) === 'Pending Accounts' && !draftBillIds.has(String(bill._id))).length,
+                waitingHr: rejectedTargets.filter((bill) => String(bill.status) === 'Pending HR').length,
+                opened: (pushed.opened || []).length,
+                drafted: draftBillIds.size,
+                draftHolder: 'Accounts',
+            });
             return res.status(200).json({
                 batchId: outBatchId,
                 updatedCount: rejectedTargets.length,
                 bills: refreshed.map((b) => decorateBill(b)),
                 resent: true,
                 resubmitted: true,
-                status: stage.status,
-                skippedStages: stage.skipped,
-                zohoSync,
-                message: 'Edited and sent again through the approval flow.',
+                individual: true,
+                openedCount: (pushed.opened || []).length,
+                draftedCount: draftBillIds.size,
+                zohoSync: pushed.zohoSync || [],
+                message: message || 'Edited and sent again. Each bill has its own notification.',
             });
         }
 
@@ -2056,10 +2278,7 @@ async function resolveSelectedBillsForRespond({
             throw new Error(`Invalid actual amount for account ${row.accountNo || row.entryId}.`);
         }
         const monthly = Math.max(0, Number(row.contractAmount ?? row.monthlyRental) || 0);
-        const diff =
-            Number.isFinite(Number(row.difference ?? row.differenceAmount))
-                ? Number(row.difference ?? row.differenceAmount)
-                : monthly - amt;
+        const diff = storedBillDifference(monthly, amt, row.difference ?? row.differenceAmount);
         const payBy = String(row.payBy || row.paymentBy || '').trim();
         const underDiff = Math.max(0, monthly - amt);
         const overage = Math.max(0, amt - monthly);
@@ -2129,8 +2348,11 @@ async function resolveSelectedBillsForRespond({
 }
 
 /**
- * Difference → HR first; HR approve → Accounts (Zoho). HR reject → Rejected.
- * No difference → Accounts approve creates Zoho (Pay is a separate Accounts click).
+ * Each bill moves on its own.
+ * Creator is not flowchart Accounts: Accounts approves that bill, then a difference
+ * goes to HR and Zoho runs after HR. No difference goes straight to Zoho.
+ * Creator is flowchart Accounts: a difference goes to HR then Zoho; otherwise Zoho now.
+ * A bill Zoho does not open stays a draft with Accounts or HR. Opened bills update.
  */
 export async function respondUtilityBillBatch(req, res) {
     try {
@@ -2218,40 +2440,23 @@ export async function respondUtilityBillBatch(req, res) {
                         'Rejected by Accounts — returned to creator for correction';
                     await bill.save();
                 }
+                const hrForReject = await getDepartmentHOD('hr');
+                const rejectComment =
+                    comment || 'Rejected by Accounts — returned to creator for correction';
+                await releaseRejectedBills({
+                    batchId,
+                    rejectedBills: bills,
+                    requester,
+                    accounts: gate.accounts,
+                    hr: hrForReject,
+                    requestedByName: allBills[0].requestedByName,
+                    actionedBy: actor?._id || req.user?._id,
+                    comment: rejectComment,
+                });
                 const remaining = await UtilityBillPayment.countDocuments({
                     batchId,
                     status: 'Pending Accounts',
                 });
-                await syncBatchDashboard({
-                    batchId,
-                    bills: bills.map((b) => b.toObject()),
-                    assignedTo: requester?._id || gate.accounts?._id || actor?._id,
-                    status: remaining > 0 ? 'Pending' : 'Rejected',
-                    actionedBy: actor?._id || req.user?._id,
-                    comment:
-                        comment ||
-                        'Rejected by Accounts — returned to creator for correction',
-                    subjectEmployee: requester,
-                    requestedByName: allBills[0].requestedByName,
-                    extra2:
-                        remaining > 0
-                            ? statusLabel('Pending Accounts', empDisplayName(gate.accounts))
-                            : 'returned to creator',
-                });
-                if (requester && remaining === 0) {
-                    await sendUtilityBillPaymentEmail({
-                        recipient: requester,
-                        bill: bills[0].toObject(),
-                        kind: 'returned_creator',
-                        batchMeta: {
-                            batchId: String(batchId),
-                            billCount: bills.length,
-                            comment:
-                                comment ||
-                                'Rejected by Accounts — returned to you for correction',
-                        },
-                    });
-                }
                 return res.status(200).json({
                     batchId,
                     status: remaining > 0 ? 'Pending Accounts' : 'Rejected',
@@ -2272,152 +2477,24 @@ export async function respondUtilityBillBatch(req, res) {
                 });
             }
             const hrName = empDisplayName(hr);
-            const next = resolveStageAfterActor({
-                actor: actor || gate.accounts,
-                accounts: gate.accounts,
-                hr,
-                from: 'accounts_approve',
-                needsHr: batchNeedsHrApproval(bills),
-                hrAlreadyDone: bills.every((b) => Boolean(b.hrApprovedBy)),
-            });
-            const now = new Date();
-            const path = reviewPath(batchId, bills[0].utilityType, bills[0].billMonth, bills[0]);
-            const totalAmount = bills.reduce((s, b) => s + Number(b.amount || 0), 0);
             const accountsName = empDisplayName(gate.accounts);
-
-            if (next.status === 'Approved') {
-                const splitCheck = applyPaySplitToBills(bills, paymentBy);
-                if (!splitCheck.ok) {
-                    return res.status(400).json({ message: splitCheck.message });
-                }
-
-                const zohoSync = await syncApprovedUtilityBillsToZoho(bills, { markAsOpen: true });
-                await Promise.all(bills.map((b) => b.save()));
-                const zohoFailedSkip = (zohoSync || []).filter(
-                    (r) => r && r.ok === false && !r.skipped,
-                );
-                const stillDraftSkip = bills.filter(
-                    (b) => String(b.zohoBillStatus || '').toLowerCase() !== 'open',
-                );
-                if (zohoFailedSkip.length || stillDraftSkip.length) {
-                    const firstMsg =
-                        zohoFailedSkip[0]?.message ||
-                        stillDraftSkip[0]?.zohoSyncError ||
-                        'Zoho bill is still Draft. Open it in Zoho before payment.';
-                    return res.status(400).json({
-                        batchId,
-                        status: 'Pending Accounts',
-                        message: firstMsg,
-                        zohoSync,
-                        bills: bills.map((b) => decorateBill(b.toObject())),
-                    });
-                }
-
-                const skippedHr = next.skipped.includes('hr');
-                for (const bill of bills) {
-                    bill.status = 'Approved';
-                    bill.pendingWithName = accountsName;
-                    bill.pendingWithRole = 'accounts';
-                    bill.accountsApprovedBy = actor?._id || null;
-                    bill.accountsApprovedAt = now;
-                    if (!bill.hrApprovedBy && skippedHr) {
-                        bill.hrApprovedBy = actor?._id || null;
-                        bill.hrApprovedAt = now;
-                    }
-                    bill.actionedBy = actor?._id || null;
-                    bill.actionedAt = now;
-                    bill.comment =
-                        comment ||
-                        (skippedHr
-                            ? 'Approved by Accounts — no difference — Zoho Open — awaiting Pay'
-                            : 'Approved by Accounts after HR — Zoho Open — awaiting Pay');
-                    await bill.save();
-                }
-
-                try {
-                    await upsertUtilityBalancePartyExpensesFromBills(
-                        bills,
-                        actor?._id || req.user?._id || null,
-                    );
-                } catch (balanceErr) {
-                    console.warn(
-                        '[respondUtilityBillBatch] PartyExpense balance upsert failed:',
-                        balanceErr?.message || balanceErr,
-                    );
-                }
-
-                const remainingAccounts = await UtilityBillPayment.countDocuments({
-                    batchId,
-                    status: 'Pending Accounts',
+            const now = new Date();
+            const toHr = [];
+            const toZoho = [];
+            for (const bill of bills) {
+                const next = resolveStageAfterActor({
+                    actor: actor || gate.accounts,
+                    accounts: gate.accounts,
+                    hr,
+                    from: 'accounts_approve',
+                    needsHr: billHasHrDifference(bill),
+                    hrAlreadyDone: Boolean(bill.hrApprovedBy),
                 });
-
-                const approvalFinished = remainingAccounts === 0;
-                await syncBatchDashboard({
-                    batchId,
-                    bills: bills.map((b) => b.toObject()),
-                    assignedTo: gate.accounts._id,
-                    status: approvalFinished ? 'Approved' : 'Pending',
-                    actionedBy: actor?._id || req.user?._id,
-                    comment:
-                        comment ||
-                        (skippedHr
-                            ? 'Approved by Accounts — no difference — Zoho Open — ready to pay'
-                            : 'Approved by Accounts after HR — Zoho Open — ready to pay'),
-                    subjectEmployee: requester,
-                    requestedByName: allBills[0].requestedByName,
-                    extra2: approvalFinished
-                        ? 'not paid — awaiting Accounts payment'
-                        : statusLabel('Pending Accounts', accountsName),
-                });
-
-                // Do not send another inbox/email notification after approval is done.
-                if (!approvalFinished) {
-                    await sendUtilityBillPaymentEmail({
-                        recipient: gate.accounts,
-                        bill: { ...bills[0].toObject(), amount: totalAmount },
-                        kind: 'pending_accounts',
-                        batchMeta: {
-                            batchId: String(batchId),
-                            billCount: bills.length,
-                            reviewPath: path,
-                        },
-                    });
-                }
-
-                notifyUtilityBillZohoPayableParties({
-                    bills,
-                    batchMeta: {
-                        batchId: String(batchId),
-                        billCount: bills.length,
-                        reviewPath: path,
-                    },
-                }).catch((err) =>
-                    console.warn(
-                        '[respondUtilityBillBatch] Zoho payable notify failed:',
-                        err?.message || err,
-                    ),
-                );
-
-                if (requester && !isSameEmployee(requester, gate.accounts)) {
-                    await sendUtilityBillPaymentEmail({
-                        recipient: requester,
-                        bill: bills[0].toObject(),
-                        kind: 'approved',
-                        batchMeta: { batchId: String(batchId), billCount: bills.length },
-                    });
-                }
-
-                return res.status(200).json({
-                    batchId,
-                    status: 'Approved',
-                    statusLabel: 'not paid',
-                    skippedStages: next.skipped,
-                    bills: bills.map((b) => decorateBill(b.toObject())),
-                    zohoSync,
-                });
+                if (next.status === 'Pending HR') toHr.push(bill);
+                else toZoho.push({ bill, skippedHr: next.skipped.includes('hr') });
             }
 
-            for (const bill of bills) {
+            for (const bill of toHr) {
                 bill.status = 'Pending HR';
                 bill.pendingWithName = hrName;
                 bill.pendingWithRole = 'hr';
@@ -2425,52 +2502,113 @@ export async function respondUtilityBillBatch(req, res) {
                 bill.accountsApprovedAt = now;
                 bill.actionedBy = actor?._id || null;
                 bill.actionedAt = now;
-                bill.comment = comment || '';
+                bill.comment = comment || 'Approved by Accounts — difference — waiting HR; Zoho after HR approve';
                 await bill.save();
             }
 
-            const remainingAccounts = await UtilityBillPayment.countDocuments({
-                batchId,
-                status: 'Pending Accounts',
-            });
+            const zohoBills = toZoho.map((row) => row.bill);
+            let pushed = { opened: [], drafted: [], zohoSync: [] };
+            if (zohoBills.length) {
+                pushed = await pushBillsToZohoOrDraft(zohoBills, {
+                    holdRole: 'accounts',
+                    holdName: accountsName,
+                    accountsName,
+                    actor,
+                    openComment: comment || 'Approved by Accounts — no difference — Zoho Open — awaiting Pay',
+                    userId: actor?._id || req.user?._id || null,
+                    paymentBy,
+                    stampApproval: (bill) => {
+                        const row = toZoho.find((item) => String(item.bill._id) === String(bill._id));
+                        bill.accountsApprovedBy = actor?._id || null;
+                        bill.accountsApprovedAt = now;
+                        if (!bill.hrApprovedBy && row?.skippedHr) {
+                            bill.hrApprovedBy = actor?._id || null;
+                            bill.hrApprovedAt = now;
+                        }
+                    },
+                });
+                if (pushed.error) {
+                    for (const bill of zohoBills) {
+                        holdBillAsZohoDraft(bill, {
+                            role: 'accounts',
+                            personName: accountsName,
+                            actor,
+                            reason: pushed.error,
+                        });
+                        await bill.save();
+                    }
+                    pushed = { opened: [], drafted: zohoBills, zohoSync: [], error: pushed.error };
+                }
+            }
 
-            await syncBatchDashboard({
-                batchId,
-                bills: bills.map((b) => b.toObject()),
-                assignedTo: remainingAccounts > 0 ? gate.accounts._id : hr._id,
-                status: 'Pending',
-                actionedBy: actor?._id || req.user?._id,
-                comment: comment || 'Approved by Accounts — sent to HR',
-                subjectEmployee: requester,
+            if (pushed.opened.length) {
+                notifyUtilityBillZohoPayableParties({
+                    bills: pushed.opened,
+                    batchMeta: {
+                        batchId: String(batchId),
+                        billCount: pushed.opened.length,
+                        reviewPath: reviewPath(
+                            batchId,
+                            pushed.opened[0].utilityType,
+                            pushed.opened[0].billMonth,
+                            pushed.opened[0],
+                        ),
+                    },
+                }).catch((err) =>
+                    console.warn(
+                        '[respondUtilityBillBatch] Zoho payable notify failed:',
+                        err?.message || err,
+                    ),
+                );
+            }
+
+            const draftBillIds = new Set((pushed.drafted || []).map((bill) => String(bill._id)));
+            await publishIndividualBills({
+                bills: [...toHr, ...(pushed.opened || []), ...(pushed.drafted || [])],
+                accounts: gate.accounts,
+                hr,
+                requester,
                 requestedByName: allBills[0].requestedByName,
-                extra2:
-                    remainingAccounts > 0
-                        ? statusLabel('Pending Accounts', accountsName)
-                        : statusLabel('Pending HR', hrName),
+                actionedBy: actor?._id || req.user?._id,
+                comment: comment || 'Accounts reviewed each bill on its own',
+                draftBillIds,
             });
 
-            await sendUtilityBillPaymentEmail({
-                recipient: hr,
-                bill: {
-                    ...bills[0].toObject(),
-                    amount: totalAmount,
-                },
-                kind: 'pending_hr',
-                batchMeta: {
-                    batchId: String(batchId),
-                    billCount: bills.length,
-                    reviewPath: path,
-                },
-            });
+            if (requester && pushed.opened.length && !isSameEmployee(requester, gate.accounts)) {
+                await sendUtilityBillPaymentEmail({
+                    recipient: requester,
+                    bill: pushed.opened[0].toObject(),
+                    kind: 'approved',
+                    batchMeta: { batchId: String(batchId), billCount: pushed.opened.length },
+                });
+            }
 
+            const message = individualBillOutcomeMessage({
+                total: bills.length,
+                waitingHr: toHr.length,
+                opened: pushed.opened.length,
+                drafted: (pushed.drafted || []).length,
+                draftHolder: 'Accounts',
+            });
+            const acted = [...toHr, ...(pushed.opened || []), ...(pushed.drafted || [])];
             return res.status(200).json({
                 batchId,
-                status: remainingAccounts > 0 ? 'Pending Accounts' : 'Pending HR',
-                statusLabel:
-                    remainingAccounts > 0
-                        ? statusLabel('Pending Accounts', accountsName)
-                        : statusLabel('Pending HR', hrName),
-                bills: bills.map((b) => decorateBill(b.toObject())),
+                status: pushed.opened.length && !toHr.length && !(pushed.drafted || []).length
+                    ? 'Approved'
+                    : toHr.length && !pushed.opened.length && !(pushed.drafted || []).length
+                      ? 'Pending HR'
+                      : (pushed.drafted || []).length && !toHr.length && !pushed.opened.length
+                        ? 'Pending Accounts'
+                        : 'Mixed',
+                statusLabel: pushed.opened.length && !toHr.length && !(pushed.drafted || []).length
+                    ? 'not paid'
+                    : message,
+                message,
+                sentToHrCount: toHr.length,
+                openedCount: pushed.opened.length,
+                draftedCount: (pushed.drafted || []).length,
+                zohoSync: pushed.zohoSync || [],
+                bills: acted.map((bill) => decorateBill(bill.toObject())),
             });
         }
 
@@ -2501,17 +2639,24 @@ export async function respondUtilityBillBatch(req, res) {
             const zohoSyncDraft = await syncApprovedUtilityBillsToZoho(bills, {
                 markAsOpen: false,
             });
+            for (let index = 0; index < bills.length; index += 1) {
+                if (!zohoSyncRecordedUpdater(zohoSyncDraft[index])) continue;
+                if (stampZohoUpdatedBy(bills[index], actor, req.user?.name)) {
+                    await bills[index].save();
+                }
+            }
 
-            await syncBatchDashboard({
-                batchId,
-                bills: bills.map((b) => b.toObject()),
-                assignedTo: gate.hr._id,
-                status: 'Pending',
+            const accountsForDraft = await getDepartmentHOD('accounts');
+            await publishIndividualBills({
+                bills,
+                accounts: accountsForDraft,
+                hr: gate.hr,
+                requester,
+                requestedByName: allBills[0].requestedByName,
                 actionedBy: actor?._id || req.user?._id,
                 comment: comment || 'HR saved Zoho Draft — awaiting Approve',
-                subjectEmployee: requester,
-                requestedByName: allBills[0].requestedByName,
-                extra2: `${statusLabel('Pending HR', empDisplayName(gate.hr))} · Zoho Draft`,
+                draftBillIds: new Set(bills.map((bill) => String(bill._id))),
+                email: false,
             });
 
             return res.status(200).json({
@@ -2537,41 +2682,21 @@ export async function respondUtilityBillBatch(req, res) {
                     comment || 'Rejected by HR — returned to creator for correction';
                 await bill.save();
             }
+            const accountsForReject = await getDepartmentHOD('accounts');
+            await releaseRejectedBills({
+                batchId,
+                rejectedBills: bills,
+                requester,
+                accounts: accountsForReject,
+                hr: gate.hr,
+                requestedByName: allBills[0].requestedByName,
+                actionedBy: actor?._id || req.user?._id,
+                comment: comment || 'Rejected by HR — returned to creator for correction',
+            });
             const remainingHr = await UtilityBillPayment.countDocuments({
                 batchId,
                 status: 'Pending HR',
             });
-            const path = reviewPath(batchId, bills[0].utilityType, bills[0].billMonth, bills[0]);
-            await syncBatchDashboard({
-                batchId,
-                bills: bills.map((b) => b.toObject()),
-                assignedTo: requester?._id || gate.hr?._id || actor?._id,
-                status: remainingHr > 0 ? 'Pending' : 'Rejected',
-                actionedBy: actor?._id || req.user?._id,
-                comment:
-                    comment || 'Rejected by HR — returned to creator for correction',
-                subjectEmployee: requester,
-                requestedByName: allBills[0].requestedByName,
-                extra2:
-                    remainingHr > 0
-                        ? statusLabel('Pending HR', empDisplayName(gate.hr))
-                        : 'returned to creator',
-            });
-            if (requester && remainingHr === 0) {
-                await sendUtilityBillPaymentEmail({
-                    recipient: requester,
-                    bill: bills[0].toObject(),
-                    kind: 'returned_creator',
-                    batchMeta: {
-                        batchId: String(batchId),
-                        billCount: bills.length,
-                        reviewPath: path,
-                        comment:
-                            comment ||
-                            'Rejected by HR — returned to you for correction',
-                    },
-                });
-            }
             return res.status(200).json({
                 batchId,
                 status: remainingHr > 0 ? 'Pending HR' : 'Rejected',
@@ -2597,122 +2722,51 @@ export async function respondUtilityBillBatch(req, res) {
             });
         }
         const accountsNameHr = empDisplayName(accounts);
+        const hrName = empDisplayName(gate.hr);
         const nowHr = new Date();
-        const pathHr = reviewPath(batchId, bills[0].utilityType, bills[0].billMonth, bills[0]);
-        const accountsAlreadyDone =
-            bills.every((b) => Boolean(b.accountsApprovedBy)) ||
-            isSameEmployee(requester, accounts);
-        const nextAfterHr = resolveStageAfterActor({
+        const pushedHr = await pushBillsToZohoOrDraft(bills, {
+            holdRole: 'hr',
+            holdName: hrName,
+            accountsName: accountsNameHr,
             actor,
-            accounts,
-            hr: gate.hr,
-            from: 'hr_approve',
-            needsHr: true,
-            hrAlreadyDone: true,
-            accountsAlreadyDone,
-        });
-
-        if (nextAfterHr.status === 'Approved') {
-            const splitCheckHrZoho = applyPaySplitToBills(bills, paymentBy);
-            if (!splitCheckHrZoho.ok) {
-                return res.status(400).json({ message: splitCheckHrZoho.message });
-            }
-
-            const zohoSyncHr = await syncApprovedUtilityBillsToZoho(bills, { markAsOpen: true });
-            await Promise.all(bills.map((b) => b.save()));
-            const zohoFailedHr = (zohoSyncHr || []).filter(
-                (r) => r && r.ok === false && !r.skipped,
-            );
-            const stillDraftHr = bills.filter(
-                (b) => String(b.zohoBillStatus || '').toLowerCase() !== 'open',
-            );
-            if (zohoFailedHr.length || stillDraftHr.length) {
-                const firstMsg =
-                    zohoFailedHr[0]?.message ||
-                    stillDraftHr[0]?.zohoSyncError ||
-                    'Zoho bill is still Draft. Open it in Zoho before payment.';
-                return res.status(400).json({
-                    batchId,
-                    status: 'Pending HR',
-                    message: firstMsg,
-                    zohoSync: zohoSyncHr,
-                    bills: bills.map((b) => decorateBill(b.toObject())),
-                });
-            }
-
-            for (const bill of bills) {
-                bill.status = 'Approved';
-                bill.pendingWithName = accountsNameHr;
-                bill.pendingWithRole = 'accounts';
+            openComment: comment || 'Approved by HR — Zoho Open — awaiting Pay',
+            userId: actor?._id || req.user?._id || null,
+            paymentBy,
+            stampApproval: (bill) => {
                 bill.hrApprovedBy = actor?._id || null;
                 bill.hrApprovedAt = nowHr;
                 if (!bill.accountsApprovedBy) {
                     bill.accountsApprovedBy = actor?._id || null;
                     bill.accountsApprovedAt = nowHr;
                 }
-                bill.actionedBy = actor?._id || null;
-                bill.actionedAt = nowHr;
-                bill.comment =
-                    comment ||
-                    'Approved by HR — Accounts already submitted — Zoho Open — awaiting Pay';
+            },
+        });
+        if (pushedHr.error) {
+            for (const bill of bills) {
+                holdBillAsZohoDraft(bill, {
+                    role: 'hr',
+                    personName: hrName,
+                    actor,
+                    reason: pushedHr.error,
+                });
                 await bill.save();
             }
-
-            try {
-                await upsertUtilityBalancePartyExpensesFromBills(
-                    bills,
-                    actor?._id || req.user?._id || null,
-                );
-            } catch (balanceErr) {
-                console.warn(
-                    '[respondUtilityBillBatch] PartyExpense balance upsert failed:',
-                    balanceErr?.message || balanceErr,
-                );
-            }
-
-            const remainingHrAfterZoho = await UtilityBillPayment.countDocuments({
-                batchId,
-                status: 'Pending HR',
-            });
-            const hrApprovalFinished = remainingHrAfterZoho === 0;
-            await syncBatchDashboard({
-                batchId,
-                bills: bills.map((b) => b.toObject()),
-                assignedTo: accounts._id,
-                status: hrApprovalFinished ? 'Approved' : 'Pending',
-                actionedBy: actor?._id || req.user?._id,
-                comment:
-                    comment ||
-                    'Approved by HR — Zoho Open — awaiting Accounts payment',
-                subjectEmployee: requester,
-                requestedByName: allBills[0].requestedByName,
-                extra2: hrApprovalFinished
-                    ? 'not paid — awaiting Accounts payment'
-                    : statusLabel('Pending HR', empDisplayName(gate.hr)),
-            });
-
-            if (hrApprovalFinished) {
-                await sendUtilityBillPaymentEmail({
-                    recipient: accounts,
-                    bill: {
-                        ...bills[0].toObject(),
-                        amount: bills.reduce((s, b) => s + Number(b.amount || 0), 0),
-                    },
-                    kind: 'pending_pay',
-                    batchMeta: {
-                        batchId: String(batchId),
-                        billCount: bills.length,
-                        reviewPath: pathHr,
-                    },
-                });
-            }
-
+            pushedHr.opened = [];
+            pushedHr.drafted = bills;
+            pushedHr.zohoSync = [];
+        }
+        if (pushedHr.opened.length) {
             notifyUtilityBillZohoPayableParties({
-                bills,
+                bills: pushedHr.opened,
                 batchMeta: {
                     batchId: String(batchId),
-                    billCount: bills.length,
-                    reviewPath: pathHr,
+                    billCount: pushedHr.opened.length,
+                    reviewPath: reviewPath(
+                        batchId,
+                        pushedHr.opened[0].utilityType,
+                        pushedHr.opened[0].billMonth,
+                        pushedHr.opened[0],
+                    ),
                 },
             }).catch((err) =>
                 console.warn(
@@ -2720,89 +2774,48 @@ export async function respondUtilityBillBatch(req, res) {
                     err?.message || err,
                 ),
             );
-
-            if (requester && !isSameEmployee(requester, actor) && !isSameEmployee(requester, accounts)) {
-                await sendUtilityBillPaymentEmail({
-                    recipient: requester,
-                    bill: bills[0].toObject(),
-                    kind: 'approved',
-                    batchMeta: { batchId: String(batchId), billCount: bills.length },
-                });
-            }
-
-            return res.status(200).json({
-                batchId,
-                status: 'Approved',
-                statusLabel: 'not paid',
-                skippedStages: nextAfterHr.skipped,
-                bills: bills.map((b) => decorateBill(b.toObject())),
-                zohoSync: zohoSyncHr,
-            });
         }
-
-        for (const bill of bills) {
-            bill.status = 'Pending Accounts';
-            bill.pendingWithName = accountsNameHr;
-            bill.pendingWithRole = 'accounts';
-            bill.hrApprovedBy = actor?._id || null;
-            bill.hrApprovedAt = nowHr;
-            bill.actionedBy = actor?._id || null;
-            bill.actionedAt = nowHr;
-            bill.comment = comment || 'Approved by HR — sent to Accounts for Zoho bill';
-            await bill.save();
-        }
-
-        const remainingHr = await UtilityBillPayment.countDocuments({
-            batchId,
-            status: 'Pending HR',
-        });
-
-        await syncBatchDashboard({
-            batchId,
-            bills: bills.map((b) => b.toObject()),
-            assignedTo: remainingHr > 0 ? gate.hr._id : accounts._id,
-            status: 'Pending',
-            actionedBy: actor?._id || req.user?._id,
-            comment: comment || 'Approved by HR — sent to Accounts for Zoho bill',
-            subjectEmployee: requester,
+        const hrDraftIds = new Set((pushedHr.drafted || []).map((bill) => String(bill._id)));
+        await publishIndividualBills({
+            bills: [...(pushedHr.opened || []), ...(pushedHr.drafted || [])],
+            accounts,
+            hr: gate.hr,
+            requester,
             requestedByName: allBills[0].requestedByName,
-            extra2:
-                remainingHr > 0
-                    ? statusLabel('Pending HR', empDisplayName(gate.hr))
-                    : statusLabel('Pending Accounts', accountsNameHr),
+            actionedBy: actor?._id || req.user?._id,
+            comment: comment || 'HR reviewed each bill on its own',
+            draftBillIds: hrDraftIds,
         });
-
-        await sendUtilityBillPaymentEmail({
-            recipient: accounts,
-            bill: {
-                ...bills[0].toObject(),
-                amount: bills.reduce((s, b) => s + Number(b.amount || 0), 0),
-            },
-            kind: 'pending_accounts',
-            batchMeta: {
-                batchId: String(batchId),
-                billCount: bills.length,
-                reviewPath: pathHr,
-            },
-        });
-
-        if (requester && !isSameEmployee(requester, actor) && !isSameEmployee(requester, accounts)) {
+        if (
+            requester &&
+            pushedHr.opened.length &&
+            !isSameEmployee(requester, actor) &&
+            !isSameEmployee(requester, accounts)
+        ) {
             await sendUtilityBillPaymentEmail({
                 recipient: requester,
-                bill: bills[0].toObject(),
+                bill: pushedHr.opened[0].toObject(),
                 kind: 'approved',
-                batchMeta: { batchId: String(batchId), billCount: bills.length },
+                batchMeta: { batchId: String(batchId), billCount: pushedHr.opened.length },
             });
         }
-
+        const hrMessage = individualBillOutcomeMessage({
+            total: bills.length,
+            opened: pushedHr.opened.length,
+            drafted: (pushedHr.drafted || []).length,
+            draftHolder: 'HR',
+        });
         return res.status(200).json({
             batchId,
-            status: remainingHr > 0 ? 'Pending HR' : 'Pending Accounts',
-            statusLabel:
-                remainingHr > 0
-                    ? statusLabel('Pending HR', empDisplayName(gate.hr))
-                    : statusLabel('Pending Accounts', accountsNameHr),
-            bills: bills.map((b) => decorateBill(b.toObject())),
+            status: pushedHr.opened.length && !(pushedHr.drafted || []).length ? 'Approved' : 'Pending HR',
+            statusLabel: pushedHr.opened.length && !(pushedHr.drafted || []).length ? 'not paid' : hrMessage,
+            message: hrMessage,
+            openedCount: pushedHr.opened.length,
+            draftedCount: (pushedHr.drafted || []).length,
+            zohoSync: pushedHr.zohoSync || [],
+            bills: [...(pushedHr.opened || []), ...(pushedHr.drafted || [])].map((bill) =>
+                decorateBill(bill.toObject()),
+            ),
         });
     } catch (err) {
         console.error('[respondUtilityBillBatch]', err);
@@ -2886,6 +2899,9 @@ export async function payUtilityBillBatch(req, res) {
                     const openResult = await syncApprovedUtilityBillToZoho(bill, {
                         markAsOpen: true,
                     });
+                    if (zohoSyncRecordedUpdater(openResult)) {
+                        stampZohoUpdatedBy(bill, actor, req.user?.name);
+                    }
                     if (!openResult?.ok && !openResult?.zohoBillId) {
                         const synced = await syncApprovedUtilityBillsPaidFromZoho({
                             billIds: [bill._id],
@@ -2966,31 +2982,29 @@ export async function payUtilityBillBatch(req, res) {
         const allInBatch = await UtilityBillPayment.find({ batchId }).lean();
         const remainingBills = allInBatch.filter((b) => b.status === 'Approved');
 
-        if (remaining === 0) {
-            // Fully paid — clear Accounts notification
-            await syncBatchDashboard({
-                batchId,
-                bills: allInBatch,
-                assignedTo: gate.accounts?._id || actor?._id,
-                status: 'Approved',
-                actionedBy: actor?._id || req.user?._id,
-                comment: 'Paid by Accounts',
-                subjectEmployee: null,
+        const paidIds = bills
+            .filter((bill) => String(bill.status) === 'Paid')
+            .map((bill) => bill._id);
+        await completeBillTasks(paidIds, {
+            actionedBy: actor?._id || req.user?._id,
+            comment: 'Paid by Accounts',
+        });
+        const hrForPay = await getDepartmentHOD('hr');
+        if (remainingBills.length) {
+            await publishIndividualBills({
+                bills: remainingBills,
+                accounts: gate.accounts,
+                hr: hrForPay,
                 requestedByName: allInBatch[0]?.requestedByName || '',
-                extra2: 'paid',
+                actionedBy: actor?._id || req.user?._id,
+                comment: 'Remaining bills are still not paid',
+                email: false,
+                coverBatchSiblings: false,
             });
         } else {
-            // Partially paid — keep Accounts notification for unchecked/remaining bills
-            await syncBatchDashboard({
-                batchId,
-                bills: remainingBills.length ? remainingBills : allInBatch,
-                assignedTo: gate.accounts?._id || actor?._id,
-                status: 'Pending',
+            await closeGroupedBatchTask(batchId, {
                 actionedBy: actor?._id || req.user?._id,
-                comment: 'Partially paid by Accounts — remaining bills still pending',
-                subjectEmployee: null,
-                requestedByName: allInBatch[0]?.requestedByName || '',
-                extra2: 'partially paid',
+                comment: 'Paid by Accounts',
             });
         }
 
@@ -3081,9 +3095,17 @@ export async function getUtilityBillPayment(req, res) {
 export async function syncUtilityBillBatchToZoho(req, res) {
     try {
         const { batchId } = req.params;
-        const bills = await UtilityBillPayment.find({
+        const found = await UtilityBillPayment.find({
             batchId,
-            status: { $in: ['Approved', 'Paid', 'Pending HR'] },
+            status: { $in: ['Approved', 'Paid', 'Pending HR', 'Pending Accounts'] },
+        });
+        const bills = found.filter((bill) => {
+            if (String(bill.status) !== 'Pending Accounts') return true;
+            return Boolean(
+                String(bill.zohoBillId || '').trim() ||
+                    String(bill.zohoSyncError || '').trim() ||
+                    String(bill.zohoBillStatus || '').trim(),
+            );
         });
         if (!bills.length) {
             return res.status(404).json({ message: 'No bills found for this batch.' });
@@ -3104,7 +3126,14 @@ export async function syncUtilityBillBatchToZoho(req, res) {
             }
         }
 
+        const actor = await resolveRequesterEmployee(req.user);
         const zohoSync = await syncApprovedUtilityBillsToZoho(bills, { markAsOpen: true });
+        for (let index = 0; index < bills.length; index += 1) {
+            if (!zohoSyncRecordedUpdater(zohoSync[index])) continue;
+            if (stampZohoUpdatedBy(bills[index], actor, req.user?.name)) {
+                await bills[index].save();
+            }
+        }
         const failed = (zohoSync || []).filter((r) => r && r.ok === false && !r.skipped);
         const created = (zohoSync || []).filter(
             (r) => r && r.ok && !r.skipped && !r.opened && r.zohoBillId,
@@ -3126,7 +3155,29 @@ export async function syncUtilityBillBatchToZoho(req, res) {
             );
         }
 
-        // If Zoho is now Open, do not recreate a pending inbox row — approval is already done.
+        const accounts = await getDepartmentHOD('accounts');
+        const accountsName = empDisplayName(accounts);
+        const promoted = [];
+        for (const bill of bills) {
+            if (!['Pending Accounts', 'Pending HR'].includes(String(bill.status))) continue;
+            if (String(bill.zohoBillStatus || '').toLowerCase() !== 'open') continue;
+            bill.status = 'Approved';
+            bill.pendingWithName = accountsName;
+            bill.pendingWithRole = 'accounts';
+            bill.comment = 'Zoho Open — awaiting Pay';
+            await bill.save();
+            promoted.push(bill);
+        }
+        if (promoted.length) {
+            const hr = await getDepartmentHOD('hr');
+            await publishIndividualBills({
+                bills: promoted,
+                accounts,
+                hr,
+                comment: 'Zoho Open — awaiting Pay',
+                email: false,
+            });
+        }
 
         const refreshed = await UtilityBillPayment.find({ batchId }).lean();
 

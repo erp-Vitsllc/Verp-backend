@@ -8,8 +8,10 @@ import {
     loanPayrollRole,
     loanPayrollTitle,
     partyBalanceDueInMonth,
-    utilityExcessForMonth,
+    utilityAssignedPayrollTask,
     utilityBillPending,
+    utilityExcessForMonth,
+    utilityVendorPaymentOpen,
 } from './payrollReadyRules.js';
 
 describe('loan and advance payroll readiness', () => {
@@ -84,6 +86,31 @@ describe('utility payroll readiness', () => {
         assert.equal(utilityExcessForMonth(excess, '2026-10'), true);
         assert.equal(utilityExcessForMonth({ ...excess, billMonth: '2026-09' }, '2026-10'), false);
         assert.equal(utilityExcessForMonth({ ...excess, paymentBy: 'company' }, '2026-10'), false);
+        assert.equal(utilityVendorPaymentOpen({ status: 'Approved' }), true);
+        assert.equal(utilityVendorPaymentOpen({ status: 'Paid' }), false);
+        assert.equal(utilityVendorPaymentOpen(pending), false);
+        const approval = utilityAssignedPayrollTask(
+            { ...pending, _id: 'bill-1', batchId: 'batch-1', pendingWithName: 'Nesmi' },
+            { batchAction: { extra2: 'Etisalat bill is pending with Nesmi', assignedTo: 'mongo-1', assignedToEmpId: 'E9' } },
+        );
+        assert.equal(approval.requestId, 'bill-1');
+        assert.equal(approval.title, 'Etisalat bill is pending with Nesmi');
+        assert.equal(approval.assigneeMongoId, 'mongo-1');
+        assert.equal(approval.responsibleName, 'Nesmi');
+        const vendorTask = utilityAssignedPayrollTask(
+            { status: 'Approved', billMonth: '2026-11', employeeDiffAmount: 152.78 },
+            { reminderAction: { extra2: 'November vendor payment — Etisalat, vendor payment not paid', requestId: 'task-1', assignedTo: 'mongo-2', assignedToEmpId: 'E2' } },
+        );
+        assert.equal(vendorTask.title, 'November vendor payment — Etisalat, vendor payment not paid');
+        assert.equal(vendorTask.assigneeMongoId, 'mongo-2');
+        assert.equal(
+            utilityAssignedPayrollTask({ status: 'Approved', employeeDiffAmount: 152.78 }, {}),
+            null,
+        );
+        assert.equal(
+            utilityAssignedPayrollTask({ status: 'Paid', employeeDiffAmount: 25 }, { reminderAction: { extra2: 'paid task' } }),
+            null,
+        );
         assert.equal(
             partyBalanceDueInMonth({ kind: 'balance', status: 'Not Paid', billMonth: '2026-10' }, '2026-10'),
             true,

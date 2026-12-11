@@ -207,3 +207,36 @@ export function utilityPendingRole(bill) {
     if (/hr/i.test(status)) return 'HR';
     return 'Approver';
 }
+
+/** Approved in ERP means the vendor payment on this bill is still not paid. */
+export function utilityVendorPaymentOpen(bill) {
+    if (!bill || utilityBillPending(bill)) return false;
+    return String(bill.status || '').trim() === 'Approved';
+}
+
+/**
+ * Payroll pending for a utility bill is the task assigned for it.
+ * An employee excess with no open task is a salary deduction, not a pending task.
+ */
+export function utilityAssignedPayrollTask(bill, { batchAction = null, reminderAction = null } = {}) {
+    if (!bill) return null;
+    if (utilityBillPending(bill)) {
+        return {
+            title: String(batchAction?.extra2 || '').trim() || 'Utility bill pending',
+            requestId: String(batchAction?.requestId || bill._id || bill.batchId || ''),
+            assigneeMongoId: String(batchAction?.assignedTo || ''),
+            responsibleId: String(batchAction?.assignedToEmpId || ''),
+            responsibleName: String(bill.pendingWithName || '').trim(),
+            responsibleRole: utilityPendingRole(bill),
+        };
+    }
+    if (!utilityVendorPaymentOpen(bill) || !reminderAction) return null;
+    return {
+        title: String(reminderAction.extra2 || '').trim() || 'Vendor payment not paid',
+        requestId: String(reminderAction.requestId || ''),
+        assigneeMongoId: String(reminderAction.assignedTo || ''),
+        responsibleId: String(reminderAction.assignedToEmpId || ''),
+        responsibleName: '',
+        responsibleRole: 'Accounts',
+    };
+}

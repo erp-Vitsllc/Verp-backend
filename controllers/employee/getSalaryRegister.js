@@ -13,7 +13,6 @@ import Loan from '../../models/Loan.js';
 import AssetItem from '../../models/AssetItem.js';
 import UtilityBillPayment from '../../models/UtilityBillPayment.js';
 import UtilityEntry from '../../models/UtilityEntry.js';
-import PartyExpense from '../../models/PartyExpense.js';
 import EmployeeHubRequest from '../../models/EmployeeHubRequest.js';
 import AttendanceChangeRequest from '../../models/AttendanceChangeRequest.js';
 import DashboardAction from '../../models/DashboardAction.js';
@@ -32,13 +31,19 @@ import {
     loanBlocksPayrollReady,
     loanPayrollRole,
     loanPayrollTitle,
-    partyBalanceDueInMonth,
+    utilityAssignedPayrollTask,
     utilityBillPath,
     utilityBillPending,
     utilityExcessForMonth,
     utilityPayeeCodes,
-    utilityPendingRole,
+    utilityVendorPaymentOpen,
 } from '../../utils/payrollReadyRules.js';
+import { monthKeyOf } from '../../utils/buildSalarySlipPayload.js';
+import {
+    normalizeUtilityBillMonth,
+    utilityBillPaymentDayRequestId,
+    utilityTypeNoticeId,
+} from '../../utils/processUtilityBillPaymentDayReminders.js';
 import { unsettledCompOffMessage } from '../../utils/compOffSettlement.js';
 import { getDepartmentHOD } from '../../utils/getDepartmentHOD.js';
 import { getManagementHOD } from '../../utils/getManagementHOD.js';
@@ -559,7 +564,7 @@ async function buildGroupPendingRequests(people, monthKey) {
         }
         : null;
 
-    const [attendanceRows, changeRows, loans, fines, hubRows, assets, utilityBills, utilityEntries, utilityBalances] =
+    const [attendanceRows, changeRows, loans, fines, hubRows, assets, utilityBills, utilityEntries] =
         await Promise.all([
             mongoIds.length
                 ? Attendance.find({
@@ -651,7 +656,7 @@ async function buildGroupPendingRequests(people, monthKey) {
                     ],
                 })
                     .select(
-                        '_id entryId utilityType billMonth status paymentBy payByEmployeeId pendingWithName pendingWithRole employeeDiffAmount zohoLineItems createdAt updatedAt',
+                        '_id entryId batchId utilityType billMonth status paymentBy payByEmployeeId pendingWithName pendingWithRole employeeDiffAmount zohoLineItems createdAt updatedAt',
                     )
                     .lean()
                     .maxTimeMS(8000)
@@ -666,21 +671,40 @@ async function buildGroupPendingRequests(people, monthKey) {
                     .lean()
                     .maxTimeMS(8000)
                 : [],
-            codes.length
-                ? PartyExpense.find({
-                    partyType: 'employee',
-                    kind: 'balance',
-                    employeeId: { $in: codes },
-                    status: 'Not Paid',
-                })
-                    .select('employeeId status kind amount billMonth installments utilityBillId utilityType accountNo')
-                    .lean()
-                    .maxTimeMS(8000)
-                : [],
         ]);
 
     const items = [];
     const seenUtilityBills = new Set();
+    const utilityTaskIds = [];
+    for (const bill of utilityBills || []) {
+        if (bill?._id) utilityTaskIds.push(bill._id);
+        if (bill?.batchId) utilityTaskIds.push(bill.batchId);
+        const month = monthKeyOf(bill?.billMonth) || normalizeUtilityBillMonth(bill?.billMonth);
+        const type = String(bill?.utilityType || '').trim();
+        if (month && type) {
+            utilityTaskIds.push(utilityBillPaymentDayRequestId(utilityTypeNoticeId(type, 'vendor-unpaid'), month, 0));
+        }
+    }
+    const utilityTaskActions = utilityTaskIds.length
+        ? await DashboardAction.find({
+            status: 'Pending',
+            requestId: { $in: toObjectIdList(utilityTaskIds) },
+            requestType: { $in: ['Utility Bill Payment', 'Utility Bill Payment Reminder'] },
+        })
+            .select('requestId requestType assignedTo assignedToEmpId extra2')
+            .lean()
+            .maxTimeMS(8000)
+        : [];
+    const utilityTaskByRequest = new Map(
+        (utilityTaskActions || []).map((action) => [String(action.requestId), action]),
+    );
+
+    const utilityReminderId = (bill) => {
+        const month = monthKeyOf(bill?.billMonth) || normalizeUtilityBillMonth(bill?.billMonth);
+        const type = String(bill?.utilityType || '').trim();
+        if (!month || !type) return '';
+        return String(utilityBillPaymentDayRequestId(utilityTypeNoticeId(type, 'vendor-unpaid'), month, 0));
+    };
 
     const pushItem = (emp, payload) => {
         if (!emp) return;
@@ -877,28 +901,35 @@ async function buildGroupPendingRequests(people, monthKey) {
 
     for (const bill of utilityBills || []) {
         const pending = utilityBillPending(bill);
-        const excess = utilityExcessForMonth(bill, monthKey);
-        if (!pending && !excess) continue;
-        const title = pending ? 'Utility bill pending' : 'Utility excess';
-        const role = pending ? utilityPendingRole(bill) : 'Accounts';
+        const task = utilityAssignedPayrollTask(bill, {
+            batchAction:
+                utilityTaskByRequest.get(String(bill._id || '')) ||
+                utilityTaskByRequest.get(String(bill.batchId || '')) ||
+                null,
+            reminderAction: utilityTaskByRequest.get(utilityReminderId(bill)) || null,
+        });
+        if (!pending && !utilityVendorPaymentOpen(bill) && !utilityExcessForMonth(bill, monthKey)) continue;
         const payeeNames = new Set();
         for (const code of utilityPayeeCodes(bill)) {
             const emp = getByEmployeeCode(empByCode, code);
             if (!emp || payeeNames.has(String(emp.employeeId))) continue;
-            if (!pending && excess && employeeCodeKey(code) !== employeeCodeKey(bill.payByEmployeeId)) continue;
+            if (!pending && employeeCodeKey(code) !== employeeCodeKey(bill.payByEmployeeId)) continue;
             payeeNames.add(String(emp.employeeId));
             seenUtilityBills.add(`${employeeCodeKey(emp.employeeId)}|${String(bill._id)}`);
+            if (!task) continue;
             pushItem(emp, {
                 id: `util-${bill._id}-${emp.employeeId}`,
-                requestId: String(bill._id),
+                requestId: task.requestId || String(bill._id),
                 category: 'finance',
-                title,
+                title: task.title,
                 detail: [bill.utilityType, bill.billMonth].filter(Boolean).join(' · '),
                 dateKey: '',
                 path: utilityBillPath(bill),
                 notifiedAt: bill.updatedAt || bill.createdAt,
-                responsibleName: pending ? String(bill.pendingWithName || '').trim() : '',
-                responsibleRole: role,
+                assigneeMongoId: task.assigneeMongoId,
+                responsibleId: task.responsibleId,
+                responsibleName: task.responsibleName,
+                responsibleRole: task.responsibleRole,
             });
         }
     }
@@ -916,25 +947,6 @@ async function buildGroupPendingRequests(people, monthKey) {
             path: `/HRM/Asset/UtilityBills/details/${encodeURIComponent(entry._id)}`,
             notifiedAt: entry.updatedAt || entry.createdAt,
             responsibleRole: 'Approver',
-        });
-    }
-
-    for (const expense of utilityBalances || []) {
-        if (!partyBalanceDueInMonth(expense, monthKey)) continue;
-        const emp = getByEmployeeCode(empByCode, expense.employeeId);
-        if (!emp) continue;
-        const billId = String(expense.utilityBillId || '').trim();
-        if (billId && seenUtilityBills.has(`${employeeCodeKey(emp.employeeId)}|${billId}`)) continue;
-        pushItem(emp, {
-            id: `util-balance-${expense._id}-${emp.employeeId}`,
-            requestId: billId || String(expense._id),
-            category: 'finance',
-            title: 'Utility excess',
-            detail: [expense.utilityType, expense.billMonth || monthKey].filter(Boolean).join(' · '),
-            dateKey: '',
-            path: '/HRM/Asset/UtilityBills',
-            notifiedAt: '',
-            responsibleRole: 'Accounts',
         });
     }
 

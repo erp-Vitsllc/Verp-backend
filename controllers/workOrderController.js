@@ -60,6 +60,13 @@ import {
     snapshotFromEstimate,
 } from '../utils/workOrderQuotationSync.js';
 import { buildActualBoq } from '../utils/workOrderActualBoq.js';
+import {
+    mergeZohoLineIds,
+    purchaseOrderChangedInZoho,
+    rowsFromZoho,
+    zohoPurchaseOrderLines,
+    zohoSyncIssues,
+} from '../utils/vendorLpoZohoSync.js';
 import { actorIsPurchaseOfficer, findPurchaseOfficer } from './inventory/stockApproval.js';
 import {
     assertModelNumberAvailable,
@@ -5098,6 +5105,7 @@ async function vendorLpoListRow(order, entry) {
         amount: Number.isFinite(total) ? total : vendorLpoAmount(entry.rows),
         currency: String(zoho?.currency_code || 'AED').trim() || 'AED',
         deliveryDate: zoho?.delivery_date || '',
+        zohoChanged: purchaseOrderChangedInZoho(entry, zoho),
     };
 }
 
@@ -5199,6 +5207,7 @@ async function vendorPurchaseForm(order, vendorName) {
                 paymentTermsDays: Number(purchaseOrder.payment_terms) || 0,
                 rows: rows.length ? rows : withDefaultTax(entry.rows || [], vat),
                 taxes,
+                zohoChanged: purchaseOrderChangedInZoho(entry, purchaseOrder),
             },
         };
     }
@@ -5391,7 +5400,17 @@ async function createVendorZohoLpo(req, res, order, actorName) {
         zohoPurchaseOrderId: purchaseOrderId,
         approvalStatus: 'approved',
         approvalReason: '',
-        rows: rows.map((row) => ({ ...row, vendorName: context.vendorName })),
+        reference,
+        deliveryDate: cleanMrDate(req.body?.deliveryDate),
+        placeOfSupplyCode: cleanText(req.body?.placeOfSupplyCode, 8) || context.placeOfSupplyCode,
+        paymentTerms: cleanText(req.body?.paymentTerms, 160) || context.paymentTerms,
+        paymentTermsDays: Number.isFinite(Number(req.body?.paymentTermsDays)) ? Number(req.body.paymentTermsDays) : context.paymentTermsDays,
+        locationId: context.locationId,
+        locationName: context.locationName,
+        rows: mergeZohoLineIds(
+            rows.map((row) => ({ ...row, vendorName: context.vendorName })),
+            zohoPurchaseOrderLines(purchaseOrder, context.vendorName),
+        ),
         removed: [],
     };
     const current = cleanVendorLpos(order.vendorLpos);
@@ -5658,7 +5677,18 @@ async function updateVendorZohoLpo(req, res, order) {
     const nextNumber = cleanText(purchaseOrder?.purchaseorder_number, 80) || cleanText(req.body?.purchaseOrderNumber, 80) || entry.lpoNo;
     const next = current.map((item) => (
         nameKey(item.vendorName) === nameKey(entry.vendorName)
-            ? { ...item, lpoNo: nextNumber, lpoDate: date, rows }
+            ? {
+                ...item,
+                lpoNo: nextNumber,
+                lpoDate: date,
+                reference,
+                deliveryDate,
+                paymentTerms: cleanText(req.body?.paymentTerms, 160) || item.paymentTerms,
+                paymentTermsDays: Number.isFinite(Number(req.body?.paymentTermsDays)) ? Number(req.body.paymentTermsDays) : item.paymentTermsDays,
+                placeOfSupplyCode: cleanText(req.body?.placeOfSupplyCode, 8) || item.placeOfSupplyCode,
+                locationId: cleanText(req.body?.locationId, 80) || item.locationId,
+                rows: mergeZohoLineIds(rows, zohoPurchaseOrderLines(purchaseOrder, entry.vendorName)),
+            }
             : item
     ));
     order.vendorLpos = cleanVendorLpos(next);
@@ -5667,6 +5697,65 @@ async function updateVendorZohoLpo(req, res, order) {
     return res.status(200).json({
         workOrder: await presentedForViewer(order, req),
         emailMessage: nextNumber ? `Zoho purchase order ${nextNumber} was updated.` : 'The Zoho purchase order was updated.',
+    });
+}
+
+async function syncVendorZohoLpo(req, res, order) {
+    if (!await assertVendorLpoRole(req, res)) return;
+    const vendorName = cleanText(req.body?.vendorName, 160);
+    const current = cleanVendorLpos(order.vendorLpos);
+    const entry = current.find((item) => nameKey(item.vendorName) === nameKey(vendorName));
+    if (!entry?.zohoPurchaseOrderId) {
+        return res.status(400).json({ message: 'This vendor does not have a Zoho purchase order to sync' });
+    }
+    let purchaseOrder;
+    try {
+        purchaseOrder = await fetchPurchaseOrder(entry.zohoPurchaseOrderId);
+    } catch (error) {
+        return res.status(400).json({ message: error?.message || 'Zoho could not open this purchase order' });
+    }
+    if (!purchaseOrder?.purchaseorder_id) {
+        return res.status(404).json({ message: 'This purchase order was not found in Zoho' });
+    }
+    if (!purchaseOrderChangedInZoho(entry, purchaseOrder)) {
+        return res.status(200).json({
+            workOrder: await presentedForViewer(order, req),
+            emailMessage: 'This purchase order already matches Zoho.',
+        });
+    }
+    const zohoLines = zohoPurchaseOrderLines(purchaseOrder, entry.vendorName);
+    const mrLines = mrLinesForVendor(order, entry.vendorName);
+    const issues = zohoSyncIssues(zohoLines, mrLines, entry.rows || []);
+    if (issues.length) {
+        return res.status(400).json({ message: issues.join('\n') });
+    }
+    const rows = rowsFromZoho(zohoLines, entry.rows || [], mrLines);
+    const next = current.map((item) => (
+        nameKey(item.vendorName) === nameKey(entry.vendorName)
+            ? {
+                ...item,
+                lpoNo: cleanText(purchaseOrder.purchaseorder_number, 80) || item.lpoNo,
+                lpoDate: cleanMrDate(purchaseOrder.date) || item.lpoDate,
+                reference: cleanText(purchaseOrder.reference_number, 80) || item.reference,
+                deliveryDate: cleanMrDate(purchaseOrder.delivery_date) || item.deliveryDate,
+                paymentTerms: cleanText(purchaseOrder.payment_terms_label, 160) || item.paymentTerms,
+                paymentTermsDays: Number.isFinite(Number(purchaseOrder.payment_terms)) ? Number(purchaseOrder.payment_terms) : item.paymentTermsDays,
+                placeOfSupplyCode: cleanText(purchaseOrder.place_of_supply || purchaseOrder.source_of_supply, 8) || item.placeOfSupplyCode,
+                locationId: cleanText(purchaseOrder.location_id, 80) || item.locationId,
+                locationName: cleanText(purchaseOrder.location_name, 120) || item.locationName,
+                rows,
+            }
+            : item
+    ));
+    order.vendorLpos = cleanVendorLpos(next);
+    order.markModified('vendorLpos');
+    await order.save();
+    const number = cleanText(purchaseOrder.purchaseorder_number, 80) || entry.lpoNo;
+    return res.status(200).json({
+        workOrder: await presentedForViewer(order, req),
+        emailMessage: number
+            ? `Zoho updates on ${number} were saved on this work order.`
+            : 'The Zoho purchase order updates were saved on this work order.',
     });
 }
 
@@ -5787,6 +5876,9 @@ export const updateWorkOrder = async (req, res) => {
         }
         if (req.body?.updateVendorZohoLpo) {
             return updateVendorZohoLpo(req, res, order);
+        }
+        if (req.body?.syncVendorZohoLpo) {
+            return syncVendorZohoLpo(req, res, order);
         }
         if (req.body?.saveVendorLpos) {
             return saveVendorLpos(req, res, order);
