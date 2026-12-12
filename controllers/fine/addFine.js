@@ -13,6 +13,68 @@ import {
     resolveAdminOfficerUser,
 } from "../../utils/fineAdminCreateGate.js";
 
+function displayNameFromEmployee(employee) {
+    return `${employee?.firstName || ''} ${employee?.lastName || ''}`.trim();
+}
+
+/**
+ * Fine.assignedEmployees.employeeName is required.
+ * Handover approval sends [{ employeeId }] and the single-create path used that
+ * array as-is, so mongoose rejected the save before the handover could be approved.
+ */
+async function assignedEmployeesWithNames(assignedEmployees, fallback = {}) {
+    const fallbackId = String(fallback.employeeId || '').trim();
+    const fallbackName = String(fallback.employeeName || '').trim();
+    const rows = Array.isArray(assignedEmployees) && assignedEmployees.length > 0
+        ? assignedEmployees
+        : [{
+            employeeId: fallbackId,
+            daysWorked: 0,
+            individualAmount: fallback.individualAmount || 0,
+        }];
+
+    const missingIds = [...new Set(
+        rows
+            .map((row) => String(row?.employeeId || '').trim())
+            .filter((id) => {
+                if (!id || id === 'VEGA-HR-0000' || id === 'PENDING') return false;
+                if (id === fallbackId && fallbackName) return false;
+                const row = rows.find((entry) => String(entry?.employeeId || '').trim() === id);
+                return !String(row?.employeeName || '').trim();
+            }),
+    )];
+
+    const nameById = new Map();
+    if (missingIds.length > 0) {
+        const found = await EmployeeBasic.find({ employeeId: { $in: missingIds } })
+            .select('firstName lastName employeeId')
+            .lean();
+        for (const employee of found) {
+            const name = displayNameFromEmployee(employee);
+            if (name) nameById.set(employee.employeeId, name);
+        }
+    }
+
+    return rows.map((row) => {
+        const employeeId = String(row?.employeeId || fallbackId || '').trim();
+        let employeeName = String(row?.employeeName || '').trim();
+        if (!employeeName && employeeId === fallbackId) employeeName = fallbackName;
+        if (!employeeName && employeeId) employeeName = nameById.get(employeeId) || '';
+        if (!employeeName && employeeId === 'VEGA-HR-0000') {
+            employeeName = 'Vega Digital IT Solutions';
+        }
+        if (!employeeName && employeeId === 'PENDING') {
+            employeeName = 'Project Damage (Pending)';
+        }
+        return {
+            ...row,
+            employeeId: employeeId || fallbackId,
+            employeeName: employeeName || fallbackName || 'Unknown',
+            daysWorked: row?.daysWorked || 0,
+        };
+    });
+}
+
 async function persistFineAttachmentsList(attachments, folder) {
     if (!Array.isArray(attachments) || attachments.length === 0) return [];
 
@@ -608,6 +670,7 @@ export const addFine = async (req, res) => {
         // If fineAmount is not provided, calculate from components
         const totalFineAmount = parseFloat(fineAmount) || (employeeAmt + companyAmt + serviceChargeAmount);
 
+        const resolvedEmployeeName = String(employeeName || '').trim() || 'Unknown';
         const fineData = {
             fineId,
             // employeeId, // REMOVED
@@ -631,14 +694,15 @@ export const addFine = async (req, res) => {
             projectId: projectId || null,
             projectName: projectName || '',
             engineerName: engineerName || '',
-            // Ensure assignedEmployees exists, even for single fine
-            assignedEmployees: (assignedEmployees && assignedEmployees.length > 0) ? assignedEmployees : [{
-                employeeId,
-                employeeName,
-                daysWorked: 0,
-                // Individual amount = employeeAmount + serviceCharge (for single employee)
-                individualAmount: employeeAmt + serviceChargeAmount
-            }],
+            // Client rows often include only employeeId (handover draft fines). Name is required.
+            assignedEmployees: await assignedEmployeesWithNames(
+                assignedEmployees,
+                {
+                    employeeId,
+                    employeeName: resolvedEmployeeName,
+                    individualAmount: employeeAmt + serviceChargeAmount,
+                },
+            ),
             responsibleFor: responsibleFor || null,
             employeeAmount: employeeAmt, // Store exact employee amount
             companyAmount: companyAmt, // Store exact company amount
