@@ -16,7 +16,10 @@ import { closeLeftUserProfileUpkeep } from "../../utils/leftUserProfileUpkeep.js
 import { collectIncompleteMandatoryProfileItems } from "../../utils/scanIncompleteMandatoryProfiles.js";
 import {
     pendingChangesIncludeLeftUser,
+    pendingChangesIncludeLeftUserReturn,
+    pendingChangesIncludeAttendanceSuspension,
     LEFT_USER_REQUEST_TYPE,
+    ATTENDANCE_SUSPENSION_REQUEST_TYPE,
 } from "../../utils/employeeLeftUserWorkflow.js";
 import { closeStaleProbationChangeTasksFromPendingRows } from "../../utils/sendProbationWorkflowEmail.js";
 import { isAcceptedAssignmentOutcomeNotification } from "../../utils/isAcceptedAssignmentOutcomeNotification.js";
@@ -424,7 +427,11 @@ const filterStaleEmployeeActivationInboxItems = async (activityList = []) => {
     const employeeMongoIds = new Set();
     activityList.forEach((item) => {
         const type = String(item?.type || "").trim();
-        if (type !== "Profile Activation" && type !== LEFT_USER_REQUEST_TYPE) return;
+        if (
+            type !== "Profile Activation" &&
+            type !== LEFT_USER_REQUEST_TYPE &&
+            type !== ATTENDANCE_SUSPENSION_REQUEST_TYPE
+        ) return;
         const idStr = String(item?.id || "");
         if (mongoose.Types.ObjectId.isValid(idStr)) {
             employeeMongoIds.add(idStr);
@@ -443,18 +450,36 @@ const filterStaleEmployeeActivationInboxItems = async (activityList = []) => {
 
     const filtered = activityList.filter((item) => {
         const type = String(item?.type || "").trim();
-        if (type !== "Profile Activation" && type !== LEFT_USER_REQUEST_TYPE) return true;
+        if (
+            type !== "Profile Activation" &&
+            type !== LEFT_USER_REQUEST_TYPE &&
+            type !== ATTENDANCE_SUSPENSION_REQUEST_TYPE
+        ) return true;
 
         const emp = byId.get(String(item.id));
         const status = String(item.status || "").trim();
         const meta = parseActivationExtra3(item.extra3);
 
+        if (type === ATTENDANCE_SUSPENSION_REQUEST_TYPE) {
+            if (status !== "Pending") return false;
+            const stillPending = emp && pendingChangesIncludeAttendanceSuspension(emp.pendingReactivationChanges);
+            if (!stillPending) {
+                if (item.actionId && mongoose.Types.ObjectId.isValid(String(item.actionId))) {
+                    orphanLeftUserActionIds.push(String(item.actionId));
+                }
+                return false;
+            }
+            return true;
+        }
+
         if (type === LEFT_USER_REQUEST_TYPE) {
             if (status !== "Pending") return false;
+            const isLeft = String(emp?.status || "").trim() === "Left User";
             const stillPending =
                 emp &&
-                String(emp.status || "").trim() !== "Left User" &&
-                pendingChangesIncludeLeftUser(emp.pendingReactivationChanges);
+                (isLeft
+                    ? pendingChangesIncludeLeftUserReturn(emp.pendingReactivationChanges)
+                    : pendingChangesIncludeLeftUser(emp.pendingReactivationChanges));
             if (!stillPending) {
                 if (item.actionId && mongoose.Types.ObjectId.isValid(String(item.actionId))) {
                     orphanLeftUserActionIds.push(String(item.actionId));
@@ -468,9 +493,12 @@ const filterStaleEmployeeActivationInboxItems = async (activityList = []) => {
         if (status === "Pending") {
             if (!emp) return false;
             const approval = String(emp.profileApprovalStatus || "").toLowerCase();
-            const hasLeftUser = pendingChangesIncludeLeftUser(emp.pendingReactivationChanges);
-            // Live HR task only while submitted, or Left User still queued for Accept.
-            return approval === "submitted" || hasLeftUser;
+            const hasHrOnlyWork =
+                pendingChangesIncludeLeftUser(emp.pendingReactivationChanges) ||
+                pendingChangesIncludeLeftUserReturn(emp.pendingReactivationChanges) ||
+                pendingChangesIncludeAttendanceSuspension(emp.pendingReactivationChanges);
+            // Live HR task only while submitted, or a work-status change still queued for Accept.
+            return approval === "submitted" || hasHrOnlyWork;
         }
 
         if (status === "On Hold") {
@@ -514,7 +542,7 @@ const filterStaleEmployeeActivationInboxItems = async (activityList = []) => {
             const DashboardAction = (await import("../../models/DashboardAction.js")).default;
             await DashboardAction.deleteMany({
                 _id: { $in: orphanIds },
-                requestType: { $in: [LEFT_USER_REQUEST_TYPE, "Profile Activation"] },
+                requestType: { $in: [LEFT_USER_REQUEST_TYPE, ATTENDANCE_SUSPENSION_REQUEST_TYPE, "Profile Activation"] },
             });
         } catch (err) {
             console.error("[getUserActivityStats] orphan activation inbox cleanup:", err);

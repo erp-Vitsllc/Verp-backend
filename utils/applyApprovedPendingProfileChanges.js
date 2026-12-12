@@ -30,6 +30,7 @@ import {
 import { archiveSupersededBankIfNeeded, bankUpdateTouchesFields } from "./archiveSupersededBankIfNeeded.js";
 import { applyEmployeeLeftUserStatus, isLeftUserStatus } from "./applyEmployeeLeftUserStatus.js";
 import { closeLeftUserDashboardTasks } from "./employeeLeftUserWorkflow.js";
+import { applyHrGatedWorkChange } from "./applyHrGatedWorkChange.js";
 
 /**
  * Applies a subset of pendingReactivationChanges (HR-checked rows during partial hold).
@@ -104,6 +105,11 @@ export async function applyApprovedPendingProfileChanges(employeeId, basicDoc, c
 
     for (const change of changesToApply) {
         const section = String(change?.section || "").toLowerCase();
+        if (await applyHrGatedWorkChange(employeeId, change, {
+            employeeMongoId: updated._id,
+        })) {
+            continue;
+        }
         if (
             ![
                 "medicalinsurance",

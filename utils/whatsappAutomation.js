@@ -17,6 +17,8 @@ export const AUTOMATED_WHATSAPP = Object.freeze({
     vehicleHr: 'verp_vehicle_hr',
     vehicleHrResult: 'verp_vehicle_hr_result',
     taskClosed: 'verp_task_closed',
+    /** {{1}} number, {{2}} contract amount, {{3}} bill amount. */
+    utilityExceed: 'verp_utility_exceed',
     assetForce: 'verp_asset_force',
     assetUnassigned: 'verp_asset_unassigned',
     salarySlip: 'verp_salary_slip',

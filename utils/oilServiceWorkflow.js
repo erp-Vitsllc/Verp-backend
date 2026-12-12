@@ -30,6 +30,10 @@ import {
     commitWorkflowContext,
     getWorkflowContextForService,
 } from './vehicleServiceWorkflowResolve.js';
+import {
+    notifyHrServiceResubmitted,
+    returnShopWorkflowToHr,
+} from './vehicleServiceRejectionReturn.js';
 import { remarkHasGaragePayAccount } from './syncVehicleGarageServiceToZoho.js';
 
 const STAGE_SCHEDULED = 'scheduled_service';
@@ -526,18 +530,62 @@ function assertOilScheduleStepComplete(remark, actionLabel = 'this step') {
     );
 }
 
+async function openOilAdminOfficerGate(asset, service, serviceId, remark, byName) {
+    remark.workflowStage = 'pending_admin_officer';
+    remark.serviceFlow = 'sequential';
+    remark.initiatedByAdminOfficer = false;
+    service.remark = JSON.stringify(remark);
+    const previousStatus = asset.status;
+    asset.activeServiceWorkflow = {
+        serviceRecordId: service._id,
+        stage: 'pending_admin_officer',
+        previousStatus,
+        serviceTypeLabel: 'Oil Service',
+        history: [],
+    };
+    recordOilServiceActivity(asset, service, serviceId, {
+        type: 'service_updated',
+        byName,
+        note: 'Oil service initiated — waiting for Admin Officer review',
+    });
+    persistWorkflowSnapshot(asset);
+    asset.markModified('services');
+    asset.markModified('activeServiceWorkflow');
+    await asset.save();
+
+    const populated = await AssetItem.findById(asset._id)
+        .populate('assignedTo', 'firstName lastName employeeId companyEmail workEmail personalEmail email')
+        .lean();
+    const adminOfficer = await getDepartmentHOD('admincontroller');
+    if (!adminOfficer?._id) return populated;
+    const plate = [populated?.plateEmirate, populated?.plateNumber].filter(Boolean).join(' ').trim();
+    await notifyStakeholders({
+        asset: populated,
+        serviceRecordId: service._id,
+        recipients: [adminOfficer],
+        actionLabel: 'Oil service — Admin Officer review',
+        detailLine: `${byName} initiated an oil service for ${populated?.assetId || ''}${plate ? ` (${plate})` : ''}. Review it, then Schedule can open.`,
+        oilStage: 'admin_officer_review',
+    });
+    return populated;
+}
+
 /**
- * After Initiate Service (Cash): open Schedule + HR together.
- * Bootstraps pending_hr workflow and emails/dashboard-tasks Admin Officer + HR.
+ * After Initiate Service.
+ * Someone other than the Admin Officer waits for that officer first.
+ * The Admin Officer goes straight to HR (cash) or Schedule (warranty).
  */
-export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName = 'User' } = {}) {
+export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName = 'User', initiatorIsAdminOfficer = false } = {}) {
     const service = asset.services?.id?.(serviceId);
     if (!service || String(service.serviceType || '').trim() !== 'Oil Service') return null;
 
     const remark = parseOilServiceRemark(service);
-    if (!isOilServiceCashPayment(remark)) return null;
     if (!String(remark.oilServiceInitiatedAt || '').trim()) return null;
     if (String(remark.hrScheduleApprovedAt || '').trim()) return null;
+    if (!isOilServiceCashPayment(remark)) {
+        if (initiatorIsAdminOfficer) return null;
+        return openOilAdminOfficerGate(asset, service, serviceId, remark, byName);
+    }
 
     const existingWf = asset.activeServiceWorkflow;
     const alreadyBootstrapped =
@@ -550,7 +598,10 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
         return null;
     }
 
-    remark.workflowStage = STAGE_PENDING_HR;
+    const startStage = initiatorIsAdminOfficer ? STAGE_PENDING_HR : 'pending_admin_officer';
+    remark.workflowStage = startStage;
+    remark.serviceFlow = 'sequential';
+    remark.initiatedByAdminOfficer = Boolean(initiatorIsAdminOfficer);
     remark.oilScheduleHrOpenedAt = remark.oilScheduleHrOpenedAt || new Date().toISOString();
     service.remark = JSON.stringify(remark);
 
@@ -558,7 +609,7 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
         const previousStatus = asset.status;
         asset.activeServiceWorkflow = {
             serviceRecordId: service._id,
-            stage: STAGE_PENDING_HR,
+            stage: startStage,
             previousStatus,
             serviceTypeLabel: 'Oil Service',
             scheduledServiceDate: null,
@@ -573,7 +624,9 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
         recordOilServiceActivity(asset, service, service._id, {
             type: 'service_updated',
             byName,
-            note: 'Oil service initiated — Schedule and HR Approval open together',
+            note: initiatorIsAdminOfficer
+                ? 'Oil service initiated by Admin Officer — HR Approval is open'
+                : 'Oil service initiated — waiting for Admin Officer review',
         });
     } else if (!existingWf.oilScheduleHrNotifiedAt) {
         asset.activeServiceWorkflow.oilScheduleHrNotifiedAt = new Date();
@@ -593,22 +646,25 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
         .lean();
     const hr = await getDepartmentHOD('hr');
     const adminOfficer = await getDepartmentHOD('admincontroller');
-    if (!hr?._id) {
-        console.warn('[OilService] No HR flowchart assignee — skipping Schedule/HR open notify.');
+    const nextPerson = initiatorIsAdminOfficer ? hr : adminOfficer;
+    if (!nextPerson?._id) {
+        console.warn('[OilService] No flowchart assignee for the next oil step — notification skipped.');
         return populated;
     }
 
     const plate = [populated?.plateEmirate, populated?.plateNumber].filter(Boolean).join(' ').trim();
-    const detailLine = `${byName} initiated an oil service for ${populated?.assetId || ''}${plate ? ` (${plate})` : ''
-        }. Schedule/Reschedule (Admin) and HR Approval are open together — Admin may change dates anytime; HR approves once.`;
+    const vehicleLabel = `${populated?.assetId || ''}${plate ? ` (${plate})` : ''}`;
+    const detailLine = initiatorIsAdminOfficer
+        ? `${byName} initiated an oil service for ${vehicleLabel}. HR Approval is open.`
+        : `${byName} initiated an oil service for ${vehicleLabel}. Admin Officer must review it before HR.`;
 
     await notifyStakeholders({
         asset: populated,
         serviceRecordId: service._id,
-        recipients: [adminOfficer, hr].filter(Boolean),
-        actionLabel: 'Oil service — Schedule & HR Approval',
+        recipients: [nextPerson],
+        actionLabel: initiatorIsAdminOfficer ? 'Oil service — HR Approval' : 'Oil service — Admin Officer review',
         detailLine,
-        oilStage: 'schedule_hr_open',
+        oilStage: initiatorIsAdminOfficer ? 'hr_approval' : 'admin_officer_review',
     });
 
     return populated;
@@ -747,16 +803,20 @@ export async function userMayEditOilServiceDates(reqUser, asset, serviceId) {
     }
 
     const stage = String(wf.stage || '').toLowerCase();
+    // Cash: garage opens after Accounts approves the quotation. Warranty waits out the Admin Officer gate.
+    if (stage === 'pending_admin_officer') return false;
+    if (isOilServiceCashPayment(remark) && stage !== 'rejected') {
+        if (!String(remark.accountsQuoteApprovedAt || '').trim()) return false;
+    }
     // Admin Officer may schedule/reschedule anytime until Complete Service / billed.
     if (
         stage === STAGE_COMPLETE ||
         stage === STAGE_PENDING_ACCOUNTS ||
-        stage === STAGE_BILLED ||
-        stage === 'rejected'
+        stage === STAGE_BILLED
     ) {
         return false;
     }
-    if (stage !== STAGE_SCHEDULED && stage !== STAGE_PENDING_HR) return false;
+    if (stage !== STAGE_SCHEDULED && stage !== STAGE_PENDING_HR && stage !== 'rejected') return false;
 
     // Same roles as shop Schedule: Admin / Admin Officer / Asset Controller / super user
     if (await actorMayAdminScheduleShopService(reqUser)) return true;
@@ -1358,6 +1418,7 @@ function oilPendingStageForRecipient(oilStage, isAdmin) {
     if (s === 'accounts_quote') return 'Accounts Approve';
     if (s === 'accounts_payment') return 'Make Payment';
     if (s === 'hr_approval') return 'HR Approval';
+    if (s === 'admin_officer_review') return 'Admin Officer';
     if (s === 'service_due') return 'Created';
     if (s === 'complete_due' || s === 'overdue') return 'Complete Service';
     return isAdmin ? 'Created' : 'Created';
@@ -2629,6 +2690,7 @@ export async function updateOilServiceDates(
     const initiated =
         reqStatus === 'submitted' || Boolean(String(remark.oilServiceInitiatedAt || '').trim());
     const hasOilWorkflow = Boolean(wf && isOilServiceWorkflowRecord(wf, service));
+    let reopenRejectedOil = false;
 
     // Pre-submit (often warranty): allow Admin to persist garage/dates before submit-request.
     if (!hasOilWorkflow) {
@@ -2640,12 +2702,13 @@ export async function updateOilServiceDates(
         if (
             stage === STAGE_COMPLETE ||
             stage === STAGE_PENDING_ACCOUNTS ||
-            stage === STAGE_BILLED ||
-            stage === 'rejected'
+            stage === STAGE_BILLED
         ) {
             throw new Error('Schedule cannot be updated after the service is complete.');
         }
-        if (stage !== STAGE_SCHEDULED && stage !== STAGE_PENDING_HR) {
+        if (stage === 'rejected') {
+            reopenRejectedOil = true;
+        } else if (stage !== STAGE_SCHEDULED && stage !== STAGE_PENDING_HR) {
             throw new Error('Service schedule can only be updated before Complete Service.');
         }
     }
@@ -2653,6 +2716,9 @@ export async function updateOilServiceDates(
     const prevStart = remark.serviceStartDate || '';
     const prevEnd = remark.serviceEndDate || '';
     const actorName = await getRequesterName(reqUser);
+    if (reopenRejectedOil && wf) {
+        returnShopWorkflowToHr(wf, actorName);
+    }
 
     if (serviceStartDate) {
         remark.serviceStartDate = serviceStartDate;
@@ -2847,6 +2913,14 @@ export async function updateOilServiceDates(
     }
     asset.markModified('services');
     await asset.save();
+
+    if (reopenRejectedOil) {
+        await notifyHrServiceResubmitted(asset, {
+            serviceRecordId: serviceId,
+            serviceType: 'Oil Service',
+            actorName,
+        });
+    }
 
     // Reschedule: formal scheduled letter when Admin updates Schedule after first Done.
     if (scheduleAlreadySubmitted && isOilScheduleFieldsComplete(remark)) {

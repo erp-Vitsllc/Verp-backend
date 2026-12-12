@@ -10,7 +10,9 @@ import {
 import { isUserAdministrator } from "../../services/permissionService.js";
 import { isJwtSystemSuperUser } from "../../utils/systemSuperUser.js";
 import { resolveEmployeeProfileStatusWrite } from "../../utils/employeeProfileStatusLock.js";
-import { isLeftUserStatus } from "../../utils/applyEmployeeLeftUserStatus.js";
+import { applyEmployeeReturnFromLeftUser, isLeftUserStatus } from "../../utils/applyEmployeeLeftUserStatus.js";
+import { queueLeftUserReturnForHr } from "../../utils/employeeLeftUserWorkflow.js";
+import { canRequestLeftUserChange } from "../../utils/workDetailsHrAccess.js";
 import { closePendingProbationChangeTasks } from "../../utils/sendProbationWorkflowEmail.js";
 import { resolveStoredStaffType } from "../../utils/workLocationHelpers.js";
 import { isRequestUserDesignatedFlowchartHr } from "../../utils/isDesignatedFlowchartHr.js";
@@ -98,7 +100,6 @@ export const updateWorkDetails = async (req, res) => {
         if (isLeftUserStatus(employee.status)) {
             const nextStatus = updatePayload.status ?? employee.status;
             const isProbationReactivation =
-                isPortalAdmin &&
                 nextStatus === "Probation" &&
                 Object.keys(updatePayload).every((key) =>
                     ["status", "probationPeriod", "dateOfJoining"].includes(key),
@@ -106,9 +107,40 @@ export const updateWorkDetails = async (req, res) => {
 
             if (!isProbationReactivation) {
                 return res.status(403).json({
-                    message: "Left User profiles are read-only. Only admin reactivation to Probation is allowed.",
+                    message: "Left User profiles are read-only. A return to Probation is sent to HR and applies only after HR approval.",
                 });
             }
+
+            if (!isFlowchartHr) {
+                if (!(await canRequestLeftUserChange(req))) {
+                    return res.status(403).json({
+                        message: "Work Details edit is required to update Left User status.",
+                    });
+                }
+                await queueLeftUserReturnForHr({ req, employee });
+                return res.status(200).json({
+                    message: "Return from Left User queued for HR approval. Status stays Left User until HR accepts.",
+                    queuedForHrApproval: true,
+                    employeePatch: {},
+                });
+            }
+
+            const leftUserDoc = await EmployeeBasic.findById(employee._id);
+            if (!leftUserDoc) {
+                return res.status(404).json({ message: "Employee not found" });
+            }
+            await applyEmployeeReturnFromLeftUser(leftUserDoc);
+            return res.status(200).json({
+                message: "Employee returned to Probation.",
+                queuedForHrApproval: false,
+                employeePatch: { status: "Probation", probationPeriod: 6 },
+            });
+        }
+
+        if (updatePayload.status !== undefined && isLeftUserStatus(updatePayload.status)) {
+            return res.status(400).json({
+                message: "Set Left User from Work Status. It is added only after HR approval.",
+            });
         }
 
         if (updatePayload.status !== undefined) {

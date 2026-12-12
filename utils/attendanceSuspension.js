@@ -1,3 +1,5 @@
+import EmployeeBasic from "../models/EmployeeBasic.js";
+
 function shiftDateKey(dateKey, deltaDays) {
     const [year, month, day] = String(dateKey).split('-').map(Number);
     const dt = new Date(Date.UTC(year, month - 1, day + deltaDays, 12, 0, 0));
@@ -85,4 +87,42 @@ export function overlaySuspendedAttendance(records, employee, from, to) {
         if (!covered.has(day)) next.push(suspendedAttendanceView(employee, day));
     }
     return next;
+}
+
+export function emptyAttendanceSuspension() {
+    return {
+        mode: "",
+        fromDate: "",
+        untilDate: "",
+        description: "",
+        suspendedAt: null,
+        suspendedByName: "",
+        attachments: [],
+    };
+}
+
+/** Write a queued attendance suspension after Flowchart HR approves it. */
+export async function applyQueuedAttendanceSuspension(employeeId, proposedData) {
+    const status = String(proposedData?.attendanceAccountStatus || "").trim().toLowerCase() === "suspended"
+        ? "suspended"
+        : "active";
+    const source = proposedData?.attendanceSuspension || {};
+    const attendanceSuspension = status === "suspended"
+        ? {
+            mode: String(source.mode || "").trim().toLowerCase() === "permanent" ? "permanent" : "range",
+            fromDate: String(source.fromDate || "").trim(),
+            untilDate: String(source.mode || "").trim().toLowerCase() === "permanent"
+                ? ""
+                : String(source.untilDate || "").trim(),
+            description: String(source.description || "").trim(),
+            suspendedAt: source.suspendedAt || new Date(),
+            suspendedByName: String(source.suspendedByName || "").trim(),
+            attachments: Array.isArray(source.attachments) ? source.attachments : [],
+        }
+        : emptyAttendanceSuspension();
+
+    await EmployeeBasic.updateOne(
+        { employeeId },
+        { $set: { attendanceAccountStatus: status, attendanceSuspension } },
+    );
 }

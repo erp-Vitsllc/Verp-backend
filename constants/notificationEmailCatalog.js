@@ -107,10 +107,18 @@ export const NOTIFICATION_EMAIL_CATALOG = [
                     row({
                         key: 'hrm.employees.left_user',
                         label: 'Left user request',
-                        hint: 'Employee marked Left User, pending HR.',
+                        hint: 'Employee marked Left User, or returned from Left User, pending HR.',
                         detail: detail('Left User Request'),
                         types: ['Left User Request'],
                         emailTypes: ['LeftUserRequest'],
+                    }),
+                    row({
+                        key: 'hrm.employees.attendance_suspension',
+                        label: 'Attendance suspension',
+                        hint: 'Attendance suspend or activate, pending HR.',
+                        detail: detail('Attendance Suspension Request'),
+                        types: ['Attendance Suspension Request'],
+                        emailTypes: ['AttendanceSuspensionRequest'],
                     }),
                     row({
                         key: 'hrm.employees.notice_request',
@@ -661,6 +669,14 @@ export const NOTIFICATION_EMAIL_CATALOG = [
                         types: ['Employee Utility Request'],
                         emailTypes: ['EmployeeUtilityRequest'],
                     }),
+                    row({
+                        key: 'hrm.utility.contract_exceed',
+                        label: 'Utility number over contract',
+                        hint: 'WhatsApp when a number’s bill is over its contract amount.',
+                        detail: 'WhatsApp to the employee on that number: you used more than the contract amount, please check it. Sent when the bill is saved over the contract. Accounts and HR emails still go.',
+                        types: [],
+                        emailTypes: ['UtilityContractExceed'],
+                    }),
                 ],
             },
         ],
@@ -736,6 +752,7 @@ export const WHATSAPP_PERMISSION_PAGE_KEYS = [
     'hrm.tools.monthly_report',
     'hrm.vehicle.handover',
     'hrm.salary.slip',
+    'hrm.utility.contract_exceed',
 ];
 
 export function flattenWhatsAppPermissionPageCatalog() {

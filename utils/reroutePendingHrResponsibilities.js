@@ -17,6 +17,7 @@ export const HR_DASHBOARD_REQUEST_TYPES = [
     "Loan",
     "Notice Request",
     "Left User Request",
+    "Attendance Suspension Request",
     "Vehicle Service Request",
     "Vehicle Profile Activation",
     "Vehicle Disposition Request",

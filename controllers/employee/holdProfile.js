@@ -6,6 +6,8 @@ import { sendProfileActivationHoldEmail } from "../../utils/sendProfileActivatio
 import { resolveProfileActivationSubmitterEmployee } from "../../utils/resolveProfileActivationSubmitterEmployee.js";
 import { applyApprovedPendingProfileChanges } from "../../utils/applyApprovedPendingProfileChanges.js";
 import { isEmployeeProfileActivationDesignatedHr } from "../../utils/isEmployeeProfileActivationDesignatedHr.js";
+import { isRequestUserDesignatedFlowchartHr } from "../../utils/isDesignatedFlowchartHr.js";
+import { isHrOnlyWorkChange } from "../../utils/employeeLeftUserWorkflow.js";
 import {
     pendingEntryIncludedInSubmittedCards,
     resolveLatestActivationSubmissionLabels,
@@ -121,6 +123,13 @@ export const holdProfile = async (req, res) => {
             const changesPlain = approvedEntries.map(({ sub }) =>
                 typeof sub?.toObject === "function" ? sub.toObject() : { ...(sub || {}) },
             );
+            const holdsHrOnlyWorkChange = changesPlain.some((change) => isHrOnlyWorkChange(change));
+            if (holdsHrOnlyWorkChange && !(await isRequestUserDesignatedFlowchartHr(req))) {
+                return res.status(403).json({
+                    message:
+                        "Only Flowchart HR can approve attendance suspension and Left User. The request stays queued for HR.",
+                });
+            }
             await applyApprovedPendingProfileChanges(employeeId, doc, changesPlain);
 
             const approvedMongoIdSet = new Set(

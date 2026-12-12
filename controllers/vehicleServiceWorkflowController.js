@@ -12,6 +12,7 @@ import { applyVehicleServiceNotificationCopy } from '../utils/vehicleServiceNoti
 import { resolveEmployeeEmail } from '../utils/resolveEmployeeEmail.js';
 import { isUserAdministrator } from '../services/permissionService.js';
 import { isJwtSystemSuperUser } from '../utils/systemSuperUser.js';
+import { userIsFlowchartAdminOfficerEmployeeOnly } from '../utils/assetApprovalHelpers.js';
 import { isVehicleSold, SOLD_VEHICLE_LOCKED_MESSAGE } from '../utils/vehicleSoldGate.js';
 import {
     actorMayManageOilService,
@@ -28,9 +29,9 @@ import {
     isTireChangeWorkflow,
     notifyTireChangeAccountsHoldToAdmin,
     appendTireChangeActivity,
-    ensureTireChangeRejectionReturnTask,
     TIRE_CHANGE_STAGE,
 } from '../utils/tireChangeWorkflow.js';
+import { notifyVehicleServiceRejectionReturn } from '../utils/vehicleServiceRejectionReturn.js';
 import {
     advanceMechanicalWorkAfterAccountsApprove,
     advanceMechanicalWorkAfterHrApprove,
@@ -1063,21 +1064,38 @@ export async function maybeStartVehicleServiceWorkflow(asset, { serviceRecordId,
             asset.markModified('services');
         }
 
+        const creatorIsAdminOfficer = req
+            ? await userIsFlowchartAdminOfficerEmployeeOnly(req).catch(() => false)
+            : false;
         const hr = accidentOtherParty ? null : await resolveAssigneeForStage(STAGE.HR);
-        if (!accidentOtherParty && !hr?._id) {
-            console.warn('[VehicleServiceWorkflow] No Flowchart HR — workflow not started');
+        const adminOfficer = await getDepartmentHOD('admincontroller');
+        const firstAssignee = accidentOtherParty ? null : creatorIsAdminOfficer ? hr : adminOfficer;
+        if (!accidentOtherParty && !firstAssignee?._id) {
+            console.warn('[VehicleServiceWorkflow] No flowchart assignee for the first step — workflow not started');
             return;
         }
 
-        const adminOfficer = await getDepartmentHOD('admincontroller');
 
         const populated = await AssetItem.findById(asset._id).populate('assignedTo', 'firstName lastName employeeId').lean();
         const subjectEmp = populated?.assignedTo || null;
 
-        const startStage = accidentOtherParty ? ACCIDENT_REPAIR_STAGE.ADMIN_OFFICER : STAGE.HR;
+        const startStage = accidentOtherParty
+            ? ACCIDENT_REPAIR_STAGE.ADMIN_OFFICER
+            : creatorIsAdminOfficer
+              ? STAGE.HR
+              : 'pending_admin_officer';
         const startNote = accidentOtherParty
             ? `Service logged: ${serviceType} — other party damage (Schedule only; HR and Accounts approval not required)`
-            : `Service logged: ${serviceType} — Schedule and HR Approval open together`;
+            : creatorIsAdminOfficer
+              ? `Service logged: ${serviceType} — sent to HR Approval`
+              : `Service logged: ${serviceType} — waiting for Admin Officer review`;
+        if (serviceSub && !accidentOtherParty) {
+            startRemark.serviceFlow = 'sequential';
+            startRemark.initiatedByAdminOfficer = Boolean(creatorIsAdminOfficer);
+            startRemark.workflowStage = startStage;
+            serviceSub.remark = JSON.stringify(startRemark);
+            asset.markModified('services');
+        }
 
         asset.activeServiceWorkflow = {
             serviceRecordId,
@@ -1105,39 +1123,33 @@ export async function maybeStartVehicleServiceWorkflow(asset, { serviceRecordId,
             serviceRecordId
         });
 
-        const isShopQuoteService = [
-            'Tire Change',
-            'Mechanical Work',
-            'Body Work',
-            'Accident Repair',
-        ].includes(String(serviceType || '').trim());
         const detailsPath = vehicleServiceDetailsPath(asset._id, serviceRecordId, serviceType);
 
-        if (hr?._id) {
-            const hrCopy = await applyVehicleServiceNotificationCopy({
-                recipient: hr,
+        if (firstAssignee?._id) {
+            const firstCopy = await applyVehicleServiceNotificationCopy({
+                recipient: firstAssignee,
                 serviceType: serviceType || 'Service',
-                pendingStage: 'HR Approval',
+                pendingStage: creatorIsAdminOfficer ? 'HR Approval' : 'Admin Officer',
             });
             await syncDashboardAction({
                 requestId: asset._id,
                 requestType: 'Vehicle Service Request',
                 status: 'Pending',
-                assignedTo: hr._id,
+                assignedTo: firstAssignee._id,
                 subjectEmployee: subjectEmp,
                 subjectName: asset.name || asset.assetId || 'Vehicle',
                 requestedByName: requesterName,
-                extra1: hrCopy.extra1,
-                extra2: hrCopy.extra2,
+                extra1: firstCopy.extra1,
+                extra2: firstCopy.extra2,
                 extra3: vehicleServiceDashboardMeta(asset, serviceRecordId, serviceType),
             });
 
             await sendWorkflowEmailWithConsole({
-                recipient: hr,
+                recipient: firstAssignee,
                 asset,
-                stageLabel: hrCopy.stageLabel,
-                actionLabel: hrCopy.actionLabel,
-                detailLine: hrCopy.detailLine,
+                stageLabel: firstCopy.stageLabel,
+                actionLabel: firstCopy.actionLabel,
+                detailLine: firstCopy.detailLine,
                 linkPath: detailsPath,
             });
         }
@@ -1257,6 +1269,114 @@ export async function maybeStartCarWashWorkflow(asset, { serviceRecordId, req })
     } catch (e) {
         console.error('[CarWashWorkflow] start failed:', e);
     }
+}
+
+/** Send a rejected step back to the previous person: email, bell, and task assignee. */
+async function returnWorkflowToPreviousStep(asset, { fromStage, actorName, comment }) {
+    const from = String(fromStage || '').toLowerCase();
+    const wf = asset.activeServiceWorkflow;
+    if (!wf) return { handled: false };
+    const service = wf.serviceRecordId ? asset.services?.id?.(wf.serviceRecordId) : null;
+    const remark = parseRemarkMeta(service?.remark);
+    const workFinished = String(remark.vehicleServiceCompleted || '').toLowerCase() === 'live'
+        || Boolean(String(remark.vehicleServiceCompletedAt || '').trim());
+
+    let nextStage = '';
+    let role = '';
+    let pendingStage = '';
+    let message = '';
+    if (from === STAGE.HR || from === 'pending_hr') {
+        nextStage = 'pending_admin_officer';
+        role = 'admincontroller';
+        pendingStage = 'Admin Officer';
+        message = 'Rejected — returned to Admin Officer';
+        delete remark.hrApprovedAt;
+        delete remark.hrApprovedByName;
+        delete remark.hrScheduleApprovedAt;
+        delete remark.hrScheduleApprovedByName;
+        delete remark.hrReviewApprovedAt;
+        delete remark.hrReviewApprovedByName;
+        delete remark.hrOnServiceApprovedAt;
+        delete remark.hrOnServiceApprovedByName;
+        delete remark.adminOfficerAcceptedAt;
+        delete remark.adminOfficerAcceptedByName;
+    } else if ((from === STAGE.ACCOUNTS || from === 'pending_accounts') && !workFinished) {
+        nextStage = STAGE.HR;
+        role = 'hr';
+        pendingStage = 'HR Approval';
+        message = 'Rejected — returned to HR';
+        delete remark.accountsQuoteApprovedAt;
+        delete remark.accountsQuoteApprovedByName;
+        delete remark.accountsGarageApprovedAt;
+        delete remark.accountsGarageApprovedByName;
+        delete remark.accountsApprovedAt;
+        delete remark.hrApprovedAt;
+        delete remark.hrApprovedByName;
+        delete remark.hrScheduleApprovedAt;
+        delete remark.hrScheduleApprovedByName;
+        delete remark.hrReviewApprovedAt;
+        delete remark.hrReviewApprovedByName;
+    } else if (from === STAGE.SCHEDULED || from === 'scheduled' || from === 'scheduled_service') {
+        const isOil = String(service?.serviceType || wf.serviceTypeLabel || '').trim() === 'Oil Service';
+        nextStage = isOil ? STAGE.SCHEDULED : STAGE.ACCOUNTS;
+        role = 'accounts';
+        pendingStage = 'Accounts Approve';
+        message = 'Rejected — returned to Accounts';
+        delete remark.accountsQuoteApprovedAt;
+        delete remark.accountsQuoteApprovedByName;
+        delete remark.accountsGarageApprovedAt;
+        delete remark.accountsGarageApprovedByName;
+        delete remark.accountsApprovedAt;
+    } else {
+        return { handled: false };
+    }
+
+    remark.workflowStage = nextStage;
+    remark.workflowReturnNote = String(comment || '').trim();
+    if (service) {
+        service.remark = JSON.stringify(remark);
+        asset.markModified('services');
+    }
+    wf.stage = nextStage;
+    await pushWorkflowHistory(asset, {
+        stage: from,
+        action: 'reject',
+        note: comment || message,
+        byName: actorName,
+    });
+
+    const recipient = await getDepartmentHOD(role);
+    if (recipient?._id) {
+        const copy = await applyVehicleServiceNotificationCopy({
+            recipient,
+            serviceType: wf.serviceTypeLabel || service?.serviceType || 'Service',
+            pendingStage,
+        });
+        await syncDashboardAction({
+            requestId: asset._id,
+            requestType: 'Vehicle Service Request',
+            status: 'Pending',
+            assignedTo: recipient._id,
+            subjectEmployee: asset.assignedTo,
+            requestedByName: actorName,
+            extra1: copy.extra1,
+            extra2: comment ? `${copy.extra2} ${comment}`.trim() : copy.extra2,
+            extra3: vehicleServiceDashboardMetaForWorkflow(asset, wf),
+        });
+        await sendWorkflowEmailWithConsole({
+            recipient,
+            asset,
+            stageLabel: pendingStage,
+            actionLabel: message,
+            detailLine: comment ? `${message}. ${comment}` : message,
+            linkPath: vehicleServiceDetailsPathForWorkflow(asset, wf),
+        });
+    }
+
+    persistWorkflowSnapshotToServiceSubdoc(asset);
+    asset.markModified('activeServiceWorkflow');
+    await asset.save();
+    return { handled: true, message };
 }
 
 /**
@@ -1423,6 +1543,79 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             if (!oilBypass) {
                 return res.status(400).json({
                     message: 'Digital signature is required. Please add your signature in profile before approval.',
+                });
+            }
+        }
+
+        if (action === 'approve' && stage === 'pending_admin_officer') {
+            const gateService = wf.serviceRecordId ? asset.services?.id?.(wf.serviceRecordId) : null;
+            const gateRemark = parseRemarkMeta(gateService?.remark);
+            const gateIsSequential = gateRemark.serviceFlow === 'sequential';
+            const gateOtherParty = gateService && isAccidentOtherParty(gateRemark);
+            if (gateIsSequential && !gateOtherParty) {
+                gateRemark.adminOfficerAcceptedAt = new Date().toISOString();
+                gateRemark.adminOfficerAcceptedByName = actorName;
+                gateRemark.workflowStage = STAGE.HR;
+                gateRemark.workflowReturnNote = '';
+                const warranty = String(gateRemark.amountMode || '').toLowerCase() === 'warranty'
+                    || gateRemark.hrApprovalNotRequired === true;
+                const nextStage = warranty ? 'pending_hr' : STAGE.HR;
+                gateRemark.workflowStage = nextStage;
+                if (gateService) {
+                    gateService.remark = JSON.stringify(gateRemark);
+                    asset.markModified('services');
+                }
+                asset.activeServiceWorkflow.stage = nextStage;
+                await pushWorkflowHistory(asset, {
+                    stage: 'pending_admin_officer',
+                    action: 'approve',
+                    note: comment || (warranty ? 'Admin Officer accepted — Schedule is open' : 'Admin Officer accepted — sent to HR'),
+                    byName: actorName,
+                    bySignatureUrl: actorSignatureUrl,
+                });
+                if (!warranty) {
+                    const hrAssignee = await resolveAssigneeForStage(STAGE.HR);
+                    if (hrAssignee?._id) {
+                        const hrCopy = await applyVehicleServiceNotificationCopy({
+                            recipient: hrAssignee,
+                            serviceType: wf.serviceTypeLabel || gateService?.serviceType || 'Service',
+                            pendingStage: 'HR Approval',
+                        });
+                        await syncDashboardAction({
+                            requestId: asset._id,
+                            requestType: 'Vehicle Service Request',
+                            status: 'Pending',
+                            assignedTo: hrAssignee._id,
+                            subjectEmployee: asset.assignedTo,
+                            requestedByName: actorName,
+                            extra1: hrCopy.extra1,
+                            extra2: hrCopy.extra2,
+                            extra3: vehicleServiceDashboardMetaForWorkflow(asset, wf),
+                        });
+                        await sendWorkflowEmailWithConsole({
+                            recipient: hrAssignee,
+                            asset,
+                            stageLabel: 'HR Approval',
+                            actionLabel: 'Admin Officer sent this service to HR',
+                            detailLine: comment
+                                ? `Admin Officer accepted the request. ${comment}`
+                                : 'Admin Officer accepted the request. HR Approval is open.',
+                            linkPath: vehicleServiceDetailsPathForWorkflow(asset, wf),
+                        });
+                    }
+                }
+                persistWorkflowSnapshotToServiceSubdoc(asset);
+                asset.markModified('activeServiceWorkflow');
+                await asset.save();
+                const gateFresh = await AssetItem.findById(asset._id).populate(
+                    'assignedTo',
+                    'firstName lastName employeeId',
+                );
+                return res.json({
+                    message: warranty
+                        ? 'Accepted — Schedule and Reschedule is open'
+                        : 'Accepted — sent to HR Approval',
+                    asset: gateFresh,
                 });
             }
         }
@@ -1699,6 +1892,22 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
         }
 
         if (action === 'reject') {
+            try {
+                const returned = await returnWorkflowToPreviousStep(asset, {
+                    fromStage: stage,
+                    actorName,
+                    comment: comment || '',
+                });
+                if (returned?.handled) {
+                    const returnedFresh = await AssetItem.findById(asset._id).populate(
+                        'assignedTo',
+                        'firstName lastName employeeId',
+                    );
+                    return res.json({ message: returned.message, asset: returnedFresh });
+                }
+            } catch (returnErr) {
+                console.error('[VehicleServiceWorkflow] return to previous step failed:', returnErr);
+            }
             if (assignee?._id) {
                 await syncDashboardAction({
                     requestId: asset._id,
@@ -1728,42 +1937,12 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             persistWorkflowSnapshotToServiceSubdoc(asset);
             await asset.save();
             try {
-                const serviceSub = asset.services?.id?.(wf.serviceRecordId);
-                const requesterId = serviceSub?.requestedBy || null;
-                if (requesterId) {
-                    const requester = await EmployeeBasic.findById(requesterId).select('firstName lastName employeeId companyEmail workEmail personalEmail email').lean();
-                    if (requester) {
-                        await sendWorkflowEmailWithConsole({
-                            recipient: requester,
-                            asset,
-                            stageLabel: 'Service request rejected',
-                            actionLabel: 'Vehicle service rejected',
-                            detailLine: `Your service request was rejected at ${STAGE_LABEL[stage] || stage}. Reason: ${comment || 'No reason provided'}. You can edit and re-submit.`,
-                            linkPath: vehicleServiceDetailsPathForWorkflow(asset, wf),
-                        });
-                        if (isTireChangeWorkflow(wf, serviceSub)) {
-                            await ensureTireChangeRejectionReturnTask(asset, {
-                                actorName,
-                                comment: comment || '',
-                                stageLabel: STAGE_LABEL[stage] || stage,
-                            });
-                        } else {
-                            await syncDashboardAction({
-                                requestId: asset._id,
-                                requestType: 'Vehicle Service Request',
-                                status: 'Rejected',
-                                assignedTo: requester._id,
-                                actionedBy: (await resolveActorEmployee(req.user))?._id,
-                                comment: comment || 'Rejected',
-                                subjectEmployee: asset.assignedTo,
-                                requestedByName: actorName,
-                                extra1: `${asset.assetId} — ${wf.serviceTypeLabel || 'Service'}`,
-                                extra2: `Rejected at ${STAGE_LABEL[stage] || stage}`,
-                                extra3: vehicleServiceDashboardMetaForWorkflow(asset, wf),
-                            });
-                        }
-                    }
-                }
+                await notifyVehicleServiceRejectionReturn(asset, {
+                    actorName,
+                    comment: comment || '',
+                    stageLabel: STAGE_LABEL[stage] || stage,
+                    emailOnExisting: true,
+                });
             } catch (notifyErr) {
                 console.error('[VehicleServiceWorkflow] reject notify requester failed:', notifyErr);
             }
@@ -2864,6 +3043,22 @@ export const respondVehicleServiceScheduledPeriod = async (req, res) => {
             return res.json({ message: 'Scheduled service cancelled and vehicle status restored.', asset: doneFresh });
         }
         if (action === 'reject') {
+            try {
+                const returned = await returnWorkflowToPreviousStep(asset, {
+                    fromStage: wf.stage || STAGE.SCHEDULED,
+                    actorName,
+                    comment: String(comment || 'Rejected in scheduled period').trim(),
+                });
+                if (returned?.handled) {
+                    const returnedFresh = await AssetItem.findById(asset._id).populate(
+                        'assignedTo',
+                        'firstName lastName employeeId',
+                    );
+                    return res.json({ message: returned.message, asset: returnedFresh });
+                }
+            } catch (returnErr) {
+                console.error('[VehicleServiceWorkflow] scheduled return failed:', returnErr);
+            }
             asset.status = resolveStatusAfterService(asset, wf);
             wf.stage = STAGE.REJECTED;
             await pushWorkflowHistory(asset, {
@@ -2884,16 +3079,15 @@ export const respondVehicleServiceScheduledPeriod = async (req, res) => {
             });
             persistWorkflowSnapshotToServiceSubdoc(asset);
             await asset.save();
-            if (isTireChangeWorkflow(wf, asset.services?.id?.(serviceRecordId))) {
-                try {
-                    await ensureTireChangeRejectionReturnTask(asset, {
-                        actorName,
-                        comment: comment || '',
-                        stageLabel: 'Scheduled service',
-                    });
-                } catch (returnTaskErr) {
-                    console.error('[VehicleServiceWorkflow] tire change return task failed:', returnTaskErr);
-                }
+            try {
+                await notifyVehicleServiceRejectionReturn(asset, {
+                    actorName,
+                    comment: comment || '',
+                    stageLabel: 'Scheduled service',
+                    emailOnExisting: true,
+                });
+            } catch (returnTaskErr) {
+                console.error('[VehicleServiceWorkflow] rejection return notify failed:', returnTaskErr);
             }
             const doneFresh = await AssetItem.findById(asset._id).populate('assignedTo', 'firstName lastName employeeId');
             return res.json({ message: 'Scheduled service rejected and vehicle status restored.', asset: doneFresh });

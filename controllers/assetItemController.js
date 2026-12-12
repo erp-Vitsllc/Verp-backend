@@ -15200,6 +15200,7 @@ export const updateAssetServiceDraft = async (req, res) => {
                         if (freshForBootstrap) {
                             await bootstrapOilCashAfterInitiate(freshForBootstrap, serviceId, {
                                 byName: creatorName,
+                                initiatorIsAdminOfficer: creatorIsAdminOfficer,
                             });
                             asset.activeServiceWorkflow = freshForBootstrap.activeServiceWorkflow;
                             asset.services = freshForBootstrap.services;

@@ -9,6 +9,7 @@ import {
 } from "../../utils/employeeProfileNotificationMessages.js";
 import { isEmployeeProfileActivationDesignatedHr } from "../../utils/isEmployeeProfileActivationDesignatedHr.js";
 import {
+    closeAttendanceSuspensionDashboardTasks,
     closeLeftUserDashboardTasks,
 } from "../../utils/employeeLeftUserWorkflow.js";
 import { resolveEmployeeProfileStatusWrite } from "../../utils/employeeProfileStatusLock.js";
@@ -159,6 +160,12 @@ export const rejectProfile = async (req, res) => {
         // Always clear Left User Request tasks for this employee (queue is emptied on reject).
         try {
             await closeLeftUserDashboardTasks({
+                employeeMongoId: updated._id,
+                status: "Rejected",
+                actionedBy: req.user?.employeeObjectId || req.user?._id,
+                comment: reason || "",
+            });
+            await closeAttendanceSuspensionDashboardTasks({
                 employeeMongoId: updated._id,
                 status: "Rejected",
                 actionedBy: req.user?.employeeObjectId || req.user?._id,

@@ -15,6 +15,10 @@ import {
     getWorkflowContextForService,
 } from './vehicleServiceWorkflowResolve.js';
 import { applyShopHrPayTotalsToRemark } from './vehicleShopHrReviewPay.js';
+import {
+    notifyHrServiceResubmitted,
+    returnShopWorkflowToHr,
+} from './vehicleServiceRejectionReturn.js';
 
 export const BODY_WORK_STAGE = {
     HR: 'pending_hr',
@@ -256,7 +260,7 @@ export async function submitBodyWorkGarage(asset, serviceId, serviceUpdates, req
     if (!service) throw new Error('Service record not found');
     const { wf, bindActive } = getWorkflowContextForService(asset, serviceId);
     if (!wf || !isBodyWorkWorkflow(wf, service)) throw new Error('Not a body work workflow.');
-    const stage = String(wf.stage || '').toLowerCase();
+    let stage = String(wf.stage || '').toLowerCase();
     const remarkBefore = parseRemark(service);
     const garageAlreadySubmitted = Boolean(wf.garageSubmittedAt || remarkBefore.garageSubmittedByName);
     // Admin may schedule / reschedule anytime after initiate until Complete Service.
@@ -267,7 +271,6 @@ export async function submitBodyWorkGarage(asset, serviceId, serviceUpdates, req
         stage === 'pending' ||
         stage === 'draft' ||
         stage === BODY_WORK_STAGE.COMPLETE ||
-        stage === BODY_WORK_STAGE.REJECTED ||
         stage === 'pending_billing' ||
         stage === 'billed' ||
         remarkLive;
@@ -327,6 +330,12 @@ export async function submitBodyWorkGarage(asset, serviceId, serviceUpdates, req
         });
     }
 
+    const wasRejected = stage === BODY_WORK_STAGE.REJECTED;
+    if (wasRejected) {
+        stage = BODY_WORK_STAGE.HR;
+        returnShopWorkflowToHr(wf, actorName);
+    }
+
     // Reschedule after first Done: update dates; advance to Ready/On Service if Accounts already done.
     if (garageAlreadySubmitted) {
         const { snapshotActiveServiceWorkflow } = await import('./vehicleServiceWorkflowResolve.js');
@@ -358,6 +367,12 @@ export async function submitBodyWorkGarage(asset, serviceId, serviceUpdates, req
                 dashboardMeta: bodyWorkDashboardMeta(asset, serviceId),
                 appendActivity: appendBodyWorkActivity,
             });
+        } else if (wasRejected) {
+            await notifyHrServiceResubmitted(asset, {
+                serviceRecordId: serviceId,
+                serviceType: 'Body Work',
+                actorName,
+            });
         }
         return asset;
     }
@@ -381,6 +396,13 @@ export async function submitBodyWorkGarage(asset, serviceId, serviceUpdates, req
         asset.markModified('activeServiceWorkflow');
         asset.markModified('services');
         await asset.save();
+        if (wasRejected) {
+            await notifyHrServiceResubmitted(asset, {
+                serviceRecordId: serviceId,
+                serviceType: 'Body Work',
+                actorName,
+            });
+        }
         return asset;
     }
 

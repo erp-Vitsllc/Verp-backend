@@ -5,8 +5,10 @@ import { getDepartmentHOD } from "./getDepartmentHOD.js";
 import { resolveFlowchartHrEmployee } from "./resolveFlowchartHrEmployee.js";
 import { resolveFrontendBaseUrl } from "./resolveFrontendBaseUrl.js";
 import { resolveProfileActivationSubmitterId } from "./resolveProfileActivationSubmitterId.js";
+import { queueOrTriggerProfileChange } from "./pushPendingReactivationChange.js";
 
 export const LEFT_USER_REQUEST_TYPE = "Left User Request";
+export const ATTENDANCE_SUSPENSION_REQUEST_TYPE = "Attendance Suspension Request";
 
 const escapeHtml = (value = "") =>
     String(value ?? "")
@@ -66,7 +68,7 @@ async function resolveHrForLeftUserNotify() {
  * Queue is not enough — HR only sees Accept/Reject after profileApprovalStatus = submitted.
  * Submit (or refresh) activation so flowchart HR can approve the Left User change.
  */
-async function submitLeftUserChangeForHr({ req, employee, hr, previousStatus }) {
+async function submitLeftUserChangeForHr({ req, employee, hr, previousStatus, workflow = null }) {
     if (!employee?._id || !hr?._id) return;
 
     const eb = await EmployeeBasic.findById(employee._id);
@@ -80,6 +82,11 @@ async function submitLeftUserChangeForHr({ req, employee, hr, previousStatus }) 
         req?.user?._id ||
         null;
     const fromStatus = String(previousStatus || eb.status || "").trim() || "—";
+    const copy = workflow || {
+        comment: "Type: Reactivation | Reason: Mark as Left User | Requested Changes: Work Details",
+        reason: "Left User status requested",
+        description: `Mark as Left User (from ${fromStatus}) — submitted for HR approval`,
+    };
 
     if (!alreadySubmitted) {
         eb.profileApprovalStatus = "submitted";
@@ -94,9 +101,9 @@ async function submitLeftUserChangeForHr({ req, employee, hr, previousStatus }) 
             assignedTo: hr._id,
             status: "submitted",
             assignedAt: new Date(),
-            comment: `Type: Reactivation | Reason: Mark as Left User | Requested Changes: Work Details`,
-            reason: "Left User status requested",
-            description: `Mark as Left User (from ${fromStatus}) — submitted for HR approval`,
+            comment: copy.comment,
+            reason: copy.reason,
+            description: copy.description,
             attachment: "",
             attachmentName: "",
         });
@@ -116,8 +123,9 @@ async function submitLeftUserChangeForHr({ req, employee, hr, previousStatus }) 
 }
 
 /** Email + dashboard task when a non-HR user requests Left User (queued for HR approval). */
-export async function notifyLeftUserPendingHr({ req, employee, previousStatus }) {
+export async function notifyLeftUserPendingHr({ req, employee, previousStatus, variant = "set" }) {
     if (!employee?._id || !employee?.employeeId) return;
+    const isReturn = variant === "return";
 
     const { employee: hr, email: hrEmail } = await resolveHrForLeftUserNotify();
     if (!hr?._id) {
@@ -141,6 +149,13 @@ export async function notifyLeftUserPendingHr({ req, employee, previousStatus })
             employee,
             hr,
             previousStatus,
+            workflow: isReturn
+                ? {
+                    comment: "Type: Reactivation | Reason: Return from Left User | Requested Changes: Work Details",
+                    reason: "Return from Left User requested",
+                    description: `Return ${subjectName} from Left User to Probation — submitted for HR approval`,
+                }
+                : null,
         });
     } catch (submitErr) {
         console.error("[notifyLeftUserPendingHr] auto-submit for HR failed:", submitErr);
@@ -162,8 +177,12 @@ export async function notifyLeftUserPendingHr({ req, employee, previousStatus })
             subjectEmployeeId: employee.employeeId,
             subjectName,
             requestedByName: requesterName,
-            extra1: `Mark as Left User — ${subjectName}`,
-            extra2: `Current status: ${fromStatus}. Open profile to Accept or Reject.`,
+            extra1: isReturn
+                ? `Return from Left User — ${subjectName}`
+                : `Mark as Left User — ${subjectName}`,
+            extra2: isReturn
+                ? `Current status: ${fromStatus}. Open profile to Accept or Reject the return to Probation.`
+                : `Current status: ${fromStatus}. Open profile to Accept or Reject.`,
             extra3: JSON.stringify({
                 leftUserRequest: true,
                 activationViewerRole: "hr",
@@ -179,29 +198,32 @@ export async function notifyLeftUserPendingHr({ req, employee, previousStatus })
     await transporter.sendMail({
         from: `"VeRP Notifications" <${emailUser}>`,
         to: hrEmail,
-        subject: `Left User approval required — ${subjectName} (${employee.employeeId})`,
+        subject: isReturn
+            ? `Left User return approval required — ${subjectName} (${employee.employeeId})`
+            : `Left User approval required — ${subjectName} (${employee.employeeId})`,
         html: `<div style="font-family:Arial,sans-serif;line-height:1.6;max-width:640px;">
-            <p><strong>Flowchart HR</strong> — a user requested to mark an employee as <strong>Left User</strong>.</p>
+            <p><strong>Flowchart HR</strong> — a user requested to ${isReturn ? "return an employee from <strong>Left User</strong> to Probation" : "mark an employee as <strong>Left User</strong>"}.</p>
             <p><strong>Employee:</strong> ${escapeHtml(subjectName)} (${escapeHtml(employee.employeeId)})</p>
             <p><strong>Requested by:</strong> ${escapeHtml(requesterName)}</p>
             <p><strong>Current work status:</strong> ${escapeHtml(fromStatus)}</p>
-            <p>Open the employee profile and use <strong>Accept</strong> or <strong>Reject</strong> on the pending Work Details (Left User) change.</p>
+            <p>This is not applied yet. Open the employee profile and use <strong>Accept</strong> or <strong>Reject</strong>.</p>
             <p><a href="${profileUrl}">Open employee Work Details</a></p>
         </div>`,
     });
 }
 
-/** Close pending Left User dashboard rows after HR approves or rejects. */
-export async function closeLeftUserDashboardTasks({
+/** Close pending dashboard rows of one request type after HR approves or rejects. */
+export async function closeTypedDashboardTasks({
     employeeMongoId,
+    requestType,
     status,
     actionedBy = null,
     comment = "",
 }) {
-    if (!employeeMongoId || !status) return;
+    if (!employeeMongoId || !status || !requestType) return;
     const pendingRows = await DashboardAction.find({
         requestId: employeeMongoId,
-        requestType: LEFT_USER_REQUEST_TYPE,
+        requestType,
         status: "Pending",
     })
         .select("_id")
@@ -223,10 +245,154 @@ export async function closeLeftUserDashboardTasks({
     }
 }
 
+/** Close pending Left User dashboard rows after HR approves or rejects. */
+export async function closeLeftUserDashboardTasks(args) {
+    return closeTypedDashboardTasks({ ...args, requestType: LEFT_USER_REQUEST_TYPE });
+}
+
+export async function closeAttendanceSuspensionDashboardTasks(args) {
+    return closeTypedDashboardTasks({
+        ...args,
+        requestType: ATTENDANCE_SUSPENSION_REQUEST_TYPE,
+    });
+}
+
+/** Queue a return from Left User. It stays pending until Flowchart HR approves. */
+export async function queueLeftUserReturnForHr({ req, employee }) {
+    if (!employee?.employeeId) return;
+    await queueOrTriggerProfileChange({
+        employeeId: employee.employeeId,
+        actor: req?.user,
+        reason: "Return from Left User requested",
+        employeeBasic: employee.toObject ? employee.toObject() : employee,
+        changeEntry: {
+            card: "Work Details",
+            reason: "Return from Left User",
+            section: "leftUserReturn",
+            changeType: "update",
+            targetIndex: null,
+            previousData: { status: employee.status },
+            proposedData: { status: "Probation", probationPeriod: 6, leftUserReturn: true },
+        },
+    });
+    await notifyLeftUserPendingHr({
+        req,
+        employee,
+        previousStatus: employee.status,
+        variant: "return",
+    });
+}
+
+/** Email + dashboard task when attendance suspension is queued for HR. */
+export async function notifyAttendanceSuspensionPendingHr({ req, employee, summary }) {
+    if (!employee?._id || !employee?.employeeId) return;
+
+    const { employee: hr, email: hrEmail } = await resolveHrForLeftUserNotify();
+    if (!hr?._id) {
+        console.error(
+            "[notifyAttendanceSuspensionPendingHr] No active Flowchart HR — cannot create dashboard task or email.",
+        );
+        return;
+    }
+
+    const requesterName = await resolveRequesterName(req, employee);
+    const subjectName =
+        `${employee.firstName || ""} ${employee.lastName || ""}`.trim() || employee.employeeId;
+    const detail = String(summary || "Attendance suspension change").trim();
+    const baseUrl = resolveFrontendBaseUrl(req).replace(/\/$/, "");
+    const profileUrl = `${baseUrl}/emp/${encodeURIComponent(employee.employeeId)}?tab=work&subTab=work-details`;
+
+    try {
+        await submitLeftUserChangeForHr({
+            req,
+            employee,
+            hr,
+            previousStatus: employee.status,
+            workflow: {
+                comment: "Type: Reactivation | Reason: Attendance suspension | Requested Changes: Work Details",
+                reason: "Attendance suspension requested",
+                description: detail,
+            },
+        });
+    } catch (submitErr) {
+        console.error("[notifyAttendanceSuspensionPendingHr] auto-submit for HR failed:", submitErr);
+    }
+
+    const exists = await DashboardAction.findOne({
+        assignedTo: hr._id,
+        requestId: employee._id,
+        requestType: ATTENDANCE_SUSPENSION_REQUEST_TYPE,
+        status: "Pending",
+    }).lean();
+    if (!exists) {
+        await DashboardAction.create({
+            assignedTo: hr._id,
+            ...(hr.employeeId ? { assignedToEmpId: hr.employeeId } : {}),
+            requestId: employee._id,
+            requestType: ATTENDANCE_SUSPENSION_REQUEST_TYPE,
+            status: "Pending",
+            subjectEmployeeId: employee.employeeId,
+            subjectName,
+            requestedByName: requesterName,
+            extra1: `Attendance suspension — ${subjectName}`,
+            extra2: `${detail} Open profile to Accept or Reject.`,
+            extra3: JSON.stringify({
+                attendanceSuspensionRequest: true,
+                activationViewerRole: "hr",
+                detailsPath: `/emp/${employee.employeeId}?tab=work&subTab=work-details`,
+            }),
+        });
+    }
+
+    const transporter = createTransporter();
+    const emailUser = process.env.EMAIL_USER?.trim();
+    if (!transporter || !hrEmail || !emailUser) return;
+
+    await transporter.sendMail({
+        from: `"VeRP Notifications" <${emailUser}>`,
+        to: hrEmail,
+        subject: `Attendance suspension approval required — ${subjectName} (${employee.employeeId})`,
+        html: `<div style="font-family:Arial,sans-serif;line-height:1.6;max-width:640px;">
+            <p><strong>Flowchart HR</strong> — a user requested an attendance suspension change.</p>
+            <p><strong>Employee:</strong> ${escapeHtml(subjectName)} (${escapeHtml(employee.employeeId)})</p>
+            <p><strong>Requested by:</strong> ${escapeHtml(requesterName)}</p>
+            <p><strong>Request:</strong> ${escapeHtml(detail)}</p>
+            <p>This is not applied yet. Open the employee profile and use <strong>Accept</strong> or <strong>Reject</strong>.</p>
+            <p><a href="${profileUrl}">Open employee Work Details</a></p>
+        </div>`,
+    });
+}
+
 export function pendingChangesIncludeLeftUser(pendingChanges = []) {
     return (Array.isArray(pendingChanges) ? pendingChanges : []).some(
         (change) =>
             String(change?.section || "").toLowerCase() === "workdetails" &&
             String(change?.proposedData?.status || "").trim() === "Left User",
     );
+}
+
+export function pendingChangesIncludeLeftUserReturn(pendingChanges = []) {
+    return (Array.isArray(pendingChanges) ? pendingChanges : []).some(
+        (change) => String(change?.section || "").toLowerCase() === "leftuserreturn",
+    );
+}
+
+export function pendingChangesIncludeAttendanceSuspension(pendingChanges = []) {
+    return (Array.isArray(pendingChanges) ? pendingChanges : []).some(
+        (change) => String(change?.section || "").toLowerCase() === "attendancesuspension",
+    );
+}
+
+/** Attendance suspension, Left User, and return from Left User apply only when Flowchart HR accepts. */
+export function isHrOnlyWorkChange(change) {
+    const section = String(change?.section || "").toLowerCase();
+    if (section === "attendancesuspension" || section === "leftuserreturn") return true;
+    return (
+        section === "workdetails" &&
+        String(change?.proposedData?.status || "").trim() === "Left User"
+    );
+}
+
+export function pendingChangesIncludeHrOnlyWorkChange(pendingChanges = []) {
+    return (Array.isArray(pendingChanges) ? pendingChanges : []).some(isHrOnlyWorkChange);
 }

@@ -33,8 +33,10 @@ import { isEmployeeProfileActivationDesignatedHr } from "../../utils/isEmployeeP
 import { applyEmployeeLeftUserStatus, isLeftUserStatus } from "../../utils/applyEmployeeLeftUserStatus.js";
 import {
     closeLeftUserDashboardTasks,
-    pendingChangesIncludeLeftUser,
+    isHrOnlyWorkChange,
+    pendingChangesIncludeHrOnlyWorkChange,
 } from "../../utils/employeeLeftUserWorkflow.js";
+import { applyHrGatedWorkChange } from "../../utils/applyHrGatedWorkChange.js";
 import { isRequestUserDesignatedFlowchartHr } from "../../utils/isDesignatedFlowchartHr.js";
 import {
     pendingEntryIncludedInSubmittedCards,
@@ -149,10 +151,10 @@ export const approveProfile = async (req, res) => {
         const pendingQueue = Array.isArray(employee.pendingReactivationChanges)
             ? employee.pendingReactivationChanges
             : [];
-        // Left User: only designated Flowchart HR may Accept (not portal admin bypass).
-        const leftUserDirect =
-            pendingChangesIncludeLeftUser(pendingQueue) && isFlowchartHr;
-        const effectiveDirectHr = Boolean(directHrBypass || leftUserDirect);
+        // Attendance suspension and Left User: only designated Flowchart HR may Accept.
+        const hrOnlyDirect =
+            pendingChangesIncludeHrOnlyWorkChange(pendingQueue) && isFlowchartHr;
+        const effectiveDirectHr = Boolean(directHrBypass || hrOnlyDirect);
 
         if (effectiveDirectHr) {
             if (!canActAsHr) {
@@ -223,19 +225,15 @@ export const approveProfile = async (req, res) => {
 
         const changesToApply = hasExplicitSelection
             ? selectionScopeRows.filter((entry) => approvedIdSet.has(String(entry.__applyId)))
-            : leftUserDirect || !effectiveDirectHr
+            : hrOnlyDirect || !effectiveDirectHr
               ? sortedChanges
               : [];
 
-        const leftUserInSelection = changesToApply.some(
-            (change) =>
-                String(change?.section || "").toLowerCase() === "workdetails" &&
-                isLeftUserStatus(change?.proposedData?.status),
-        );
-        if (leftUserInSelection && !isFlowchartHr) {
+        const hrOnlyInSelection = changesToApply.some((change) => isHrOnlyWorkChange(change));
+        if (hrOnlyInSelection && !isFlowchartHr) {
             return res.status(403).json({
                 message:
-                    "Only Flowchart HR can approve Left User status. The request stays queued for HR (email + dashboard task).",
+                    "Only Flowchart HR can approve attendance suspension and Left User. The request stays queued for HR.",
             });
         }
 
@@ -297,6 +295,12 @@ export const approveProfile = async (req, res) => {
         }
         for (const change of changesToApply) {
             const section = String(change?.section || "").toLowerCase();
+            if (await applyHrGatedWorkChange(employeeId, change, {
+                employeeMongoId: updated._id,
+                actionedBy: req.user?.employeeObjectId || req.user?._id,
+            })) {
+                continue;
+            }
             if (!["medicalinsurance", "drivinglicense", "emiratesid", "labourcard", "passport", "visa", "basicdetails", "workdetails", "education", "experience", "training", "emergencycontact", "signature"].includes(section)) continue;
             const proposedData = change?.proposedData || null;
             if (!proposedData) continue;
@@ -603,27 +607,43 @@ export const approveProfile = async (req, res) => {
             .filter((entry) => {
                 const entryId = String(entry.__applyId);
                 if (appliedIds.has(entryId)) return false;
-                const isLeftUserRow =
-                    String(entry?.section || "").toLowerCase() === "workdetails" &&
-                    isLeftUserStatus(entry?.proposedData?.status);
-                // Admin apply must not silently drop Left User — only Flowchart HR applies/clears it.
-                if (isLeftUserRow && !isFlowchartHr) return true;
+                // Admin apply must not silently drop attendance suspension or Left User.
+                if (isHrOnlyWorkChange(entry) && !isFlowchartHr) return true;
                 if (effectiveDirectHr && hasExplicitSelection && scopedIdSet.has(entryId)) return false;
                 return true;
             })
             .map(({ __applyId, ...rest }) => rest);
         updated.markModified("pendingReactivationChanges");
 
-        updated.profileApprovalStatus = "active";
-        updated.profileStatus = "active";
-        if (!Array.isArray(updated.profileWorkflow)) updated.profileWorkflow = [];
-        updated.profileWorkflow = updated.profileWorkflow.map((step) => {
-            if (String(step?.status || "").toLowerCase() === "submitted") {
-                step.status = "active";
-                step.actionedAt = new Date();
+        const returnedFromLeftUser = changesToApply.some(
+            (change) => String(change?.section || "").toLowerCase() === "leftuserreturn",
+        );
+        if (returnedFromLeftUser) {
+            const fresh = await EmployeeBasic.findOne({ employeeId }).select(
+                "profileApprovalStatus profileStatus profileWorkflow status probationPeriod dateOfJoining enablePortalAccess",
+            );
+            if (fresh) {
+                updated.profileApprovalStatus = fresh.profileApprovalStatus;
+                updated.profileStatus = fresh.profileStatus;
+                updated.status = fresh.status;
+                updated.probationPeriod = fresh.probationPeriod;
+                updated.dateOfJoining = fresh.dateOfJoining;
+                updated.enablePortalAccess = fresh.enablePortalAccess;
+                updated.profileWorkflow = fresh.profileWorkflow || [];
+                updated.markModified("profileWorkflow");
             }
-            return step;
-        });
+        } else {
+            updated.profileApprovalStatus = "active";
+            updated.profileStatus = "active";
+            if (!Array.isArray(updated.profileWorkflow)) updated.profileWorkflow = [];
+            updated.profileWorkflow = updated.profileWorkflow.map((step) => {
+                if (String(step?.status || "").toLowerCase() === "submitted") {
+                    step.status = "active";
+                    step.actionedAt = new Date();
+                }
+                return step;
+            });
+        }
         const activationSubmitterId = updated.profileActivationSubmittedBy || null;
 
         await updated.save();

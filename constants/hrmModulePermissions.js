@@ -253,6 +253,18 @@ export const HRM_MODULE = {
                                     parent: 'hrm_employees_view_work_details',
                                     hasDownload: false,
                                 },
+                                {
+                                    id: 'hrm_employees_view_work_attendance_suspend',
+                                    label: 'Attendance Suspend',
+                                    parent: 'hrm_employees_view_work_details',
+                                    hasDownload: false,
+                                },
+                                {
+                                    id: 'hrm_employees_view_work_left_user',
+                                    label: 'Left User',
+                                    parent: 'hrm_employees_view_work_details',
+                                    hasDownload: false,
+                                },
                             ],
                         },
                         {
@@ -426,7 +438,13 @@ export const EMPLOYEE_MAIN_TAB_MODULES = {
         'hrm_employees_view_medical_insurance',
         'hrm_employees_view_driving_license',
     ],
-    'work-details': ['hrm_employees_view_work_details', 'hrm_employees_view_work', 'hrm_employees_view_work_employee'],
+    'work-details': [
+        'hrm_employees_view_work_details',
+        'hrm_employees_view_work',
+        'hrm_employees_view_work_employee',
+        'hrm_employees_view_work_attendance_suspend',
+        'hrm_employees_view_work_left_user',
+    ],
     salary: [
         'hrm_employees_view_salary_section',
         'hrm_employees_view_salary',

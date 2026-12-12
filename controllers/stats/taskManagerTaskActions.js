@@ -1249,6 +1249,7 @@ const EMPLOYEE_RECORD_TYPES = new Set([
     "Profile Incomplete",
     "Probation Change",
     "Left User Request",
+    "Attendance Suspension Request",
     "Card Deleted Progress",
     "Salary Enrollment",
     "Salary DMF Approval",

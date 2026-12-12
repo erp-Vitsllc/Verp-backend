@@ -13,6 +13,11 @@ import {
     commitWorkflowContext,
     getWorkflowContextForService,
 } from './vehicleServiceWorkflowResolve.js';
+import {
+    closeVehicleServiceRejectionReturnTasks,
+    notifyHrServiceResubmitted,
+    returnShopWorkflowToHr,
+} from './vehicleServiceRejectionReturn.js';
 
 export const ACCIDENT_REPAIR_STAGE = {
     HR: 'pending_hr',
@@ -301,7 +306,7 @@ export async function submitAccidentRepairGarage(asset, serviceId, serviceUpdate
     if (!service) throw new Error('Service record not found');
     const { wf, bindActive } = getWorkflowContextForService(asset, serviceId);
     if (!wf || !isAccidentRepairWorkflow(wf, service)) throw new Error('Not an accident repair workflow.');
-    const stage = String(wf.stage || '').toLowerCase();
+    let stage = String(wf.stage || '').toLowerCase();
     const remarkBefore = parseRemark(service);
     const garageAlreadySubmitted = Boolean(wf.garageSubmittedAt || remarkBefore.garageSubmittedByName);
     // Admin may schedule / reschedule anytime after initiate unlock until Complete Service.
@@ -311,7 +316,6 @@ export async function submitAccidentRepairGarage(asset, serviceId, serviceUpdate
         stage === 'pending' ||
         stage === 'draft' ||
         stage === ACCIDENT_REPAIR_STAGE.COMPLETE ||
-        stage === ACCIDENT_REPAIR_STAGE.REJECTED ||
         stage === 'pending_billing' ||
         stage === 'billed' ||
         remarkLive;
@@ -384,6 +388,25 @@ export async function submitAccidentRepairGarage(asset, serviceId, serviceUpdate
         });
     }
 
+    const wasRejected = stage === ACCIDENT_REPAIR_STAGE.REJECTED;
+    if (wasRejected) {
+        if (isAccidentOtherParty(remark)) {
+            stage = ACCIDENT_REPAIR_STAGE.ADMIN_OFFICER;
+            wf.stage = stage;
+            if (!Array.isArray(wf.history)) wf.history = [];
+            wf.history.push({
+                stage,
+                action: 'resubmit',
+                note: 'Updated after rejection',
+                byName: actorName,
+                at: new Date(),
+            });
+        } else {
+            stage = ACCIDENT_REPAIR_STAGE.HR;
+            returnShopWorkflowToHr(wf, actorName);
+        }
+    }
+
     // Reschedule after first Done: update dates; advance to Ready/On Service if Accounts already done.
     if (garageAlreadySubmitted) {
         const { snapshotActiveServiceWorkflow } = await import('./vehicleServiceWorkflowResolve.js');
@@ -406,6 +429,7 @@ export async function submitAccidentRepairGarage(asset, serviceId, serviceUpdate
 
         if (isAccidentOtherParty(remark)) {
             await advanceAccidentRepairOtherPartyAfterSchedule(asset, serviceId, actorName);
+            if (wasRejected) await closeVehicleServiceRejectionReturnTasks(asset._id, serviceId);
             return asset;
         }
 
@@ -419,6 +443,12 @@ export async function submitAccidentRepairGarage(asset, serviceId, serviceUpdate
                 linkPath: accidentRepairDetailsPath(asset._id, serviceId),
                 dashboardMeta: accidentRepairDashboardMeta(asset, serviceId),
                 appendActivity: appendAccidentRepairActivity,
+            });
+        } else if (wasRejected) {
+            await notifyHrServiceResubmitted(asset, {
+                serviceRecordId: serviceId,
+                serviceType: 'Accident Repair',
+                actorName,
             });
         }
         return asset;
@@ -443,6 +473,7 @@ export async function submitAccidentRepairGarage(asset, serviceId, serviceUpdate
         asset.markModified('services');
         await asset.save();
         await advanceAccidentRepairOtherPartyAfterSchedule(asset, serviceId, actorName);
+        if (wasRejected) await closeVehicleServiceRejectionReturnTasks(asset._id, serviceId);
         return asset;
     }
 
@@ -465,6 +496,13 @@ export async function submitAccidentRepairGarage(asset, serviceId, serviceUpdate
         asset.markModified('activeServiceWorkflow');
         asset.markModified('services');
         await asset.save();
+        if (wasRejected) {
+            await notifyHrServiceResubmitted(asset, {
+                serviceRecordId: serviceId,
+                serviceType: 'Accident Repair',
+                actorName,
+            });
+        }
         return asset;
     }
 

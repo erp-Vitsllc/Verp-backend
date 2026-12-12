@@ -29,6 +29,7 @@ import {
     utilityBillNeedsHr,
     zohoBillOpened,
 } from '../../utils/utilityBillIndividualFlow.js';
+import { notifyUtilityContractExceedWhatsApp } from '../../utils/sendUtilityContractExceedWhatsApp.js';
 
 const REQUEST_TYPE = 'Utility Bill Payment';
 
@@ -475,6 +476,12 @@ function storedBillDifference(monthly, actual, supplied) {
 
 function batchNeedsHrApproval(billsOrRows = []) {
     return (billsOrRows || []).some((row) => billHasHrDifference(row));
+}
+
+function queueUtilityExceedWhatsApp(bills) {
+    notifyUtilityContractExceedWhatsApp({ bills }).catch((err) =>
+        console.warn('[UtilityExceedWhatsApp]', err?.message || err),
+    );
 }
 
 function applyPaySplitToBills(bills, modeFallback = '') {
@@ -1645,6 +1652,7 @@ export async function createUtilityBillBatch(req, res) {
         }
 
         const bills = await UtilityBillPayment.insertMany(docs);
+        queueUtilityExceedWhatsApp(bills);
         await clearZeroAmountPaymentDayReminders(bills);
         const zohoNow = bills.filter((bill) => String(bill.status) === 'Approved');
         const pushed = await pushBillsToZohoOrDraft(zohoNow, {
@@ -2089,6 +2097,7 @@ export async function updateUtilityBillBatch(req, res) {
                     ? submitter
                     : actor;
             const draftBillIds = new Set((pushed.drafted || []).map((bill) => String(bill._id)));
+            queueUtilityExceedWhatsApp(rejectedTargets);
             await notifyAfterSubmitStage({
                 bills: rejectedTargets,
                 requester: requesterDoc,
@@ -2218,6 +2227,7 @@ export async function updateUtilityBillBatch(req, res) {
             }
             await bill.save();
         }
+        queueUtilityExceedWhatsApp(bills);
         await clearZeroAmountPaymentDayReminders(bills);
 
         if (creatorResend) {
@@ -2563,6 +2573,7 @@ export async function respondUtilityBillBatch(req, res) {
             }
 
             const draftBillIds = new Set((pushed.drafted || []).map((bill) => String(bill._id)));
+            queueUtilityExceedWhatsApp(bills);
             await publishIndividualBills({
                 bills: [...toHr, ...(pushed.opened || []), ...(pushed.drafted || [])],
                 accounts: gate.accounts,

@@ -1,14 +1,18 @@
 import { getCompleteEmployee, findEmployeeBasicByRouteId } from "../../services/employeeService.js";
 import { checkLeftUserEligibility } from "../../utils/employeeLeftUserEligibility.js";
 import { applyEmployeeLeftUserStatus, LEFT_USER_STATUS, applyEmployeeReturnFromLeftUser } from "../../utils/applyEmployeeLeftUserStatus.js";
-import { isUserAdministrator } from "../../services/permissionService.js";
-import { isJwtSystemSuperUser } from "../../utils/systemSuperUser.js";
 import { isRequestUserDesignatedFlowchartHr } from "../../utils/isDesignatedFlowchartHr.js";
 import { queueOrTriggerProfileChange } from "../../utils/pushPendingReactivationChange.js";
-import { notifyLeftUserPendingHr } from "../../utils/employeeLeftUserWorkflow.js";
+import { notifyLeftUserPendingHr, queueLeftUserReturnForHr } from "../../utils/employeeLeftUserWorkflow.js";
+import { canRequestLeftUserChange } from "../../utils/workDetailsHrAccess.js";
 
 export const getLeftUserEligibility = async (req, res) => {
     try {
+        if (!(await canRequestLeftUserChange(req))) {
+            return res.status(403).json({
+                message: "Work Details edit is required to set or update Left User.",
+            });
+        }
         const employee = await getCompleteEmployee(req.params.id);
         if (!employee) {
             return res.status(404).json({ message: "Employee not found" });
@@ -24,6 +28,11 @@ export const getLeftUserEligibility = async (req, res) => {
 
 export const markEmployeeLeftUser = async (req, res) => {
     try {
+        if (!(await canRequestLeftUserChange(req))) {
+            return res.status(403).json({
+                message: "Work Details edit is required to set Left User.",
+            });
+        }
         const employee = await findEmployeeBasicByRouteId(req.params.id);
 
         if (!employee) {
@@ -114,14 +123,9 @@ export const markEmployeeLeftUser = async (req, res) => {
 
 export const returnEmployeeFromLeftUser = async (req, res) => {
     try {
-        const isSystemAdmin = req.user?.id ? await isUserAdministrator(req.user.id) : false;
-        const isPortalAdmin =
-            isJwtSystemSuperUser(req.user) ||
-            isSystemAdmin;
-
-        if (!isPortalAdmin) {
+        if (!(await canRequestLeftUserChange(req))) {
             return res.status(403).json({
-                message: "Only admin can return a Left User to Probation.",
+                message: "Work Details edit is required to update Left User status.",
             });
         }
 
@@ -135,6 +139,18 @@ export const returnEmployeeFromLeftUser = async (req, res) => {
             return res.status(400).json({ message: "Employee is not marked as Left User." });
         }
 
+        const isDesignatedHr = await isRequestUserDesignatedFlowchartHr(req);
+        if (!isDesignatedHr) {
+            await queueLeftUserReturnForHr({ req, employee });
+            const completeEmployee = await getCompleteEmployee(employee.employeeId);
+            delete completeEmployee.password;
+            return res.status(200).json({
+                message: "Return from Left User queued for HR approval. Status stays Left User until HR accepts.",
+                queuedForHrApproval: true,
+                employee: completeEmployee,
+            });
+        }
+
         await applyEmployeeReturnFromLeftUser(employee);
 
         const completeEmployee = await getCompleteEmployee(employee.employeeId);
@@ -143,6 +159,7 @@ export const returnEmployeeFromLeftUser = async (req, res) => {
         return res.status(200).json({
             message:
                 "Employee returned to Probation with inactive profile. Prior data archived to Old Documents; documents with a valid expiry date remain on Live Documents.",
+            queuedForHrApproval: false,
             employee: completeEmployee,
         });
     } catch (err) {

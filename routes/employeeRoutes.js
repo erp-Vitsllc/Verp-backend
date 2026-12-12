@@ -841,8 +841,8 @@ router.post("/:id/request-notice", checkPermission('hrm_employees_view_work', 'e
 router.patch("/:id/update-notice-status", checkPermission('hrm_employees_view_work', 'edit'), blockLeftUserWrites, updateNoticeStatus);
 
 // Left User eligibility and mark-as-left — work details edit permission
-router.get("/:id/left-user-eligibility", checkPermission('hrm_employees_view_work', 'edit'), getLeftUserEligibility);
-router.post("/:id/mark-left-user", checkPermission('hrm_employees_view_work', 'edit'), markEmployeeLeftUser);
+router.get("/:id/left-user-eligibility", getLeftUserEligibility);
+router.post("/:id/mark-left-user", markEmployeeLeftUser);
 router.post("/:id/return-left-user", returnEmployeeFromLeftUser);
 
 // Probation change workflow

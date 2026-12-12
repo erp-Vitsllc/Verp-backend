@@ -15,6 +15,11 @@ import {
     getWorkflowContextForService,
 } from './vehicleServiceWorkflowResolve.js';
 import { applyShopHrPayTotalsToRemark } from './vehicleShopHrReviewPay.js';
+import {
+    notifyHrServiceResubmitted,
+    notifyVehicleServiceRejectionReturn,
+    returnShopWorkflowToHr,
+} from './vehicleServiceRejectionReturn.js';
 
 export const TIRE_CHANGE_STAGE = {
     HR: 'pending_hr',
@@ -55,7 +60,7 @@ export function tireChangeRejectionReturnMeta(asset, serviceRecordId) {
     return JSON.stringify({ ...base, serviceRejectionReturn: true });
 }
 
-/** A rejected tire change goes back to the person who submitted it as an open task. */
+/** A rejected tire change goes back to the previous step by email and an open task. */
 export async function ensureTireChangeRejectionReturnTask(asset, {
     actorName = 'System',
     comment = '',
@@ -65,38 +70,12 @@ export async function ensureTireChangeRejectionReturnTask(asset, {
     const serviceId = wf?.serviceRecordId;
     const service = serviceId && asset?.services?.id ? asset.services.id(serviceId) : null;
     if (!isTireChangeWorkflow(wf, service)) return;
-    const stage = String(wf?.stage || service?.workflowSnapshot?.stage || '').toLowerCase();
-    if (stage !== TIRE_CHANGE_STAGE.REJECTED) return;
-    const requesterId = service?.requestedBy?._id || service?.requestedBy;
-    if (!requesterId) return;
-    const requester = await EmployeeBasic.findById(requesterId)
-        .select('_id firstName lastName employeeId')
-        .lean();
-    if (!requester?._id) return;
-    const history = Array.isArray(wf?.history) ? wf.history : [];
-    const lastReject = [...history].reverse().find((row) => String(row?.action || '').toLowerCase() === 'reject');
-    const reason = String(comment || lastReject?.note || '').trim();
-    const stageNames = {
-        pending_hr: 'HR Approval',
-        pending_accounts: 'Accounts Approve',
-        pending_admin: 'On Service',
-        pending_admin_officer: 'Schedule',
-        scheduled: 'Scheduled service',
-    };
-    const historyStage = String(lastReject?.stage || '').toLowerCase();
-    const where = stageLabel || stageNames[historyStage] || 'HR Approval';
-    await syncDashboardAction({
-        requestId: asset._id,
-        requestType: 'Vehicle Service Request',
-        status: 'Pending',
-        assignedTo: requester._id,
-        subjectEmployee: asset.assignedTo,
-        requestedByName: actorName || 'System',
-        extra1: 'Tire change rejected — update and resubmit',
-        extra2: reason
-            ? `Rejected at ${where}. ${reason}`
-            : `Rejected at ${where}. Update this tire change and submit it again.`,
-        extra3: tireChangeRejectionReturnMeta(asset, serviceId),
+    await notifyVehicleServiceRejectionReturn(asset, {
+        actorName,
+        comment,
+        stageLabel,
+        sendEmail: true,
+        onlyRecent: true,
     });
 }
 
@@ -308,7 +287,7 @@ export async function submitTireChangeGarage(asset, serviceId, serviceUpdates, r
     if (!service) throw new Error('Service record not found');
     const { wf, bindActive } = getWorkflowContextForService(asset, serviceId);
     if (!wf || !isTireChangeWorkflow(wf, service)) throw new Error('Not a tire change workflow.');
-    const stage = String(wf.stage || '').toLowerCase();
+    let stage = String(wf.stage || '').toLowerCase();
     const remarkBefore = parseRemark(service);
     const garageAlreadySubmitted = Boolean(wf.garageSubmittedAt || remarkBefore.garageSubmittedByName);
     // Admin may schedule / reschedule anytime after initiate until Complete Service.
@@ -319,7 +298,6 @@ export async function submitTireChangeGarage(asset, serviceId, serviceUpdates, r
         stage === 'pending' ||
         stage === 'draft' ||
         stage === TIRE_CHANGE_STAGE.COMPLETE ||
-        stage === TIRE_CHANGE_STAGE.REJECTED ||
         stage === 'pending_billing' ||
         stage === 'billed' ||
         remarkLive;
@@ -364,6 +342,12 @@ export async function submitTireChangeGarage(asset, serviceId, serviceUpdates, r
                   startRaw ? String(startRaw).slice(0, 10) : '—'
               }`,
     });
+
+    const wasRejected = stage === TIRE_CHANGE_STAGE.REJECTED;
+    if (wasRejected) {
+        stage = TIRE_CHANGE_STAGE.HR;
+        returnShopWorkflowToHr(wf, actorName);
+    }
 
     // Formal scheduled letter when Admin completes / reschedules Schedule card (not Accounts).
     asset.markModified('services');
@@ -410,6 +394,12 @@ export async function submitTireChangeGarage(asset, serviceId, serviceUpdates, r
                 dashboardMeta: tireChangeDashboardMeta(asset, serviceId),
                 appendActivity: appendTireChangeActivity,
             });
+        } else if (wasRejected) {
+            await notifyHrServiceResubmitted(asset, {
+                serviceRecordId: serviceId,
+                serviceType: 'Tire Change',
+                actorName,
+            });
         }
         return asset;
     }
@@ -433,6 +423,13 @@ export async function submitTireChangeGarage(asset, serviceId, serviceUpdates, r
         asset.markModified('activeServiceWorkflow');
         asset.markModified('services');
         await asset.save();
+        if (wasRejected) {
+            await notifyHrServiceResubmitted(asset, {
+                serviceRecordId: serviceId,
+                serviceType: 'Tire Change',
+                actorName,
+            });
+        }
         return asset;
     }
 
