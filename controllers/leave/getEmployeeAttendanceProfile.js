@@ -424,9 +424,49 @@ function combineRequestBuckets(...buckets) {
     return out;
 }
 
-function tallyRequestStats(records = []) {
+const LEAVE_DAY_BUCKETS = new Set([
+    'on_leave',
+    'sick_leave',
+    'authorized_leave',
+    'unauthorized_leave',
+    'compoff_leave',
+]);
+
+function inclusiveSpanDays(fromKey, toKey) {
+    const from = String(fromKey || '').trim().slice(0, 10);
+    const to = String(toKey || '').trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from) return 0;
+    const [fromYear, fromMonth, fromDay] = from.split('-').map(Number);
+    const [toYear, toMonth, toDay] = to.split('-').map(Number);
+    const ms = Date.UTC(toYear, toMonth - 1, toDay) - Date.UTC(fromYear, fromMonth - 1, fromDay);
+    const days = Math.round(ms / 86400000) + 1;
+    return days > 0 ? days : 0;
+}
+
+/** Leave days of one request inside the period. A 15-day request counts as 15, not as 1 request. */
+export function leaveRequestDayCount(row, windowFrom = '', windowTo = '') {
+    const part = String(row?.leaveRequestDayPart || '');
+    let from = String(row?.leaveRequestFromDate || row?.date || '').trim().slice(0, 10);
+    let to = String(row?.leaveRequestToDate || row?.date || from).trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) return 0;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from) to = from;
+    const start = String(windowFrom || '').trim().slice(0, 10);
+    const end = String(windowTo || '').trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(start) && to < start) return 0;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(end) && from > end) return 0;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(start) && from < start) from = start;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(end) && to > end) to = end;
+    let days = inclusiveSpanDays(from, to);
+    if (part === 'half') days *= 0.5;
+    if (part === 'quarter') days *= 0.25;
+    const doubled = String(row?.requestedStatusKey || row?.statusKey || '') === 'authorized_leave'
+        && Number(row?.leaveDeductionTimes) === 2;
+    return doubled ? days * 2 : days;
+}
+
+function tallyRequestStats(records = [], window = {}) {
     const stats = emptyRequestStats();
-    const seen = new Set();
+    const groups = new Map();
     for (const row of records) {
         if (!isAppliedLeaveRequest(row)) continue;
         const decision = String(row?.leaveRequestStatus || '').trim();
@@ -434,21 +474,30 @@ function tallyRequestStats(records = []) {
         if (!bucket || !stats[bucket]) continue;
         const groupId =
             String(row?.leaveRequestGroupId || '').trim() || `${row?.date || ''}-${bucket}`;
-        const seenKey = `${groupId}|${decision}|${bucket}`;
-        if (seen.has(seenKey)) continue;
-        seen.add(seenKey);
-        const entry = stats[bucket];
-        entry.total += 1;
-        if (decision === 'pending') entry.request += 1;
-        if (decision === 'approved') entry.approved += 1;
-        if (decision === 'rejected') entry.rejected += 1;
+        const seenKey = `${groupId}|${bucket}`;
+        const days = LEAVE_DAY_BUCKETS.has(bucket)
+            ? leaveRequestDayCount(row, window.from, window.to)
+            : 1;
+        const prev = groups.get(seenKey) || { bucket, decision, days: 0, present: 0 };
+        if (days > prev.days) prev.days = days;
+        if (decision === 'pending') prev.decision = 'pending';
+        else if (prev.decision !== 'pending' && decision) prev.decision = decision;
         if (
             decision === 'approved' &&
             (bucket === 'mispunch' || bucket === 'late_arrived' || bucket === 'early_go')
         ) {
             const now = String(row?.statusKey || '').trim();
-            if (now === 'on_office' || now === 'work_from_home') entry.present += 1;
+            if (now === 'on_office' || now === 'work_from_home') prev.present += 1;
         }
+        groups.set(seenKey, prev);
+    }
+    for (const group of groups.values()) {
+        const entry = stats[group.bucket];
+        entry.total += group.days;
+        if (group.decision === 'pending') entry.request += group.days;
+        if (group.decision === 'approved') entry.approved += group.days;
+        if (group.decision === 'rejected') entry.rejected += group.days;
+        entry.present += group.present;
     }
     stats.late_early = combineRequestBuckets(stats.late_arrived, stats.early_go);
     return stats;
@@ -876,7 +925,7 @@ export async function getEmployeeAttendanceProfile(req, res) {
                 ],
             })
                 .select(
-                    'date statusKey leaveRequestStatus requestedStatusKey previousStatusKey leaveRequestKind leaveRequestGroupId leaveRequestedAt',
+                    'date statusKey leaveRequestStatus requestedStatusKey previousStatusKey leaveRequestKind leaveRequestGroupId leaveRequestFromDate leaveRequestToDate leaveRequestDayPart leaveDeductionTimes leaveRequestedAt',
                 )
                 .lean()
                 .maxTimeMS(12000),
@@ -906,7 +955,7 @@ export async function getEmployeeAttendanceProfile(req, res) {
         const events = [];
         const appliedCounts = emptyAppliedCounts();
         const appliedGroups = new Set();
-        const requestStats = tallyRequestStats(requestRows);
+        const requestStats = tallyRequestStats(requestRows, { from, to });
         let lastAnnualLeaveDate = '';
 
         for (const row of attendanceRows) {
@@ -927,7 +976,9 @@ export async function getEmployeeAttendanceProfile(req, res) {
                     `${row.date}-${appliedKey || key}`;
                 if (appliedKey && !appliedGroups.has(groupId)) {
                     appliedGroups.add(groupId);
-                    appliedCounts[appliedKey] += 1;
+                    appliedCounts[appliedKey] += LEAVE_DAY_BUCKETS.has(appliedKey)
+                        ? leaveRequestDayCount(row, from, to)
+                        : 1;
                 }
             }
             if (LEAVE_STATUS_KEYS.has(key)) {
@@ -950,6 +1001,11 @@ export async function getEmployeeAttendanceProfile(req, res) {
                     leaveDayFraction: Number(row.leaveDayFraction) || 0,
                     leaveRequestDayPart: String(row.leaveRequestDayPart || '').trim(),
                     leaveDeductionTimes: Number(row.leaveDeductionTimes) || 0,
+                    leaveRequestFromDate: String(row.leaveRequestFromDate || '').trim(),
+                    leaveRequestToDate: String(row.leaveRequestToDate || '').trim(),
+                    leaveRequestGroupId: String(row.leaveRequestGroupId || '').trim(),
+                    leaveRequestStatus: String(row.leaveRequestStatus || '').trim(),
+                    requestedStatusKey: String(row.requestedStatusKey || '').trim(),
                 });
             }
         }

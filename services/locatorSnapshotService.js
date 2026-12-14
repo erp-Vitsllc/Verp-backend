@@ -731,7 +731,7 @@ function currentKmFromSnapshot(row) {
  * Period running KM from snapshot odometer deltas — skip GPS glitches and resets.
  * Do not use Locator's live `distance` / `status_duration` as the period total.
  */
-function runningKmSumForDeviceInRange(deviceRows, start, end, { calendarMonth = false } = {}) {
+export function runningKmSumForDeviceInRange(deviceRows, start, end, { calendarMonth = false } = {}) {
     const sorted = [...(deviceRows || [])]
         .filter((row) => snapshotDistanceM(row) > 0)
         .sort((a, b) => new Date(a.capturedAt) - new Date(b.capturedAt));
@@ -2094,6 +2094,66 @@ export function listKilometerUpdateMonthKeys(now = new Date()) {
 }
 
 /**
+ * Daily running km for one device. Same totals as runningKmSumForDeviceInRange per day.
+ * One sort and one walk: the day sheet used to copy and sort the whole month for every day.
+ */
+export function dailyRunningKmByDate(deviceRows, dates = []) {
+    const ordered = [...dates].filter(Boolean).sort();
+    const days = Object.fromEntries(ordered.map((date) => [date, 0]));
+    if (!ordered.length) return days;
+
+    const points = [];
+    for (const row of deviceRows || []) {
+        const meters = snapshotDistanceM(row);
+        if (!(meters > 0)) continue;
+        const at = new Date(row.capturedAt).getTime();
+        if (!Number.isFinite(at)) continue;
+        points.push({ meters, at });
+    }
+    points.sort((left, right) => left.at - right.at);
+
+    const bounds = ordered.map((date) => {
+        const dayStart = startOfDayFromLocalKey(date);
+        const dayEnd = new Date(dayStart.getFullYear(), dayStart.getMonth(), dayStart.getDate() + 1);
+        return { date, startMs: dayStart.getTime(), endMs: dayEnd.getTime() };
+    });
+
+    let index = 0;
+    let prev = null;
+    for (const bound of bounds) {
+        while (index < points.length && points[index].at < bound.startMs) {
+            prev = points[index];
+            index += 1;
+        }
+        let cursor = null;
+        if (prev) {
+            const gapToStart = bound.startMs - prev.at;
+            if (gapToStart >= 0 && gapToStart <= MAX_RUNNING_KM_ANCHOR_GAP_MS) cursor = prev;
+        }
+        let total = 0;
+        let scan = index;
+        while (scan < points.length && points[scan].at < bound.endMs) {
+            const point = points[scan];
+            if (cursor) {
+                const km = (point.meters - cursor.meters) / 1000;
+                const spanDays = Math.max((point.at - cursor.at) / 86_400_000, 1 / 24);
+                if (Number.isFinite(km) && km > 0 && km / spanDays <= MAX_RUNNING_KM_PER_DAY) {
+                    total += km;
+                }
+            }
+            cursor = point;
+            scan += 1;
+        }
+        days[bound.date] = Number(total.toFixed(2)) || 0;
+        if (scan > index) {
+            prev = points[scan - 1];
+            index = scan;
+        }
+    }
+    return days;
+}
+
+/**
  * One kilometer per vehicle per day, using the same odometer delta as the fuel month total.
  * Reads stored GPS samples only. Does not call the idling report.
  */
@@ -2117,7 +2177,7 @@ export async function buildKilometerDaySheet(deviceIds = [], monthKey) {
             deviceId: { $in: ids },
             capturedAt: { $gte: start, $lt: end },
         })
-            .select(GPS_SNAPSHOT_POINT_SELECT)
+            .select('deviceId odometer totalDistanceM capturedAt')
             .maxTimeMS(12000)
             .lean(),
     ]);
@@ -2130,15 +2190,9 @@ export async function buildKilometerDaySheet(deviceIds = [], monthKey) {
     }
 
     for (const id of ids) {
-        const deviceRows = (byDevice.get(String(id)) || []).sort(
-            (left, right) => new Date(left.capturedAt) - new Date(right.capturedAt),
-        );
         const days = daysByDevice[String(id)];
-        for (const date of dates) {
-            const dayStart = startOfDayFromLocalKey(date);
-            const dayEnd = new Date(dayStart.getFullYear(), dayStart.getMonth(), dayStart.getDate() + 1);
-            days[date] = runningKmSumForDeviceInRange(deviceRows, dayStart, dayEnd) || 0;
-        }
+        const computed = dailyRunningKmByDate(byDevice.get(String(id)) || [], dates);
+        for (const date of dates) days[date] = computed[date] || 0;
     }
 
     return { dates, daysByDevice };

@@ -99,6 +99,27 @@ describe('historical leave attendance overlay', () => {
         assert.equal(monthCounts['mongo-1'].on_leave || 0, 0);
     });
 
+    it('counts annual leave only through the given day and leaves later days out', () => {
+        const overlay = overlayHistoricalLeave(profile, {
+            from: '2026-01-01',
+            to: '2026-12-31',
+            annualThrough: '2026-07-05',
+        });
+        assert.equal(overlay.extraCounts.on_leave, 4);
+        assert.equal(overlay.extraCounts.sick_leave, 3);
+        assert.equal(
+            overlay.calendarRecords.filter((row) => row.statusKey === 'on_leave' && row.date > '2026-07-05').length,
+            0,
+        );
+
+        const none = overlayHistoricalLeave(profile, {
+            from: '2026-01-01',
+            to: '2026-12-31',
+            annualThrough: '2026-06-30',
+        });
+        assert.equal(none.extraCounts.on_leave, 0);
+    });
+
     it('clips dated leave to the requested period', () => {
         const overlay = overlayHistoricalLeave(profile, {
             from: '2026-08-01',

@@ -274,9 +274,11 @@ export async function getEmployeeLeaveDirectory(req, res) {
         );
         const countsByEmp = {};
         const countedDays = new Set();
+        const annualThrough = shiftDateKey(dubaiTodayDateKey(), -1);
         for (const row of leaveRows || []) {
             const key = leaveStatusKeyForCount(row);
             if (!LEAVE_COUNT_KEYS.includes(key)) continue;
+            if (key === 'on_leave' && String(row.date || '') > annualThrough) continue;
             if (!isLeaveEntryVisible(row, visibility, visibilityByCode)) continue;
             const id =
                 (visibility.has(String(row.employeeMongoId || ''))
@@ -333,7 +335,11 @@ export async function getEmployeeLeaveDirectory(req, res) {
             if (!/^\d{4}-\d{2}-\d{2}$/.test(rangeStart)) continue;
             const weight = requestLeaveWeight(row);
             let cursor = rangeStart > from ? rangeStart : from;
-            const endKey = rangeEnd < to ? rangeEnd : to;
+            let endKey = rangeEnd < to ? rangeEnd : to;
+            if (key === 'on_leave') {
+                if (cursor > annualThrough) continue;
+                if (endKey > annualThrough) endKey = annualThrough;
+            }
             while (cursor && cursor <= endKey) {
                 const dayKey = `${id}|${cursor}`;
                 if (!countedDays.has(dayKey)) {
@@ -353,6 +359,7 @@ export async function getEmployeeLeaveDirectory(req, res) {
             from: yearRaw === 'all' ? '' : from,
             to,
             countsByEmp,
+            annualThrough,
         });
 
         const list = employees.map((emp) => {

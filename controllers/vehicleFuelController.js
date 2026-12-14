@@ -677,6 +677,15 @@ function fleetVehicleOption(vehicle, limitByVehicle) {
     };
 }
 
+function kilometerUpdateMonthKeys(query) {
+    // The screen opens on one month. scope=all is the only path that walks the GPS history.
+    if (String(query?.scope || '').trim().toLowerCase() === 'all') return listKilometerUpdateMonthKeys();
+    const monthKey = String(query?.monthKey || '').trim();
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey)) return [monthKey];
+    const now = new Date();
+    return [`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`];
+}
+
 export async function listKilometerUpdates(req, res) {
     try {
         const vehicles = await loadFuelFleetVehicles(req);
@@ -689,7 +698,7 @@ export async function listKilometerUpdates(req, res) {
                 .map((row) => [String(row.vehicleId), Number(row.limitValue)]),
         );
         const deviceIds = vehicles.map((vehicle) => vehicle.locatorDeviceId);
-        const monthKeys = listKilometerUpdateMonthKeys();
+        const monthKeys = kilometerUpdateMonthKeys(req.query);
         const months = [];
         for (let index = 0; index < monthKeys.length; index += 3) {
             const batch = monthKeys.slice(index, index + 3);

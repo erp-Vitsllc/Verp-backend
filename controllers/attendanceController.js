@@ -21,6 +21,7 @@ import {
 } from '../utils/workingTimeHelpers.js';
 import { addDaysKey, dayWorkedMinutes, evaluateFlexibleDay, flexibleOtFieldsFromDuration, isOvertimePunchTime, mapPunchWithoutOvertime, requiredHoursForDate } from '../utils/flexibleAttendance.js';
 import { ensureAttachmentPersistedToS3, signOrKeepAttachmentUrl } from '../utils/s3Upload.js';
+import { sickLeaveAttachmentError } from '../utils/sickLeaveAttachment.js';
 import { settleFulfilledLeaveRequest } from '../utils/leaveRequestSettlement.js';
 import { dropMappedOvertime, flexibleOtManualUpdate, refreshFlexibleOtRecords } from '../utils/syncFlexibleOt.js';
 import {
@@ -1930,7 +1931,19 @@ export async function markAttendance(req, res) {
             const timeIn = raw?.timeIn != null && raw.timeIn !== '—' ? String(raw.timeIn).trim() : '';
             const timeOut = raw?.timeOut != null && raw.timeOut !== '—' ? String(raw.timeOut).trim() : '';
             const reason = String(raw?.reason || '').trim();
-            const storedFile = await storeLeaveAttachment(raw?.attachmentData, raw?.attachmentName);
+            const attachmentName = String(raw?.attachmentName || '').trim();
+            if (statusKey === 'sick_leave') {
+                const attachmentError = sickLeaveAttachmentError(raw?.attachmentData, attachmentName, {
+                    required: !approvalCtx.actorIsHr,
+                });
+                if (attachmentError) {
+                    return res.status(400).json({ message: attachmentError });
+                }
+            }
+            const storedFile = await storeLeaveAttachment(raw?.attachmentData, attachmentName);
+            if (statusKey === 'sick_leave' && !storedFile?.attachmentKey && !approvalCtx.actorIsHr) {
+                return res.status(400).json({ message: 'The sick leave PDF could not be saved.' });
+            }
 
             const result = await queueOrApplyManualMark(approvalCtx, {
                 employee: markEmployee,
@@ -3586,11 +3599,19 @@ export async function markTeamAttendance(req, res) {
             return res.status(400).json({ message: 'Reason is required.' });
         }
         const attachmentName = String(req.body?.attachmentName || '').trim();
-        const storedFile = await storeLeaveAttachment(req.body?.attachmentData, attachmentName);
         const markedBy = req.user?.id || null;
         const approvalCtx = await loadChangeApprovalContext(req);
+        if (statusKey === 'sick_leave') {
+            const attachmentError = sickLeaveAttachmentError(req.body?.attachmentData, attachmentName, {
+                required: !approvalCtx.actorIsHr,
+            });
+            if (attachmentError) {
+                return res.status(400).json({ message: attachmentError });
+            }
+        }
+        const storedFile = await storeLeaveAttachment(req.body?.attachmentData, attachmentName);
         if (statusKey === 'sick_leave' && !storedFile?.attachmentKey && !approvalCtx.actorIsHr) {
-            return res.status(400).json({ message: 'An attachment is required for sick leave.' });
+            return res.status(400).json({ message: 'The sick leave PDF could not be saved.' });
         }
         const saved = [];
         const pending = [];
@@ -3633,7 +3654,9 @@ export async function markTeamAttendance(req, res) {
                 timeIn,
                 timeOut,
                 reason,
-                attachmentName,
+                attachmentName: storedFile?.attachmentName || attachmentName,
+                attachmentKey: storedFile?.attachmentKey || '',
+                attachmentMime: storedFile?.attachmentMime || '',
                 markedBy,
                 employeeId: emp.employeeId || '',
                 employeeName: [emp.firstName, emp.lastName].filter(Boolean).join(' ').trim(),
@@ -3845,8 +3868,8 @@ export async function getAttendancePendingInbox(req, res) {
             }
         }
 
-        const items = groupedRows
-            .map((r) => {
+        const items = await Promise.all(groupedRows
+            .map(async (r) => {
                 const kind = String(r.leaveRequestKind || '');
                 const isYellow = kind === 'yellow';
                 const isFuture = kind.startsWith('future_');
@@ -3874,6 +3897,10 @@ export async function getAttendancePendingInbox(req, res) {
                     : isFuture
                         ? `${requestedLabel} request for ${rangeLabel}${dayPartLabel}`
                         : `Leave change: mark ${r.date} as ${requestedLabel} (currently ${currentLabel})`;
+                const attachmentKey = String(r.attachmentKey || '').trim();
+                const attachmentUrl = attachmentKey
+                    ? (await signOrKeepAttachmentUrl(attachmentKey)) || ''
+                    : '';
 
                 return {
                     id: String(r._id),
@@ -3900,6 +3927,7 @@ export async function getAttendancePendingInbox(req, res) {
                     timeOut: r.timeOut || '',
                     reason: r.leaveRequestReason || r.reason || '',
                     attachmentName: r.attachmentName || '',
+                    attachmentUrl,
                     leaveRequestStatus: r.leaveRequestStatus || 'pending',
                     approvalStatus: r.leaveRequestStatus || 'pending',
                     status: 'Pending',
@@ -3908,7 +3936,7 @@ export async function getAttendancePendingInbox(req, res) {
                     extra2: summary,
                     message: summary,
                 };
-            });
+            }));
 
         const offDayLoaded = await offDayPromise;
         const offDayItems = offDayLoaded.items || [];
@@ -4570,7 +4598,16 @@ export async function requestAttendanceLeave(req, res) {
         const requestedStatusKey = String(req.body?.requestedStatusKey || '').trim();
         const reason = String(req.body?.reason || '').trim();
         const attachmentName = String(req.body?.attachmentName || '').trim();
+        if (requestedStatusKey === 'sick_leave') {
+            const attachmentError = sickLeaveAttachmentError(req.body?.attachmentData, attachmentName);
+            if (attachmentError) {
+                return res.status(400).json({ message: attachmentError });
+            }
+        }
         const storedFile = await storeLeaveAttachment(req.body?.attachmentData, attachmentName);
+        if (requestedStatusKey === 'sick_leave' && !storedFile?.attachmentKey) {
+            return res.status(400).json({ message: 'The sick leave PDF could not be saved.' });
+        }
         const isLateArrival = requestedStatusKey === 'late_arrived';
         const usesDayPart = isLateArrival || requestedStatusKey === 'authorized_leave';
         const requestedPart = String(req.body?.dayPart || 'full').trim();
@@ -5017,6 +5054,12 @@ export async function requestAttendanceFuture(req, res) {
         const kind = String(req.body?.kind || 'leave').trim() || 'leave';
         const reason = String(req.body?.reason || '').trim();
         const attachmentName = String(req.body?.attachmentName || '').trim();
+        if (kind === 'sick_leave') {
+            const attachmentError = sickLeaveAttachmentError(req.body?.attachmentData, attachmentName);
+            if (attachmentError) {
+                return res.status(400).json({ message: attachmentError });
+            }
+        }
         const storedFile = await storeLeaveAttachment(req.body?.attachmentData, attachmentName);
         const isMultiDay = fromDate !== toDate;
         const isAnnualLeave = kind === 'annual_leave';
@@ -5061,7 +5104,7 @@ export async function requestAttendanceFuture(req, res) {
             return res.status(400).json({ message: 'Reason is required.' });
         }
         if (isSickLeave && !storedFile?.attachmentKey) {
-            return res.status(400).json({ message: 'An attachment is required for sick leave.' });
+            return res.status(400).json({ message: 'The sick leave PDF could not be saved.' });
         }
 
         const todayKey = getDubaiDateKey();

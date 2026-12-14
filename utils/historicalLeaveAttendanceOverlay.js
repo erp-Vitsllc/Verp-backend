@@ -96,7 +96,7 @@ function eachDateKey(start, end, onDate) {
  * entries, and calendar days. System leave is skipped so live Attendance is
  * not double-counted.
  */
-export function overlayHistoricalLeave(profile, { from = '', to = '', includeCountOnly = true } = {}) {
+export function overlayHistoricalLeave(profile, { from = '', to = '', includeCountOnly = true, annualThrough = '' } = {}) {
     const extraCounts = emptyLeaveCounts();
     const entries = [];
     const calendarRecords = [];
@@ -113,7 +113,9 @@ export function overlayHistoricalLeave(profile, { from = '', to = '', includeCou
         const remarks = String(row.remarks || '').trim();
 
         if (hasDates) {
-            const clip = clipRange(start, end, from, to);
+            const annualCap = statusKey === 'on_leave' && isDateKey(annualThrough) ? annualThrough : '';
+            const clipTo = annualCap && (!isDateKey(to) || annualCap < to) ? annualCap : to;
+            const clip = clipRange(start, end, from, clipTo);
             if (!clip) continue;
             const days = datedLeaveDays(row, start, end, clip.start, clip.end);
             if (days <= 0) continue;
@@ -306,7 +308,7 @@ function periodIncludesUndatedCounts(from, to) {
     return from === `${year}-01-01` && to === `${year}-12-31`;
 }
 
-export function addOverlayCountsForEmployees({ profilesByCode, employees, from, to, countsByEmp }) {
+export function addOverlayCountsForEmployees({ profilesByCode, employees, from, to, countsByEmp, annualThrough = '' }) {
     const next = countsByEmp || {};
     // Undated enrollment totals have no day to place inside a month. A full
     // year (or an open range) still includes them; a month does not.
@@ -315,7 +317,7 @@ export function addOverlayCountsForEmployees({ profilesByCode, employees, from, 
         const code = String(employee?.employeeId || '').trim();
         const profile = profilesByCode?.get(code);
         if (!profile) continue;
-        const overlay = overlayHistoricalLeave(profile, { from, to, includeCountOnly });
+        const overlay = overlayHistoricalLeave(profile, { from, to, includeCountOnly, annualThrough });
         const id = String(employee._id);
         if (!next[id]) next[id] = {};
         for (const [statusKey, days] of Object.entries(overlay.extraCounts)) {
