@@ -13,7 +13,7 @@ import { resolveFrontendBaseUrl } from './resolveFrontendBaseUrl.js';
 import { generatePdf } from './generatePdf.js';
 import { VEHICLE_HANDOVER_PDF_SELECTOR } from './assetHandoverPdfConstants.js';
 import { isJwtSystemSuperUser } from './systemSuperUser.js';
-import { resolvePreviousHandoverAssignee } from './vehicleHandoverApprovalFlow.js';
+import { buildHandoverAssignDetailsUrl, resolvePreviousHandoverAssignee } from './vehicleHandoverApprovalFlow.js';
 
 export const VEHICLE_HANDOVER_EVENT = 'hrm.vehicle.handover';
 
@@ -492,4 +492,25 @@ export async function notifyVehicleHandoverAfterHrDecision({
         ).catch(() => null);
     }
     return summarize([result]);
+}
+
+/** HR marked handover changes as a fine. Ask the Admin Officer to create the vehicle damage fine. */
+export async function notifyAdminOfficerToAddHandoverFine({ asset, historyId, adminOfficer }) {
+    const officer = await loadEmployee(adminOfficer);
+    const label = vehicleLabel(asset);
+    const link = buildHandoverAssignDetailsUrl(asset?._id, historyId);
+    const text = `HR approved handover changes on ${label} as a fine. Open the handover and use Add Fine. ${link}`;
+    return deliverVehicleHandoverMessage({
+        step: 'admin_add_handover_fine',
+        employee: officer,
+        subject: `Add vehicle damage fine: ${label}`,
+        text,
+        html: wrapHtml(
+            'Add vehicle damage fine',
+            `<p>HR approved handover changes on <strong>${label}</strong> as a fine.</p>
+             <p>Open the handover and use <strong>Add Fine</strong>. The vehicle, assignee, scratched areas, and photos are already filled in. Save a draft if you need to, then submit the fine. It then goes to HR through the normal fine flow.</p>
+             <p><a href="${link}">Open handover</a></p>`,
+        ),
+        recordId: String(historyId || ''),
+    });
 }

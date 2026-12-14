@@ -11,6 +11,7 @@ import SalaryHistoricalProfile from '../models/SalaryHistoricalProfile.js';
 import SalarySlipMonth from '../models/SalarySlipMonth.js';
 import UtilityBillPayment from '../models/UtilityBillPayment.js';
 import { isCompanyShellEmployee } from './attendanceEmployeeFilters.js';
+import { roundPayrollAmount } from './payrollAmount.js';
 import { resolveEmployeeFinePayableAmount } from './finePayableAmount.js';
 import { getScheduledEmailTimeZone, getZonedParts } from './scheduleDailyAtMidnight.js';
 import {
@@ -120,6 +121,16 @@ function leaveChargeWeight(row, authorized) {
 function money(value) {
     const n = Number(value);
     return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
+/** Unpaid leave salary or ticket. Same figure as the leave-payment balance. */
+export function slipBenefitBalance(remaining) {
+    return money(Math.max(0, money(remaining)));
+}
+
+/** Final payroll dirham. Rates stay on money(); payable lines use this. */
+function pay(value) {
+    return roundPayrollAmount(money(value));
 }
 
 function formatAed(value) {
@@ -1216,14 +1227,14 @@ export async function buildSalarySlipPayload({
             ticketAmount = money(ticketAmount + money(cycle.ticketAmount));
         }
     }
-    const leaveFromCycles = leaveSalaryAmount;
-    const ticketFromCycles = ticketAmount;
     const leaveRemaining = toAed(leaveTicketState?.leaveRemaining);
     const ticketRemaining = money(leaveTicketState?.ticketRemaining);
     const leaveDue = toAed(leaveTicketState?.leaveDue || leaveTicketState?.entitlements?.totalLeaveSalary);
     const ticketDue = money(leaveTicketState?.ticketDue || leaveTicketState?.entitlements?.totalTicketAmount);
-    const leavePayMax = money(leaveRemaining + leaveFromCycles) || leaveDue;
-    const ticketPayMax = money(ticketRemaining + ticketFromCycles) || ticketDue;
+    // Outstanding balance only. A payment already on the leave card is not added
+    // back, and a fully paid entitlement is not treated as money still owed.
+    const leavePayMax = slipBenefitBalance(leaveRemaining);
+    const ticketPayMax = slipBenefitBalance(ticketRemaining);
     const leavePeriod = leaveTicketSlipBasis(profile?.paymentCycles, ym, 'leave', leaveTicketState?.entitlements);
     const ticketPeriod = leaveTicketSlipBasis(profile?.paymentCycles, ym, 'ticket', leaveTicketState?.entitlements);
     upsertEarning(earnings, 'Leave Salary', leavePeriod, leaveSalaryAmount);
@@ -1784,7 +1795,7 @@ export async function buildSalarySlipPayload({
 
 function presentSalarySlipPolicyExclusions(slip) {
     const exclusions = slip?.exclusions || {};
-    if (!exclusions.leave && !exclusions.attendance) return withZohoSalary(slip);
+    if (!exclusions.leave && !exclusions.attendance) return withZohoSalary(recalcSalarySlip(slip));
     const hideLeaveStats = Boolean(exclusions.leave || exclusions.attendance);
     const next = {
         ...slip,
@@ -1965,11 +1976,11 @@ function preferLiveComputed(merged, live) {
         summary: live.summary || merged.summary,
         thisMonthOverrides: overrides,
     }));
-    const leaveAmount = money(
+    const leaveAmount = pay(
         (yearlyEarnings.find((row) => rowNameKey(row) === 'leave salary') ||
             earnings.find((row) => rowNameKey(row) === 'leave salary'))?.amount,
     );
-    const ticketAmount = money(
+    const ticketAmount = pay(
         (yearlyEarnings.find((row) => rowNameKey(row) === 'travel allowance') ||
             yearlyEarnings.find((row) => rowNameKey(row) === 'ticket') ||
             earnings.find((row) => rowNameKey(row) === 'ticket'))?.amount,
@@ -1979,16 +1990,16 @@ function preferLiveComputed(merged, live) {
         leaveSalary: {
             ...(live.summary?.leaveSalary || {}),
             amount: leaveAmount,
-            remaining: money(live.summary?.leaveSalary?.remaining),
-            max: money(live.summary?.leaveSalary?.max),
-            due: money(live.summary?.leaveSalary?.due),
+            remaining: pay(live.summary?.leaveSalary?.remaining),
+            max: pay(live.summary?.leaveSalary?.max),
+            due: pay(live.summary?.leaveSalary?.due),
         },
         airTicket: {
             ...(live.summary?.airTicket || {}),
             amount: ticketAmount,
-            remaining: money(live.summary?.airTicket?.remaining),
-            max: money(live.summary?.airTicket?.max),
-            due: money(live.summary?.airTicket?.due),
+            remaining: pay(live.summary?.airTicket?.remaining),
+            max: pay(live.summary?.airTicket?.max),
+            due: pay(live.summary?.airTicket?.due),
         },
     };
     return next;
@@ -2029,7 +2040,7 @@ function manualOtherDeductionOf(slip) {
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 120);
-    return { description, amount: Math.max(0, money(raw.amount)) };
+    return { description, amount: Math.max(0, pay(raw.amount)) };
 }
 
 function applyManualOtherDeduction(rows, manual) {
@@ -2079,14 +2090,14 @@ function pushDetailsIntoDeductions(slip) {
         );
     }
     const fineTotal = (slip.fines || []).reduce(
-        (sum, row) => sum + money(row.thisMonthAmount ?? row.thisMonth),
+        (sum, row) => sum + pay(row.thisMonthAmount ?? row.thisMonth),
         0,
     );
     if (fineTotal > 0 || (slip.fines || []).length) {
         deductions = setDeductionAmount(deductions, 'Fine', fineTotal);
     }
     const utilTotal = (slip.utilities || []).reduce(
-        (sum, row) => sum + money(row.thisMonthAmount ?? row.thisMonth),
+        (sum, row) => sum + pay(row.thisMonthAmount ?? row.thisMonth),
         0,
     );
     deductions = setDeductionAmount(deductions, 'Utility Excess', utilTotal);
@@ -2097,55 +2108,56 @@ function pushDetailsIntoDeductions(slip) {
 /**
  * Recompute totals that depend on earnings / deductions / detail rows.
  */
+function roundBenefitSummary(block) {
+    if (!block || typeof block !== 'object') return block;
+    const next = { ...block };
+    for (const key of ['amount', 'remaining', 'max', 'due']) {
+        if (next[key] != null && next[key] !== '') next[key] = pay(next[key]);
+    }
+    return next;
+}
+
 export function recalcSalarySlip(slip) {
     if (!slip) return slip;
-    const earnings = (slip.earnings || []).map((row) => ({ ...row, amount: money(row.amount) }));
+    const earnings = (slip.earnings || []).map((row) => ({ ...row, amount: pay(row.amount) }));
     const yearlyEarnings = (slip.yearlyEarnings || []).map((row) => ({
         ...row,
-        amount: money(row.amount),
+        amount: pay(row.amount),
     }));
     const manualOtherDeduction = manualOtherDeductionOf(slip);
     const deductions = applyManualOtherDeduction(
-        (slip.deductions || []).map((row) => ({ ...row, amount: money(row.amount) })),
+        (slip.deductions || []).map((row) => ({ ...row, amount: pay(row.amount) })),
         manualOtherDeduction,
     );
-    const grossEarnings = money(earnings.reduce((sum, row) => sum + money(row.amount), 0));
-    const yearlyGrossEarnings = money(yearlyEarnings.reduce((sum, row) => sum + money(row.amount), 0));
-    const totalDeductions = money(deductions.reduce((sum, row) => sum + money(row.amount), 0));
-    const netSalary = money(Math.max(0, grossEarnings - totalDeductions));
+    const grossEarnings = earnings.reduce((sum, row) => sum + pay(row.amount), 0);
+    const yearlyGrossEarnings = yearlyEarnings.reduce((sum, row) => sum + pay(row.amount), 0);
+    const totalDeductions = deductions.reduce((sum, row) => sum + pay(row.amount), 0);
+    const netSalary = Math.max(0, grossEarnings - totalDeductions);
     const attendanceDeductions = (slip.attendanceDeductions || []).map((row) => ({
         ...row,
-        total: money(row.total),
+        total: pay(row.total),
     }));
-    const attendanceDeductionTotal = money(
-        attendanceDeductions.reduce((sum, row) => sum + money(row.total), 0),
-    );
+    const attendanceDeductionTotal = attendanceDeductions.reduce((sum, row) => sum + pay(row.total), 0);
     const loanSchedule = (slip.loanSchedule || []).map((row) => {
-        const thisMonthAmount = money(row.thisMonthAmount ?? row.thisMonth);
+        const thisMonthAmount = pay(row.thisMonthAmount ?? row.thisMonth);
         return { ...row, thisMonthAmount, thisMonth: formatAed(thisMonthAmount) };
     });
     const fines = (slip.fines || []).map((row) => {
-        const thisMonthAmount = money(row.thisMonthAmount ?? row.thisMonth);
+        const thisMonthAmount = pay(row.thisMonthAmount ?? row.thisMonth);
         return { ...row, thisMonthAmount, thisMonth: formatAed(thisMonthAmount) };
     });
     const utilities = (slip.utilities || []).map((row) => {
         const total = money(row.total ?? row.amount);
         return { ...row, total, amount: row.amount || formatAed(total) };
     });
-    const salaryAdvance = money(
-        loanSchedule
-            .filter((row) => /advance/i.test(String(row.type || '')))
-            .reduce((sum, row) => sum + money(row.thisMonthAmount), 0),
-    );
-    const loan = money(
-        loanSchedule
-            .filter((row) => !/advance/i.test(String(row.type || '')))
-            .reduce((sum, row) => sum + money(row.thisMonthAmount), 0),
-    );
-    const fine = money(fines.reduce((sum, row) => sum + money(row.thisMonthAmount), 0));
-    const utilityExcess = money(
-        utilities.reduce((sum, row) => sum + money(row.thisMonthAmount ?? row.thisMonth), 0),
-    );
+    const salaryAdvance = loanSchedule
+        .filter((row) => /advance/i.test(String(row.type || '')))
+        .reduce((sum, row) => sum + pay(row.thisMonthAmount), 0);
+    const loan = loanSchedule
+        .filter((row) => !/advance/i.test(String(row.type || '')))
+        .reduce((sum, row) => sum + pay(row.thisMonthAmount), 0);
+    const fine = fines.reduce((sum, row) => sum + pay(row.thisMonthAmount), 0);
+    const utilityExcess = utilities.reduce((sum, row) => sum + pay(row.thisMonthAmount ?? row.thisMonth), 0);
     const card = salarySlipCardPay({
         ...slip,
         earnings,
@@ -2170,6 +2182,13 @@ export function recalcSalarySlip(slip) {
         totalDeductions,
         netSalary,
         amountInWords: amountInWordsAed(netSalary),
+        summary: slip.summary
+            ? {
+                ...slip.summary,
+                leaveSalary: roundBenefitSummary(slip.summary.leaveSalary),
+                airTicket: roundBenefitSummary(slip.summary.airTicket),
+            }
+            : slip.summary,
         reconciliation: {
             attendance: attendanceDeductionTotal,
             salaryAdvance,
@@ -2307,8 +2326,8 @@ function overtimeDaysCount(slip) {
 /** Same monthly earning rows and overtime formula as the salary slip card. */
 function cardMonthlyEarning(slip, name) {
     const daily = daySalaryOfSlip(slip);
-    if (name === 'Overtime Hours') return money((daily / 10) * overtimeHoursCount(slip));
-    if (name === 'Overtime Days') return money(daily * overtimeDaysCount(slip));
+    if (name === 'Overtime Hours') return pay((daily / 10) * overtimeHoursCount(slip));
+    if (name === 'Overtime Days') return pay(daily * overtimeDaysCount(slip));
     if (name === 'Phone Allowance' || name === 'Reward') return namedAmount(slip?.earnings, name);
     return cardSalaryAmount(slip, name);
 }
@@ -2325,10 +2344,10 @@ const LOSS_OF_PAY_GROUP = {
 };
 
 function scheduleMonthTotal(rows, predicate) {
-    return money((Array.isArray(rows) ? rows : []).reduce((sum, row) => {
+    return (Array.isArray(rows) ? rows : []).reduce((sum, row) => {
         if (typeof predicate === 'function' && !predicate(row)) return sum;
-        return sum + money(row?.thisMonthAmount ?? row?.thisMonth);
-    }, 0));
+        return sum + pay(row?.thisMonthAmount ?? row?.thisMonth);
+    }, 0);
 }
 
 /** Loan, fine, utility, and salary advance as shown on the salary slip deduction card. */
@@ -2351,7 +2370,7 @@ function salarySlipScheduleDeductions(slip) {
         loanAmount,
         utilityAmount,
         manualAmount,
-        total: money(fineAmount + advanceAmount + loanAmount + utilityAmount + manualAmount),
+        total: fineAmount + advanceAmount + loanAmount + utilityAmount + manualAmount,
     };
 }
 
@@ -2365,7 +2384,7 @@ export function salarySlipLossOfPay(slip) {
         if ((excludeLeave || excludeAttendance) && group === 'leave') return sum;
         if (excludeAttendance && group === 'attendance') return sum;
         if (name === 'Annual Leave' && !(annualDays > 0)) return sum;
-        return money(sum + namedAmount(slip?.deductions, name));
+        return sum + pay(namedAmount(slip?.deductions, name));
     }, 0);
 }
 
@@ -2392,38 +2411,38 @@ function cardBenefitAmount(slip, summaryAmount, yearlyName, earningName) {
  */
 function salarySlipCardPay(slip) {
     const skipOvertime = Boolean(slip?.exclusions?.attendance);
-    const basicSalary = cardMonthlyEarning(slip, 'Basic Salary');
-    const contracted = money(CONTRACT_SALARY_NAMES.reduce(
-        (sum, name) => sum + cardMonthlyEarning(slip, name),
+    const basicSalary = pay(cardMonthlyEarning(slip, 'Basic Salary'));
+    const contracted = CONTRACT_SALARY_NAMES.reduce(
+        (sum, name) => sum + pay(cardMonthlyEarning(slip, name)),
         0,
-    ));
-    const phone = cardMonthlyEarning(slip, 'Phone Allowance');
-    const otHours = skipOvertime ? 0 : cardMonthlyEarning(slip, 'Overtime Hours');
-    const otDays = skipOvertime ? 0 : cardMonthlyEarning(slip, 'Overtime Days');
-    const reward = cardMonthlyEarning(slip, 'Reward');
-    const leave = cardBenefitAmount(
+    );
+    const phone = pay(cardMonthlyEarning(slip, 'Phone Allowance'));
+    const otHours = skipOvertime ? 0 : pay(cardMonthlyEarning(slip, 'Overtime Hours'));
+    const otDays = skipOvertime ? 0 : pay(cardMonthlyEarning(slip, 'Overtime Days'));
+    const reward = pay(cardMonthlyEarning(slip, 'Reward'));
+    const leave = pay(cardBenefitAmount(
         slip,
         slip?.summary?.leaveSalary?.amount,
         'Leave Salary',
         'Leave Salary',
-    );
-    const ticket = cardBenefitAmount(
+    ));
+    const ticket = pay(cardBenefitAmount(
         slip,
         slip?.summary?.airTicket?.amount,
         'Travel Allowance',
         'Ticket',
-    );
-    const monthlySalary = contracted || money(slip?.summary?.monthlySalary);
-    const extra = money(phone + otHours + otDays + reward + leave + ticket);
+    ));
+    const monthlySalary = contracted || pay(slip?.summary?.monthlySalary);
+    const extra = phone + otHours + otDays + reward + leave + ticket;
     const lossOfPay = salarySlipLossOfPay(slip);
     const buckets = salarySlipScheduleDeductions(slip);
-    const zohoSalary = money(monthlySalary + extra - lossOfPay);
-    const netSalaryPayable = money(zohoSalary - buckets.total);
+    const zohoSalary = monthlySalary + extra - lossOfPay;
+    const netSalaryPayable = Math.max(0, zohoSalary - buckets.total);
     return {
         basicSalary,
         monthlySalary,
         extra,
-        ot: money(otHours + otDays),
+        ot: otHours + otDays,
         reward,
         leave,
         ticket,
@@ -2431,7 +2450,7 @@ function salarySlipCardPay(slip) {
         buckets,
         zohoSalary,
         netSalaryPayable,
-        deduction: money(lossOfPay + buckets.total),
+        deduction: lossOfPay + buckets.total,
     };
 }
 
@@ -2444,14 +2463,14 @@ export function salarySlipZohoPay(slip) {
 export function salarySlipPayrollFigures(slip) {
     const card = salarySlipCardPay(slip);
     const reconciliation = slip?.reconciliation || {};
-    const netSalary = money(slip?.netSalary);
+    const netSalary = pay(slip?.netSalary);
     const { buckets } = card;
     const actualSalary = card.netSalaryPayable;
     return {
         monthKey: monthKeyOf(slip?.monthKey),
         monthlySalary: card.monthlySalary,
         basicSalary: card.basicSalary,
-        otherAllowance: money(Math.max(0, card.monthlySalary - card.basicSalary)),
+        otherAllowance: Math.max(0, card.monthlySalary - card.basicSalary),
         presentDays: labeledCount(slip?.attendance?.presentDays),
         sheetPresentDays: sheetPresentDaysOf(slip),
         leaveDays: labeledCount(slip?.attendance?.workingDayLeaves),
@@ -2460,7 +2479,7 @@ export function salarySlipPayrollFigures(slip) {
         fineAmount: buckets.fineAmount,
         advanceAmount: buckets.advanceAmount,
         loanAmount: buckets.loanAmount,
-        sheetOtherDeduction: money(buckets.utilityAmount + buckets.manualAmount),
+        sheetOtherDeduction: buckets.utilityAmount + buckets.manualAmount,
         extra: card.extra,
         ot: card.ot,
         deduction: card.deduction,
@@ -2473,18 +2492,18 @@ export function salarySlipPayrollFigures(slip) {
         zohoSalary: card.zohoSalary,
         leaveSalary: card.leave,
         airTicket: card.ticket,
-        leaveSalaryBalance: money(slip?.summary?.leaveSalary?.remaining),
+        leaveSalaryBalance: pay(slip?.summary?.leaveSalary?.remaining),
         overtimeHours: money(slip?.summary?.overtimeHoursCount),
-        grossEarnings: money(slip?.grossEarnings),
-        attendance: money(reconciliation.attendance),
-        salaryAdvance: money(reconciliation.salaryAdvance),
-        loan: money(reconciliation.loan),
-        fine: money(reconciliation.fine),
-        utilityExcess: money(reconciliation.utilityExcess),
+        grossEarnings: pay(slip?.grossEarnings),
+        attendance: pay(reconciliation.attendance),
+        salaryAdvance: pay(reconciliation.salaryAdvance),
+        loan: pay(reconciliation.loan),
+        fine: pay(reconciliation.fine),
+        utilityExcess: pay(reconciliation.utilityExcess),
         deductions: (Array.isArray(slip?.deductions) ? slip.deductions : []).map((row) => ({
             component: String(row?.component || '').trim(),
             basis: String(row?.basis || '').trim(),
-            amount: money(row?.amount),
+            amount: pay(row?.amount),
         })),
     };
 }

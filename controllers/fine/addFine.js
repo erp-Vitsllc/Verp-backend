@@ -566,6 +566,26 @@ export const addFine = async (req, res) => {
                 sendFineApprovalEmail(firstFine, allAssigned).catch(err => console.error(err));
             }
 
+            const handoverContext = commonData?.handoverApprovalContext;
+            const handoverHistoryId = String(handoverContext?.historyId || '').trim();
+            if (
+                createdFines.length > 0 &&
+                handoverHistoryId &&
+                !handoverContext?.itemType &&
+                !handoverContext?.itemKey &&
+                commonData?.handoverHrApproval !== true
+            ) {
+                try {
+                    const { completeHandoverAdminFineTask } = await import('../../utils/vehicleHandoverApprovalFlow.js');
+                    await completeHandoverAdminFineTask({
+                        historyId: handoverHistoryId,
+                        fineId: createdFines[0]._id,
+                    });
+                } catch (err) {
+                    console.error('[AddFine] Handover admin fine task close failed:', err);
+                }
+            }
+
             return res.status(201).json({
                 message: `Bulk fine processing complete. Created ${createdFines.length} records.`,
                 fines: createdFines,

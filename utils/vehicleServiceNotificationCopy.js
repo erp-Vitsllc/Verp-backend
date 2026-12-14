@@ -102,11 +102,13 @@ export async function applyVehicleServiceNotificationCopy({
     extra2 = '',
     actionLabel = '',
     stageLabel = '',
+    completeTrack,
 }) {
     const adminOfficer = await getDepartmentHOD('admincontroller');
-    const completeTrack = Boolean(
+    const isAdminRecipient = Boolean(
         adminOfficer?._id && recipient?._id && String(recipient._id) === String(adminOfficer._id),
     );
+    const completeTrackFlag = completeTrack === undefined ? isAdminRecipient : Boolean(completeTrack);
     const stage =
         String(pendingStage || '').trim() ||
         inferVehicleServicePendingStage(extra2, actionLabel, stageLabel);
@@ -114,6 +116,6 @@ export async function applyVehicleServiceNotificationCopy({
         serviceType,
         vehicleServiceActorName(recipient),
         stage,
-        { completeTrack },
+        { completeTrack: completeTrackFlag },
     );
 }

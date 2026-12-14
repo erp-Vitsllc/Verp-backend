@@ -1418,7 +1418,7 @@ function oilPendingStageForRecipient(oilStage, isAdmin) {
     if (s === 'accounts_quote') return 'Accounts Approve';
     if (s === 'accounts_payment') return 'Make Payment';
     if (s === 'hr_approval') return 'HR Approval';
-    if (s === 'admin_officer_review') return 'Admin Officer';
+    if (s === 'admin_officer_review') return 'Admin Officer Approval';
     if (s === 'service_due') return 'Created';
     if (s === 'complete_due' || s === 'overdue') return 'Complete Service';
     return isAdmin ? 'Created' : 'Created';
@@ -1443,11 +1443,12 @@ async function notifyStakeholders({
             adminOfficer?._id && recipient?._id && String(recipient._id) === String(adminOfficer._id),
         );
         const pendingStage = oilPendingStageForRecipient(oilStage, isAdmin);
+        const reviewStep = String(oilStage || '').toLowerCase() === 'admin_officer_review';
         const copy = vehicleServicePendingCopy(
             'Oil Service',
             vehicleServiceActorName(recipient),
             pendingStage,
-            { completeTrack: isAdmin },
+            { completeTrack: isAdmin && !reviewStep },
         );
         // Inbox row first so page-refresh heal/restore sees it before SMTP finishes.
         if (recipient?._id) {

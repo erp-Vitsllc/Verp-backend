@@ -38,6 +38,7 @@ import {
     utilityPayeeCodes,
     utilityVendorPaymentOpen,
 } from '../../utils/payrollReadyRules.js';
+import { roundPayrollAmount } from '../../utils/payrollAmount.js';
 import { monthKeyOf } from '../../utils/buildSalarySlipPayload.js';
 import {
     normalizeUtilityBillMonth,
@@ -249,7 +250,7 @@ function buildEnrolledUserRows(enrollments, { employees = [], salaryByCode, otBy
             month: monthLabel(from),
             enrollUser: name || code,
             monthlySalary: roundMoney(empMonthly),
-            actualSalary: roundMoney(Math.max(0, empMonthly + empOt - empDeduction)),
+            actualSalary: payableFromParts(empMonthly, empOt, empDeduction),
             basicSalary: roundMoney(empBasic),
             ot: roundMoney(empOt),
             deduction: roundMoney(empDeduction),
@@ -1390,7 +1391,11 @@ function scheduleMonths(startYm, duration) {
 }
 
 function roundMoney(value) {
-    return Math.round(money(value) * 100) / 100;
+    return roundPayrollAmount(value);
+}
+
+function payableFromParts(monthlySalary, extra, deduction) {
+    return Math.max(0, roundMoney(monthlySalary) + roundMoney(extra) - roundMoney(deduction));
 }
 
 function sumSalaryLines(lines) {
@@ -2140,7 +2145,7 @@ export const getSalaryRegister = async (req, res) => {
                     companyName: companyDisplayName(emp?.company) || '—',
                     staffType: normalizeStaffTypeKey(emp?.staffType),
                     monthlySalary: roundMoney(empMonthly),
-                    actualSalary: roundMoney(Math.max(0, empMonthly + empOt - empDeduction)),
+                    actualSalary: payableFromParts(empMonthly, empOt, empDeduction),
                     basicSalary: roundMoney(empBasic),
                     ot: roundMoney(empOt),
                     extra: roundMoney(empOt),

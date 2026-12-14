@@ -1129,7 +1129,8 @@ export async function maybeStartVehicleServiceWorkflow(asset, { serviceRecordId,
             const firstCopy = await applyVehicleServiceNotificationCopy({
                 recipient: firstAssignee,
                 serviceType: serviceType || 'Service',
-                pendingStage: creatorIsAdminOfficer ? 'HR Approval' : 'Admin Officer',
+                pendingStage: creatorIsAdminOfficer ? 'HR Approval' : 'Admin Officer Approval',
+                completeTrack: creatorIsAdminOfficer ? undefined : false,
             });
             await syncDashboardAction({
                 requestId: asset._id,

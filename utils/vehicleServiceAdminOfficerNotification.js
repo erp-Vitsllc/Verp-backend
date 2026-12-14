@@ -82,6 +82,8 @@ export async function foldIntoAdminOfficerServiceTrackIfOpen({
     if (extra1 != null) patch.extra1 = extra1;
     if (extra2 != null) patch.extra2 = extra2;
     await DashboardAction.updateOne({ _id: track._id }, { $set: patch });
+    const updated = await DashboardAction.findById(track._id);
+    await keepAdminOfficerWorkflowTask(updated, adminOfficer);
     await closeDuplicateAdminVehicleServicePendingRows(requestId, serviceRecordId);
     return true;
 }
@@ -412,6 +414,7 @@ export async function notifyAdminOfficerOnVehicleServiceCreated({
     notifyAssignee = false,
     event = 'created',
     serviceReqNo = '',
+    pendingStage = '',
 }) {
     const adminOfficer = await getDepartmentHOD('admincontroller');
     if (!adminOfficer?._id || !asset?._id || !serviceRecordId) return;
@@ -423,12 +426,13 @@ export async function notifyAdminOfficerOnVehicleServiceCreated({
     const subjectEmp = populated?.assignedTo || null;
     const isInitiated = String(event || '').toLowerCase() === 'initiated';
     const actorName = String(requestedByName || 'A user').trim() || 'A user';
-    const currentStage = isInitiated ? 'Schedule' : 'Created';
+    const currentStage = String(pendingStage || '').trim() || (isInitiated ? 'Schedule' : 'Created');
+    const adminApproval = currentStage === 'Admin Officer Approval';
     const adminCopy = vehicleServicePendingCopy(
         serviceTypeLabel,
         vehicleServiceActorName(adminOfficer),
         currentStage,
-        { completeTrack: true },
+        { completeTrack: !adminApproval },
     );
     const vsr =
         String(serviceReqNo || '').trim() ||

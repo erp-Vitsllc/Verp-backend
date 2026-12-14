@@ -8,6 +8,7 @@ import {
     mergeStoredSalarySlip,
     monthKeyOf,
     salarySlipPayrollFigures,
+    slipBenefitBalance,
     unpaidDueByMonth,
     unpaidSchedulePortion,
     dueThroughSalaryMonth,
@@ -69,6 +70,14 @@ describe('salary slip wording', () => {
             '15 Jan 2025 – 14 Jan 2026, 15 Jan 2026 – 14 Jan 2027',
         );
         assert.equal(leaveTicketSlipBasis(cycles, '2026-09', 'leave', entitlements), '');
+    });
+});
+
+describe('leave salary balance on the slip', () => {
+    it('shows the unpaid balance, including zero when the leave card is settled', () => {
+        assert.equal(slipBenefitBalance(0), 0);
+        assert.equal(slipBenefitBalance(3000), 3000);
+        assert.equal(slipBenefitBalance(-20), 0);
     });
 });
 
@@ -140,17 +149,17 @@ describe('salary slip edits drive pay figures', () => {
         const merged = mergeStoredSalarySlip(live, stored);
         const figures = salarySlipPayrollFigures(merged);
         assert.equal(figures.monthlySalary, 1500);
-        assert.equal(figures.ot, 9.68);
-        assert.equal(figures.extra, 9.68);
+        assert.equal(figures.ot, 10);
+        assert.equal(figures.extra, 10);
         assert.equal(figures.fine, 0);
         assert.equal(figures.loan, 0);
         assert.equal(figures.deduction, 10);
         assert.equal(figures.lossOfPay, 10);
         assert.equal(figures.otherDeduction, 0);
         assert.equal(figures.netSalary, 1590);
-        assert.equal(figures.zohoSalary, 1499.68);
+        assert.equal(figures.zohoSalary, 1500);
         assert.equal(figures.grossSalary, figures.zohoSalary);
-        assert.equal(figures.netSalaryPayable, 1499.68);
+        assert.equal(figures.netSalaryPayable, 1500);
         assert.equal(figures.actualSalary, figures.netSalaryPayable);
         assert.equal(
             Math.round((figures.monthlySalary + figures.extra - figures.deduction) * 100) / 100,
@@ -162,7 +171,7 @@ describe('salary slip edits drive pay figures', () => {
         const live = sampleSlip();
         const stored = sampleSlip();
         const figures = salarySlipPayrollFigures(mergeStoredSalarySlip(live, stored));
-        assert.equal(figures.extra, 59.68);
+        assert.equal(figures.extra, 60);
         assert.equal(figures.deduction, 98);
         assert.equal(figures.lossOfPay, 48);
         assert.equal(figures.otherDeduction, 50);
@@ -180,9 +189,9 @@ describe('salary slip edits drive pay figures', () => {
         assert.equal(figures.monthlySalary, 1500);
         assert.equal(figures.presentDays, 22);
         assert.equal(figures.lossOfPay, 48);
-        assert.equal(figures.ot, 9.68);
+        assert.equal(figures.ot, 10);
         assert.equal(figures.rewardAdditions, 50);
-        assert.equal(figures.grossSalary, 1511.68);
+        assert.equal(figures.grossSalary, 1512);
         assert.equal(figures.zohoSalary, figures.grossSalary);
         assert.equal(figures.fineAmount, 20);
         assert.equal(figures.advanceAmount, 0);
@@ -226,8 +235,8 @@ describe('salary slip edits drive pay figures', () => {
         }));
         assert.equal(figures.lossOfPay, 198);
         assert.equal(figures.sheetLossOfPay, 198);
-        assert.equal(figures.zohoSalary, 1361.68);
-        assert.equal(figures.netSalaryPayable, 1311.68);
+        assert.equal(figures.zohoSalary, 1362);
+        assert.equal(figures.netSalaryPayable, 1312);
     });
 
     it('keeps the payroll sheet loss of pay to the slip total, and gross to zoho salary', () => {
@@ -247,8 +256,8 @@ describe('salary slip edits drive pay figures', () => {
         assert.equal(figures.lossOfPay, 65);
         assert.equal(figures.sheetLossOfPay, 65);
         assert.equal(figures.deduction, 115);
-        assert.equal(figures.zohoSalary, 1494.68);
-        assert.equal(figures.netSalaryPayable, 1444.68);
+        assert.equal(figures.zohoSalary, 1495);
+        assert.equal(figures.netSalaryPayable, 1445);
         assert.equal(figures.actualSalary, figures.netSalaryPayable);
         assert.equal(figures.grossSalary, figures.zohoSalary);
     });
@@ -286,13 +295,13 @@ describe('salary slip edits drive pay figures', () => {
         assert.equal(figures.fineAmount, 20);
         assert.equal(figures.sheetOtherDeduction, 15);
         assert.equal(figures.otherDeduction, 105);
-        assert.equal(figures.zohoSalary, 1761.68);
+        assert.equal(figures.zohoSalary, 1762);
         assert.equal(figures.leaveSalary, 200);
         assert.equal(figures.airTicket, 50);
-        assert.equal(figures.netSalaryPayable, 1656.68);
+        assert.equal(figures.netSalaryPayable, 1657);
         assert.equal(figures.actualSalary, figures.netSalaryPayable);
         assert.equal(figures.grossSalary, figures.zohoSalary);
-        assert.equal(figures.extra, 309.68);
+        assert.equal(figures.extra, 310);
         assert.equal(figures.deduction, 153);
     });
 
@@ -321,14 +330,14 @@ describe('salary slip edits drive pay figures', () => {
         assert.equal(otherPay.lossOfPay, plainPay.lossOfPay);
         assert.equal(otherPay.fineAmount, plainPay.fineAmount);
         assert.equal(otherPay.loanAmount, plainPay.loanAmount);
-        assert.equal(Math.round((plainPay.netSalaryPayable - otherPay.netSalaryPayable) * 100) / 100, 25.5);
-        assert.equal(Math.round((otherPay.deduction - plainPay.deduction) * 100) / 100, 25.5);
-        assert.equal(Math.round((otherPay.sheetOtherDeduction - plainPay.sheetOtherDeduction) * 100) / 100, 25.5);
+        assert.equal(plainPay.netSalaryPayable - otherPay.netSalaryPayable, 25);
+        assert.equal(otherPay.deduction - plainPay.deduction, 25);
+        assert.equal(otherPay.sheetOtherDeduction - plainPay.sheetOtherDeduction, 25);
         const names = withOther.deductions.map((row) => row.component);
         const utilityIndex = names.indexOf('Utility Excess');
         assert.equal(names[utilityIndex + 1], 'Other deduction');
         const line = withOther.deductions[utilityIndex + 1];
-        assert.equal(line.amount, 25.5);
+        assert.equal(line.amount, 25);
         assert.equal(line.basis, 'Uniform');
         const html = buildSalarySlipPdfHtml(withOther);
         const pdfMoney = (value) => Number(value).toLocaleString('en-US', {

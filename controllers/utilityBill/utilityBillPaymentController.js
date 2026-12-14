@@ -143,11 +143,12 @@ function reviewPath(batchId, utilityType = '', billMonth = '', bill = null) {
 }
 
 function statusLabel(status, pendingWithName = '') {
+    const name = String(pendingWithName || '').trim();
     if (status === 'Pending Accounts') {
-        return `pending ${pendingWithName || 'Accounts'} accounts`;
+        return `Verified by ${name || 'Accounts'}`;
     }
     if (status === 'Pending HR') {
-        return `pending ${pendingWithName || 'HR'} hr`;
+        return `Approved by ${name || 'HR'}`;
     }
     // Approved by HR/Accounts workflow but Accounts has not paid yet
     if (status === 'Approved') return 'not paid';
@@ -955,7 +956,7 @@ async function refreshUtilityBillBatchInbox(batchId, { comment = '' } = {}) {
 }
 
 const OVERVIEW_BILL_FIELDS =
-    '_id entryId batchId utilityType provider accountNo billNumber billMonth amount monthlyRental differenceAmount status paymentDay paymentBy payByCompanyName payByEmployeeName payByEmployeeId companyPayAmount employeePayAmount employeeDiffAmount expenseAccountId expenseAccountName partyAccountId partyAccountName partyAccountCode zohoVendorId zohoOrganizationId zohoBillId zohoBillIds zohoBillNumber zohoBillStatus zohoLineItems.zohoBillId zohoLineItems.payBy zohoLineItems.payByEmployeeId zohoLineItems.payByEmployeeName zohoLineItems.amount createdAt';
+    '_id entryId batchId utilityType provider accountNo billNumber billMonth amount monthlyRental differenceAmount status paymentDay paymentBy payByCompanyName payByEmployeeName payByEmployeeId companyPayAmount employeePayAmount employeeDiffAmount expenseAccountId expenseAccountName partyAccountId partyAccountName partyAccountCode pendingWithName pendingWithRole zohoVendorId zohoOrganizationId zohoBillId zohoBillIds zohoBillNumber zohoBillStatus zohoLineItems.zohoBillId zohoLineItems.payBy zohoLineItems.payByEmployeeId zohoLineItems.payByEmployeeName zohoLineItems.amount createdAt';
 
 /**
  * POST /api/UtilityBill/check-duplicates

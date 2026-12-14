@@ -1,6 +1,10 @@
 import mongoose from 'mongoose';
 import InventoryStockEntry from '../../models/inventory/InventoryStockEntry.js';
 import InventoryVendor from '../../models/inventory/InventoryVendor.js';
+import PurchaseApproval from '../../models/inventory/PurchaseApproval.js';
+import ItemCategory from '../../models/inventory/ItemCategory.js';
+import ItemSubcategory from '../../models/inventory/ItemSubcategory.js';
+import ItemBrand from '../../models/inventory/ItemBrand.js';
 import { ensureAttachmentPersistedToS3 } from '../../utils/s3Upload.js';
 import { assertPdfAttachment } from './pdfAttachment.js';
 import { cleanName, httpError, sendError } from './http.js';
@@ -24,10 +28,98 @@ function roundMoney(value) {
     return Math.round(Number(value) * 100) / 100;
 }
 
-function billListStatus(row) {
+function validId(value) {
+    const id = String(value || '');
+    return mongoose.isValidObjectId(id) ? id : '';
+}
+
+function rememberId(set, value) {
+    const id = validId(value);
+    if (id) set.add(id);
+}
+
+function catalogIdsFromLines(lines, buckets) {
+    for (const line of lines || []) {
+        rememberId(buckets.item, line?.itemId);
+        rememberId(buckets.category, line?.categoryId);
+        rememberId(buckets.subcategory, line?.subcategoryId);
+        rememberId(buckets.brand, line?.brandId);
+    }
+}
+
+function collectCatalogIds(rows) {
+    const buckets = {
+        item: new Set(),
+        category: new Set(),
+        subcategory: new Set(),
+        brand: new Set(),
+    };
+    for (const row of rows || []) {
+        catalogIdsFromLines(row?.lines, buckets);
+        catalogIdsFromLines(row?.pendingEdit?.lines, buckets);
+    }
+    return buckets;
+}
+
+async function pendingRecordIds(Model, ids) {
+    const list = [...ids];
+    if (!list.length) return new Set();
+    const found = await Model.find({ _id: { $in: list }, approvalStatus: 'pending' }).select('_id').lean();
+    return new Set(found.map((row) => String(row._id)));
+}
+
+async function openApprovalContext(rows) {
+    const vendorIds = [...new Set((rows || []).flatMap((row) => [
+        validId(row?.vendorId),
+        row?.editPending ? validId(row?.pendingEdit?.vendorId) : '',
+    ].filter(Boolean)))];
+    const catalog = collectCatalogIds(rows);
+    const [contacts, items, categories, subcategories, brands] = await Promise.all([
+        vendorIds.length
+            ? PurchaseApproval.find({
+                status: 'pending',
+                kind: { $in: ['vendorContact', 'vendor'] },
+                parentId: { $in: vendorIds },
+            }).select('parentId').lean()
+            : [],
+        pendingRecordIds(InventoryItem, catalog.item),
+        pendingRecordIds(ItemCategory, catalog.category),
+        pendingRecordIds(ItemSubcategory, catalog.subcategory),
+        pendingRecordIds(ItemBrand, catalog.brand),
+    ]);
+    return {
+        vendors: new Set(contacts.map((row) => String(row.parentId || '')).filter(Boolean)),
+        items,
+        categories,
+        subcategories,
+        brands,
+    };
+}
+
+function linesAwaitApproval(lines, context) {
+    return (lines || []).some((line) => (
+        context.items.has(String(line?.itemId || ''))
+        || context.categories.has(String(line?.categoryId || ''))
+        || context.subcategories.has(String(line?.subcategoryId || ''))
+        || context.brands.has(String(line?.brandId || ''))
+    ));
+}
+
+function billAwaitsApproval(row, context) {
+    if (row?.status === 'pending' || row?.editPending) return true;
+    const vendorIds = [validId(row?.vendorId), row?.editPending ? validId(row?.pendingEdit?.vendorId) : ''];
+    if (vendorIds.some((id) => id && context.vendors.has(id))) return true;
+    if (linesAwaitApproval(row?.lines, context)) return true;
+    if (linesAwaitApproval(row?.pendingEdit?.lines, context)) return true;
+    return false;
+}
+
+function billListStatus(row, pendingWithName, context) {
+    if (billAwaitsApproval(row, context)) {
+        return `Pending with ${pendingWithName || 'Purchase Officer'}`;
+    }
     if (row?.status === 'draft') return 'Draft';
-    if (row?.status === 'pending' || row?.editPending) return 'Pending';
-    return 'Approved';
+    return 'Completed';
 }
 
 function escapeRegex(value) {
@@ -603,7 +695,7 @@ export async function listInventoryBills(req, res) {
             filter.purchaseSource = 'vendor';
         }
         const rows = await InventoryStockEntry.find(filter)
-            .select('status purchaseSource vendorId purchaseDate billNo lpoNo lines attachment createdAt updatedAt createdBy submittedByName editPending pendingEdit.submittedByName')
+            .select('status purchaseSource vendorId purchaseDate billNo lpoNo lines attachment createdAt updatedAt createdBy submittedByName editPending pendingEdit.submittedByName pendingEdit.vendorId pendingEdit.lines.itemId pendingEdit.lines.categoryId pendingEdit.lines.subcategoryId pendingEdit.lines.brandId')
             .lean();
         const vendorIds = [...new Set(rows.map((row) => (row.vendorId ? String(row.vendorId) : '')).filter(Boolean))];
         const vendors = vendorIds.length
@@ -615,10 +707,11 @@ export async function listInventoryBills(req, res) {
         }]));
         rows.sort((left, right) => addedTime(right) - addedTime(left));
         const viewerId = String(req.user?.id || req.user?._id || '');
-        const deleteReasons = await deleteReasonsByBill(rows);
-        const [viewerIsManagement, officer] = await Promise.all([
+        const [deleteReasons, viewerIsManagement, officer, approvalContext] = await Promise.all([
+            deleteReasonsByBill(rows),
             actorIsManagement(req),
             findPurchaseOfficer(),
+            openApprovalContext(rows),
         ]);
         const viewerIsPurchaseOfficer = actorIsPurchaseOfficer(req, officer);
         const myDrafts = rows
@@ -649,7 +742,8 @@ export async function listInventoryBills(req, res) {
                 const deleteReason = row.status === 'posted' ? (deleteReasons.get(String(row._id)) || '') : '';
                 return {
                     id: String(row._id),
-                    status: billListStatus(row),
+                    status: billListStatus(row, String(officer?.employeeName || '').trim(), approvalContext),
+                    isDraft: row.status === 'draft',
                     awaitingApproval: row.status === 'pending' || Boolean(row.editPending),
                     submittedByName: row.submittedByName || '',
                     createdAt: row.createdAt || null,

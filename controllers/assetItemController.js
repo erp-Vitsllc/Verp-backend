@@ -47,6 +47,7 @@ import {
     notifyHandoverStageEmail,
     isFleetHandoverDashboardMeta,
     isFleetHandoverTrackingViewerRole,
+    assignHandoverFineTaskToAdminOfficer,
     closeFleetHandoverDashboardActions,
     healNoChangeHandoverHrSkip,
     restoreMissingFleetHandoverNotices,
@@ -61,6 +62,7 @@ import {
 import {
     maybeNotifyVehicleHandoverReportsReady,
     notifyVehicleHandoverAfterTargetApprove,
+    notifyAdminOfficerToAddHandoverFine,
     notifyVehicleHandoverAfterHrDecision,
 } from '../utils/sendVehicleHandoverLifecycleMessages.js';
 import { allocateNextServiceReqNo } from '../utils/assetServiceReqNo.js';
@@ -8736,6 +8738,7 @@ export const respondToAssignment = async (req, res) => {
         }
 
         const assignmentBulkGroupId = item.pendingActionDetails?.bulkAssignment?.groupId || null;
+        let handoverFineAwaitingAdminOfficer = false;
 
         const { isElevatedAdmin, employeeObjectId, actorId } = await getAssignmentRespondActor(req);
         if (!employeeObjectId && !isElevatedAdmin) {
@@ -8941,19 +8944,19 @@ export const respondToAssignment = async (req, res) => {
                         .populate('actionRequiredBy', 'firstName lastName employeeId')
                         .populate('typeId', 'name imagePreview')
                         .populate('categoryId', 'name imagePreview');
-                    const vehicleHandoverNotify = await notifyVehicleHandoverAfterTargetApprove({
+                    // PDF + WhatsApp/email run after the response. Building the
+                    // handover print in Chromium was holding this request for minutes.
+                    void notifyVehicleHandoverAfterTargetApprove({
                         req,
                         asset: stagedItem || item,
                         historyId: advance.historyId || handoverFlow?.historyId,
                         requiresHr: true,
                     }).catch((err) => {
                         console.error('[VehicleHandoverNotify] FAILED target_approve_hr:', err?.message || err);
-                        return { ok: false, failed: 1, failures: [{ sent: false, reason: err?.message || 'notify_failed' }] };
                     });
                     return res.status(200).json({
                         message: 'Handover advanced to the next approval stage.',
                         asset: stagedItem,
-                        vehicleHandoverNotify,
                     });
                 }
             }
@@ -9261,10 +9264,24 @@ export const respondToAssignment = async (req, res) => {
                             .filter(Boolean);
                         const uniqueFineIds = [...new Set(fineIdList)];
                         const primaryFineId = uniqueFineIds[0] || null;
+                        const inclusionHistory = await AssetHistory.findById(historyId)
+                            .select('details.handoverItemFineInclusions')
+                            .lean()
+                            .catch(() => null);
+                        const inclusionCount = Array.isArray(inclusionHistory?.details?.handoverItemFineInclusions)
+                            ? inclusionHistory.details.handoverItemFineInclusions.length
+                            : 0;
+                        const awaitingAdminFine = Boolean(
+                            hrStage && !fleetHandoverHrSkipped && uniqueFineIds.length === 0 && inclusionCount > 0,
+                        );
+                        handoverFineAwaitingAdminOfficer = awaitingAdminFine;
                         const handoverPatch = {
-                            'details.handoverApprovedWithFine': uniqueFineIds.length > 0,
+                            'details.handoverApprovedWithFine': uniqueFineIds.length > 0 || awaitingAdminFine,
                             'details.handoverLifecycleStatus': 'approved',
                         };
+                        if (awaitingAdminFine) {
+                            handoverPatch['details.handoverFineAwaitingAdminOfficer'] = true;
+                        }
                         if (primaryFineId) {
                             handoverPatch['details.handoverFineId'] = String(primaryFineId);
                         }
@@ -9288,23 +9305,21 @@ export const respondToAssignment = async (req, res) => {
                             /* non-fatal */
                         }
                         if (fleetHandoverHrSkipped) {
-                            req.vehicleHandoverNotify = await notifyVehicleHandoverAfterTargetApprove({
+                            void notifyVehicleHandoverAfterTargetApprove({
                                 req,
                                 asset: item,
                                 historyId,
                                 requiresHr: false,
                             }).catch((err) => {
                                 console.error('[VehicleHandoverNotify] FAILED target_approve:', err?.message || err);
-                                return { ok: false, failed: 1, failures: [{ sent: false, reason: err?.message || 'notify_failed' }] };
                             });
                         } else if (hrStage) {
-                            req.vehicleHandoverNotify = await notifyVehicleHandoverAfterHrDecision({
+                            void notifyVehicleHandoverAfterHrDecision({
                                 asset: item,
                                 historyId,
-                                hasFine: uniqueFineIds.length > 0,
+                                hasFine: uniqueFineIds.length > 0 || awaitingAdminFine,
                             }).catch((err) => {
                                 console.error('[VehicleHandoverNotify] FAILED hr_decision:', err?.message || err);
-                                return { ok: false, failed: 1, failures: [{ sent: false, reason: err?.message || 'notify_failed' }] };
                             });
                         }
                     }
@@ -9721,6 +9736,10 @@ export const respondToAssignment = async (req, res) => {
                 });
             }
 
+            // Fleet approve used to wait here for two Chromium PDFs (generic handover
+            // plus the full vehicle print page) and every email. The status is already
+            // saved above; send documents after the response so the screen can update.
+            const deliverAcceptSideEffects = async () => {
             try {
                 const signerEmp = await EmployeeBasic.findById(currentUser).select('firstName lastName signature');
 
@@ -9887,21 +9906,11 @@ export const respondToAssignment = async (req, res) => {
                     comments,
                 });
             } catch (acceptNotifyErr) {
-            }
-
-            if (priorAcceptedCountForReassign >= 1) {
-                void notifyAssetControllerReassignmentAcceptedWithHandover(req, { assetMongoId: item._id });
-                void notifyPreviousAssigneeReassignmentAcceptedWithHandover(req, { assetMongoId: item._id });
+                console.error('[AssignmentAcceptNotify] failed:', acceptNotifyErr?.message || acceptNotifyErr);
             }
 
             if (fleetVehicleRespond && handoverFlow?.historyId) {
                 try {
-                    await closeFleetHandoverDashboardActions(
-                        item._id,
-                        'Approved',
-                        currentUser,
-                        'Vehicle handover approved by HR.',
-                    );
                     const hod = await resolveHodEmployee(item.assignedTo);
                     const adminOfficer = await resolveAdminOfficerEmployee();
                     const hrEmp = await getResolvedFleetHrEmployee();
@@ -9943,8 +9952,56 @@ export const respondToAssignment = async (req, res) => {
                         attachmentBuffers: fleetHandoverPdfBuffers,
                     });
                 } catch (completionErr) {
-                    /* non-fatal */
+                    console.error(
+                        '[VehicleHandoverApprove] completion email failed:',
+                        completionErr?.message || completionErr,
+                    );
                 }
+            }
+            };
+
+            if (priorAcceptedCountForReassign >= 1) {
+                void notifyAssetControllerReassignmentAcceptedWithHandover(req, { assetMongoId: item._id });
+                void notifyPreviousAssigneeReassignmentAcceptedWithHandover(req, { assetMongoId: item._id });
+            }
+
+            if (fleetVehicleRespond && handoverFlow?.historyId) {
+                if (handoverFineAwaitingAdminOfficer) {
+                    const adminOfficer = await resolveAdminOfficerEmployee().catch(() => null);
+                    await assignHandoverFineTaskToAdminOfficer({
+                        asset: item,
+                        historyId: handoverFlow.historyId,
+                        adminOfficer,
+                    }).catch((err) => {
+                        console.error('[VehicleHandoverApprove] admin fine task failed:', err?.message || err);
+                    });
+                    if (adminOfficer) {
+                        void notifyAdminOfficerToAddHandoverFine({
+                            asset: item,
+                            historyId: handoverFlow.historyId,
+                            adminOfficer,
+                        }).catch((err) => {
+                            console.error('[VehicleHandoverApprove] admin fine email failed:', err?.message || err);
+                        });
+                    }
+                } else {
+                    await closeFleetHandoverDashboardActions(
+                        item._id,
+                        'Approved',
+                        currentUser,
+                        'Vehicle handover approved by HR.',
+                    ).catch((err) => {
+                        console.error('[VehicleHandoverApprove] dashboard close failed:', err?.message || err);
+                    });
+                }
+            }
+
+            if (fleetVehicleRespond) {
+                void deliverAcceptSideEffects().catch((err) => {
+                    console.error('[VehicleHandoverApprove] background notify failed:', err?.message || err);
+                });
+            } else {
+                await deliverAcceptSideEffects();
             }
         }
 
@@ -15192,6 +15249,7 @@ export const updateAssetServiceDraft = async (req, res) => {
                         sendEmail: !creatorIsAdminOfficer,
                         notifyAssignee: false,
                         event: 'initiated',
+                        pendingStage: creatorIsAdminOfficer ? 'Schedule' : 'Admin Officer Approval',
                         serviceReqNo: asset.services?.id?.(serviceId)?.serviceReqNo || '',
                     });
                     // Cash: open Schedule + HR together — email + dashboard/bell to Admin + HR.
@@ -15301,6 +15359,7 @@ export const submitAssetServiceDraft = async (req, res) => {
                     sendEmail: !initiatorIsAdminOfficer,
                     notifyAssignee: false,
                     event: 'initiated',
+                    pendingStage: initiatorIsAdminOfficer ? 'Schedule' : 'Admin Officer Approval',
                     serviceReqNo: service.serviceReqNo || '',
                 });
             }

@@ -21,7 +21,7 @@ const utilityBillPaymentSchema = new mongoose.Schema(
             default: null,
             index: true,
         },
-        /** Display: pending {name} accounts | pending {name} hr */
+        /** Person the open stage is with: Accounts verifies, HR approves. */
         pendingWithName: { type: String, default: '' },
         pendingWithRole: {
             type: String,

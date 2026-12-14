@@ -472,17 +472,14 @@ export async function updateFleetHandoverHistoryRecord({
     const existing = await AssetHistory.findById(historyId);
     if (!existing) return null;
 
-    const snapshotObj =
-        snapshotItem && typeof snapshotItem.toObject === 'function'
-            ? snapshotItem.toObject()
-            : snapshotItem && typeof snapshotItem === 'object'
-              ? snapshotItem
-              : null;
+    // Do not copy the asset document into this history row. The handover record
+    // already holds the reports; merging the vehicle rewrote photo and service
+    // blobs on every Approve and made the request wait on a huge save.
+    void snapshotItem;
 
     const mergedDetails = preserveHandoverHistoryImmutableDetails(
         existing.details && typeof existing.details === 'object' ? existing.details : {},
         {
-            ...(snapshotObj || {}),
             ...(existing.details && typeof existing.details === 'object' ? existing.details : {}),
             ...detailsPatch,
         },
@@ -1041,7 +1038,7 @@ export async function restoreMissingFleetHandoverNotices() {
     ];
     const histories = historyIds.length
         ? await AssetHistory.find({ _id: { $in: historyIds } })
-            .select('action details.handoverLifecycleStatus details.hrApprovalSkipped')
+            .select('action details.handoverLifecycleStatus details.hrApprovalSkipped details.handoverFineAwaitingAdminOfficer details.handoverFineId')
             .lean()
         : [];
     const historyById = new Map(histories.map((row) => [String(row._id).toLowerCase(), row]));
@@ -1071,6 +1068,7 @@ export async function restoreMissingFleetHandoverNotices() {
                 rejected
                     ? 'Auto-closed: vehicle handover is already rejected.'
                     : 'Auto-closed: vehicle handover is already approved.',
+                { keepAdminFineTask: !rejected && historyAwaitsAdminHandoverFine(history) },
             );
             continue;
         }
@@ -1211,16 +1209,29 @@ export async function upsertHandoverTargetAssigneeDashboardAction({
     );
 }
 
-export async function closeFleetHandoverDashboardActions(requestId, status, actionedBy = null, comment = '') {
+export function historyAwaitsAdminHandoverFine(history) {
+    const details = history?.details && typeof history.details === 'object' ? history.details : {};
+    if (details.handoverFineAwaitingAdminOfficer !== true) return false;
+    return !String(details.handoverFineId || '').trim();
+}
+
+function dashboardRowIsHandoverFineTask(row) {
+    return /"handoverFineTask"\s*:\s*true/i.test(String(row?.extra3 || ''));
+}
+
+export async function closeFleetHandoverDashboardActions(requestId, status, actionedBy = null, comment = '', options = {}) {
     if (!requestId) return;
     const pending = await DashboardAction.find({
         requestId,
         requestType: 'Asset Assignment',
         status: 'Pending',
     })
-        .select('_id')
+        .select('_id extra3')
         .lean();
-    if (!pending.length) return;
+    const closable = options.keepAdminFineTask
+        ? pending.filter((row) => !dashboardRowIsHandoverFineTask(row))
+        : pending;
+    if (!closable.length) return;
     const patch = {
         status,
         actionedDate: new Date(),
@@ -1228,19 +1239,174 @@ export async function closeFleetHandoverDashboardActions(requestId, status, acti
     if (actionedBy) patch.actionedBy = actionedBy;
     if (comment) patch.comment = comment;
     await DashboardAction.updateMany(
-        { _id: { $in: pending.map((row) => row._id) }, status: 'Pending' },
+        { _id: { $in: closable.map((row) => row._id) }, status: 'Pending' },
         patch,
     );
     const rejected = String(status || '').trim().toLowerCase() === 'rejected';
     const { finishWorkflowTasksForActions } = await import('./employeeWorkflowTask.js');
     await finishWorkflowTasksForActions(
-        pending.map((row) => row._id),
+        closable.map((row) => row._id),
         {
             taskStatus: rejected ? 'Rejected' : 'Completed',
             event: rejected ? 'Rejected' : 'Completed',
             detail: comment || (rejected
                 ? 'Vehicle handover was rejected.'
                 : 'Vehicle handover approval is complete.'),
+            actorName: 'System',
+        },
+    ).catch(() => null);
+}
+
+/**
+ * After HR approves handover damage as a fine, the same task moves to the Admin Officer.
+ * They add the vehicle damage fine. The fine itself then follows the normal create flow.
+ */
+export async function assignHandoverFineTaskToAdminOfficer({ asset, historyId, adminOfficer }) {
+    if (!asset?._id || !historyId || !adminOfficer?._id) return null;
+    const officerName = `${adminOfficer.firstName || ''} ${adminOfficer.lastName || ''}`.trim() || 'Admin Officer';
+    const historyKey = String(historyId);
+    const rows = await DashboardAction.find({
+        requestId: asset._id,
+        requestType: 'Asset Assignment',
+        extra3: { $regex: historyKey },
+    }).sort({ updatedAt: -1 });
+
+    const actorRow = rows.find((row) => /"handoverViewerRole"\s*:\s*"actor"/i.test(String(row.extra3 || '')))
+        || rows[0]
+        || null;
+
+    let baseMeta = {};
+    try {
+        baseMeta = JSON.parse(buildHandoverDashboardExtra3(asset._id, historyId, { viewerRole: 'adminOfficer' }));
+    } catch {
+        baseMeta = {};
+    }
+    const extra3 = JSON.stringify({
+        ...baseMeta,
+        handoverFineTask: true,
+    });
+    const fields = {
+        assignedTo: adminOfficer._id,
+        assignedToEmpId: adminOfficer.employeeId || '',
+        requestId: asset._id,
+        requestType: 'Asset Assignment',
+        subjectEmployeeId: asset.assetId || '',
+        subjectName: asset.name || '',
+        extra1: `${asset.assetId || 'Vehicle'} — Add vehicle damage fine`,
+        extra2: 'HR approved handover changes as a fine. Open the handover and use Add Fine.',
+        extra3,
+        status: 'Pending',
+    };
+
+    let saved;
+    if (actorRow) {
+        saved = await DashboardAction.findByIdAndUpdate(
+            actorRow._id,
+            {
+                $set: fields,
+                $unset: { actionedDate: '', actionedBy: '', comment: '' },
+            },
+            { new: true },
+        );
+    } else {
+        saved = await DashboardAction.create({
+            ...fields,
+            requestedByName: 'HR',
+        });
+    }
+    if (!saved?._id) return saved;
+
+    const TaskManagerTask = (await import('../models/TaskManagerTask.js')).default;
+    const { pushHandoffHistory, createdHistoryEntry } = await import('./employeeWorkflowTask.js');
+    const tasks = await TaskManagerTask.find({ sourceDashboardActionId: saved._id }).sort({ updatedAt: -1 });
+    const task = tasks.find((row) => String(row.status || '') !== 'Cancelled') || null;
+    if (!task) {
+        await TaskManagerTask.create({
+            sourceDashboardActionId: saved._id,
+            taskType: 'Workflow Task',
+            priority: 'Medium',
+            taskName: fields.extra1,
+            description: fields.extra2,
+            assignee: adminOfficer._id,
+            assigneeEmpId: adminOfficer.employeeId || '',
+            assigneeName: officerName,
+            completionDate: new Date(),
+            requestedByName: saved.requestedByName || 'HR',
+            status: 'Pending',
+            history: [createdHistoryEntry(saved.requestedByName || 'HR', officerName)],
+        });
+    } else {
+        const previousName = String(task.assigneeName || '').trim();
+        task.status = 'Pending';
+        task.assignee = adminOfficer._id;
+        task.assigneeEmpId = adminOfficer.employeeId || task.assigneeEmpId || '';
+        task.assigneeName = officerName;
+        task.taskName = fields.extra1;
+        task.description = fields.extra2;
+        pushHandoffHistory(task, previousName, officerName);
+        await task.save();
+    }
+
+    const otherIds = rows
+        .filter((row) => String(row._id) !== String(saved._id))
+        .map((row) => row._id);
+    if (otherIds.length) {
+        const { finishWorkflowTasksForActions } = await import('./employeeWorkflowTask.js');
+        await finishWorkflowTasksForActions(otherIds, {
+            taskStatus: 'Completed',
+            event: 'Completed',
+            detail: 'Handover approved. The vehicle damage fine moved to the Admin Officer.',
+            actorName: 'System',
+        }).catch(() => null);
+    }
+    return saved;
+}
+
+/** Admin Officer saved the vehicle damage fine, so the handover add-fine task is finished. */
+export async function completeHandoverAdminFineTask({ historyId, fineId }) {
+    const historyKey = String(historyId || '').trim();
+    const fineKey = String(fineId || '').trim();
+    if (!historyKey || !fineKey) return;
+    const history = await AssetHistory.findById(historyKey).select('assetId').lean();
+    if (!history) return;
+    await AssetHistory.updateOne(
+        { _id: historyKey },
+        {
+            $set: {
+                'details.handoverFineId': fineKey,
+                'details.handoverFineIds': [fineKey],
+                'details.handoverApprovedWithFine': true,
+                'details.handoverFineAwaitingAdminOfficer': false,
+            },
+        },
+    );
+    if (!history.assetId) return;
+    const rows = await DashboardAction.find({
+        requestId: history.assetId,
+        requestType: 'Asset Assignment',
+        status: 'Pending',
+        extra3: { $regex: '"handoverFineTask"\\s*:\\s*true', $options: 'i' },
+    })
+        .select('_id')
+        .lean();
+    if (!rows.length) return;
+    await DashboardAction.updateMany(
+        { _id: { $in: rows.map((row) => row._id) }, status: 'Pending' },
+        {
+            $set: {
+                status: 'Approved',
+                actionedDate: new Date(),
+                comment: 'Vehicle damage fine created.',
+            },
+        },
+    );
+    const { finishWorkflowTasksForActions } = await import('./employeeWorkflowTask.js');
+    await finishWorkflowTasksForActions(
+        rows.map((row) => row._id),
+        {
+            taskStatus: 'Completed',
+            event: 'Completed',
+            detail: 'Vehicle damage fine was created. Submit it from the fine record.',
             actorName: 'System',
         },
     ).catch(() => null);
@@ -1296,7 +1462,7 @@ export async function closeFinishedFleetHandoverNotices() {
     const histories = await AssetHistory.find({
         _id: { $in: [...new Set(parsed.map((item) => item.historyId))] },
     })
-        .select('action details.handoverLifecycleStatus details.hrApprovalSkipped')
+        .select('action details.handoverLifecycleStatus details.hrApprovalSkipped details.handoverFineAwaitingAdminOfficer details.handoverFineId')
         .lean();
     const byId = new Map(histories.map((row) => [String(row._id).toLowerCase(), row]));
 
@@ -1306,6 +1472,8 @@ export async function closeFinishedFleetHandoverNotices() {
     for (const item of parsed) {
         const history = byId.get(item.historyId.toLowerCase()) || null;
         if (fleetHandoverHistoryStillNeedsNotice(history)) continue;
+        const meta = parseDashboardExtra3(item.row.extra3);
+        if (meta.handoverFineTask === true && historyAwaitsAdminHandoverFine(history)) continue;
         const lifecycle = String(history?.details?.handoverLifecycleStatus || '').trim().toLowerCase();
         const rejected = lifecycle === 'rejected' || String(history?.action || '').trim().toLowerCase() === 'rejected';
         if (rejected) rejectedIds.push(item.row._id);
