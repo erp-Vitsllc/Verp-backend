@@ -10,10 +10,66 @@ import DashboardAction from '../models/DashboardAction.js';
 import { isJwtSystemSuperUser } from './systemSuperUser.js';
 import { awaitAdminDeletionArchive } from './adminDeletionArchiveRun.js';
 import { clearUtilityContractExpiryNotifications } from './processUtilityContractExpiryReminders.js';
+import { finishWorkflowTasksForActions } from './employeeWorkflowTask.js';
 
 const BILL_REQUEST_TYPE = 'Utility Bill Payment';
 const STATUS_CHANGE_REQUEST_TYPE = 'Utility Entry Status Change';
 const PAYMENT_DAY_REQUEST_TYPE = 'Utility Bill Payment Reminder';
+const ACTIONABLE_BILL_STATUSES = ['Pending Accounts', 'Pending HR', 'Approved'];
+
+function objectIdStrings(values) {
+    return [
+        ...new Set(
+            (Array.isArray(values) ? values : [])
+                .map((id) => String(id || '').trim())
+                .filter((id) => /^[a-f\d]{24}$/i.test(id)),
+        ),
+    ];
+}
+
+export function parseUtilityBillNotificationMeta(raw) {
+    if (raw == null || raw === '') return null;
+    if (typeof raw === 'object') return raw;
+    try {
+        const parsed = JSON.parse(String(raw));
+        return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * A Review / Pay bell row is for one bill (requestId = that bill).
+ * A group row uses the batch id and stays while any bill in the batch still needs action.
+ */
+export function utilityBillPaymentInboxIsOrphan(row, liveBillIds, liveBatchIds) {
+    if (String(row?.requestType || '').trim() !== BILL_REQUEST_TYPE) return false;
+    const meta = parseUtilityBillNotificationMeta(row?.extra3) || {};
+    const requestId = String(row?.requestId || '').trim();
+    const billId = String(meta.billId || '').trim();
+    const bills = liveBillIds instanceof Set ? liveBillIds : new Set(liveBillIds || []);
+    const batches = liveBatchIds instanceof Set ? liveBatchIds : new Set(liveBatchIds || []);
+    const individual = meta.individual === true || (billId && billId === requestId);
+    if (individual) return !bills.has(billId || requestId);
+    const batchId = String(meta.batchId || requestId).trim();
+    if (batchId && batches.has(batchId)) return false;
+    if (requestId && bills.has(requestId)) return false;
+    return true;
+}
+
+/** Bill id is always closed. The shared batch notice closes only when nothing is left to review. */
+export function utilityBillDeleteNotificationIds({
+    billId,
+    batchId,
+    remainingPendingReview = 0,
+} = {}) {
+    const ids = [];
+    const bill = String(billId || '').trim();
+    const batch = String(batchId || '').trim();
+    if (bill) ids.push(bill);
+    if (batch && Number(remainingPendingReview) <= 0 && batch !== bill) ids.push(batch);
+    return [...new Set(ids)];
+}
 
 export function isUtilityAdminSuperUser(req) {
     if (isJwtSystemSuperUser(req?.user)) return true;
@@ -27,17 +83,95 @@ export function isUtilityAdminSuperUser(req) {
     );
 }
 
-async function clearBillBatchDashboard(batchIds = []) {
-    const ids = [...new Set((batchIds || []).map((id) => String(id || '').trim()).filter(Boolean))];
-    if (!ids.length) return;
+async function closePendingUtilityBillActions(filter, comment = 'Deleted by admin') {
+    const pending = await DashboardAction.find({
+        ...filter,
+        requestType: BILL_REQUEST_TYPE,
+        status: 'Pending',
+    })
+        .select('_id')
+        .lean();
+    const actionIds = pending.map((row) => row._id).filter(Boolean);
+    if (!actionIds.length) return 0;
     await DashboardAction.updateMany(
-        { requestType: BILL_REQUEST_TYPE, requestId: { $in: ids }, status: 'Pending' },
+        { _id: { $in: actionIds }, status: 'Pending' },
         {
-            status: 'Approved',
-            actionedDate: new Date(),
-            comment: 'Deleted by admin',
+            $set: {
+                status: 'Approved',
+                actionedDate: new Date(),
+                comment,
+            },
         },
     );
+    try {
+        await finishWorkflowTasksForActions(actionIds, {
+            detail: comment,
+            actorName: 'Admin',
+        });
+    } catch (err) {
+        console.warn('[UtilityBill] closing the deleted-bill task failed:', err?.message || err);
+    }
+    return actionIds.length;
+}
+
+async function clearBillBatchDashboard(requestIds = []) {
+    const ids = objectIdStrings(requestIds);
+    if (!ids.length) return;
+    await closePendingUtilityBillActions(
+        { requestId: { $in: ids } },
+        'Deleted by admin',
+    );
+}
+
+/**
+ * Drop pending Review / Pay rows whose bill was already deleted.
+ * Returns a new array so callers can replace their list safely.
+ */
+export async function dismissOrphanedUtilityBillInboxRows(rows, parseExtra3) {
+    if (!Array.isArray(rows) || !rows.length) return [];
+    const parse =
+        typeof parseExtra3 === 'function' ? parseExtra3 : parseUtilityBillNotificationMeta;
+    const utilityRows = rows.filter(
+        (row) => String(row?.requestType || '').trim() === BILL_REQUEST_TYPE,
+    );
+    if (!utilityRows.length) return rows.slice();
+
+    const candidateIds = objectIdStrings(
+        utilityRows.flatMap((row) => {
+            const meta = parse(row.extra3) || {};
+            return [row.requestId, meta.billId, meta.batchId];
+        }),
+    );
+    const liveBills = candidateIds.length
+        ? await UtilityBillPayment.find({
+              status: { $in: ACTIONABLE_BILL_STATUSES },
+              $or: [{ _id: { $in: candidateIds } }, { batchId: { $in: candidateIds } }],
+          })
+              .select('_id batchId')
+              .lean()
+        : [];
+    const liveBillIds = new Set(liveBills.map((bill) => String(bill._id)));
+    const liveBatchIds = new Set(
+        liveBills.map((bill) => String(bill.batchId || '')).filter(Boolean),
+    );
+
+    const orphanIds = [];
+    const kept = [];
+    for (const row of rows) {
+        if (!utilityBillPaymentInboxIsOrphan(row, liveBillIds, liveBatchIds)) {
+            kept.push(row);
+            continue;
+        }
+        if (row?._id) orphanIds.push(row._id);
+    }
+
+    if (orphanIds.length) {
+        await closePendingUtilityBillActions(
+            { _id: { $in: orphanIds } },
+            'Bill was deleted — notification closed',
+        );
+    }
+    return kept;
 }
 
 async function clearStatusChangeDashboard(statusChangeIds = []) {
@@ -166,15 +300,19 @@ export async function cascadeDeleteUtilityBill(billId, { req, skipArchive = fals
     const batchId = bill.batchId ? String(bill.batchId) : '';
     await UtilityBillPayment.deleteOne({ _id: bill._id });
 
-    if (batchId) {
-        const remainingPending = await UtilityBillPayment.countDocuments({
+    const remainingPendingReview = batchId
+        ? await UtilityBillPayment.countDocuments({
+              batchId,
+              status: { $in: ['Pending Accounts', 'Pending HR'] },
+          })
+        : 0;
+    await clearBillBatchDashboard(
+        utilityBillDeleteNotificationIds({
+            billId: bill._id,
             batchId,
-            status: { $in: ['Pending Accounts', 'Pending HR'] },
-        });
-        if (remainingPending === 0) {
-            await clearBillBatchDashboard([batchId]);
-        }
-    }
+            remainingPendingReview,
+        }),
+    );
 
     return { ok: true, billId: id, entryId: bill.entryId, batchId };
 }
@@ -211,7 +349,7 @@ export async function cascadeDeleteUtilityEntry(entryId, { req, skipArchive = fa
         UtilityEntryAssignmentHistory.deleteMany({ entryId: id }),
         UtilityEntryRevision.deleteMany({ entryId: id }),
         UtilityEntry.deleteOne({ _id: entry._id }),
-        clearBillBatchDashboard(batchIds),
+        clearBillBatchDashboard([...batchIds, ...bills.map((bill) => bill._id)]),
         clearStatusChangeDashboard(statusChanges.map((s) => s._id)),
         clearUtilityContractExpiryNotifications(id, 'Utility account deleted'),
         clearPaymentDayRemindersForEntry(id),

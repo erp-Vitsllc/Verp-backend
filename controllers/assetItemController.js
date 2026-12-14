@@ -20975,7 +20975,14 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
         // Heal stale bells after Super User deleted the underlying handover history row.
         // Copy result into `unique` safely (helper must not return the same array reference).
         const healedRows = await dismissOrphanedHandoverHistoryInboxRows(unique, parseExtra3);
-        const healedList = Array.isArray(healedRows) ? healedRows : [];
+        const { dismissOrphanedUtilityBillInboxRows } = await import(
+            '../utils/utilityBillAdminDelete.js'
+        );
+        const utilityHealed = await dismissOrphanedUtilityBillInboxRows(
+            Array.isArray(healedRows) ? healedRows : [],
+            parseExtra3,
+        );
+        const healedList = Array.isArray(utilityHealed) ? utilityHealed : [];
         unique.length = 0;
         unique.push(...healedList);
 
