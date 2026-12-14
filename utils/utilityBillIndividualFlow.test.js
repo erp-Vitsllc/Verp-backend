@@ -12,6 +12,31 @@ test('HR follows contract: missing contract always, otherwise only when actual i
     assert.equal(utilityBillNeedsHr({ monthlyRental: 100, amount: 140 }), true);
     assert.equal(utilityBillNeedsHr({ monthlyRental: 100, amount: 80 }), false);
     assert.equal(utilityBillNeedsHr({ monthlyRental: 100, amount: 100 }), false);
+    assert.equal(
+        utilityBillNeedsHr({
+            monthlyRental: 100,
+            amount: 100,
+            companyPayAmount: 100,
+            employeePayAmount: 5,
+        }),
+        true,
+    );
+    assert.equal(
+        utilityBillNeedsHr({
+            monthlyRental: 100,
+            amount: 100,
+            differenceAmount: -5,
+        }),
+        true,
+    );
+    assert.equal(
+        utilityBillNeedsHr({
+            monthlyRental: 100,
+            amount: 100,
+            zohoLineItems: [{ amount: 100 }, { amount: 5 }],
+        }),
+        true,
+    );
 });
 
 test('zoho is updated only when the bill is open', () => {

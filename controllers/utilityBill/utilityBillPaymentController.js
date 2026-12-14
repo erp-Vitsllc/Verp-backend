@@ -216,23 +216,24 @@ function isSameEmployee(a, b) {
  * before anyone else. A difference then goes to HR; no difference goes to Zoho / Pay.
  * Creator is flowchart Accounts: existing flow — difference → HR, then Zoho;
  * no difference → Approved (awaiting Pay). No second Accounts approve after HR.
+ * A difference always waits for HR to approve after Accounts. Submitting the
+ * bill as HR does not count as that approval, and a skipped HR step is not
+ * stored as hrApprovedBy.
  * Never auto-marks Paid — Accounts still clicks Pay after Zoho is Open.
  *
- * needsHr: true when |contract − actual| (or a named diff share) > 0.01.
+ * needsHr: true when the bill total (amount, pay split, or lines) is above the contract.
  */
 function resolveStageAfterActor({
     actor,
     accounts,
-    hr,
     from = 'submit',
     needsHr = true,
     hrAlreadyDone = false,
     accountsAlreadyDone = false,
 }) {
     const actorIsAccounts = isSameEmployee(actor, accounts);
-    const actorIsHr = isSameEmployee(actor, hr);
     const hrRequired = needsHr !== false;
-    const hrDone = hrAlreadyDone === true || actorIsHr;
+    const hrDone = hrAlreadyDone === true;
     const accountsDone = accountsAlreadyDone === true || actorIsAccounts;
 
     if (from === 'submit') {
@@ -420,13 +421,11 @@ function applySubmitStageToBills(bills, { stage, actor, accounts, hr, needsHr, n
                 : 'Accounts step skipped (submitter is Accounts)';
         }
         if (stage.skipped.includes('hr')) {
-            bill.hrApprovedBy = actor?._id || null;
-            bill.hrApprovedAt = now;
+            bill.hrApprovedBy = null;
+            bill.hrApprovedAt = null;
             bill.comment = stage.skipped.includes('accounts')
                 ? 'Accounts & HR skipped (submitter is Accounts; no difference) — Zoho / awaiting Pay'
-                : needsHr
-                  ? 'HR step skipped (submitter is HR) — sent to Accounts for Zoho'
-                  : 'HR skipped (no difference) — sent to Accounts for Zoho';
+                : 'HR skipped (no difference) — sent to Accounts for Zoho';
         }
     }
 
@@ -463,9 +462,19 @@ async function notifyAfterSubmitStage({
     };
 }
 
-/** No contract → HR. Contract added → HR only when actual is larger than the contract. */
+/** No contract → HR. Contract added → HR only when the bill total is above the contract. */
 function billHasHrDifference(billOrRow = {}) {
     return utilityBillNeedsHr(billOrRow);
+}
+
+/** HR clicked Approve. A submit-time or Accounts skip stamp does not count. */
+function hrApprovalAlreadyRecorded(bill = {}) {
+    if (!bill?.hrApprovedBy || !bill?.hrApprovedAt) return false;
+    const hrAt = new Date(bill.hrApprovedAt).getTime();
+    const accAt = bill.accountsApprovedAt ? new Date(bill.accountsApprovedAt).getTime() : 0;
+    if (!Number.isFinite(hrAt)) return false;
+    if (accAt && hrAt > accAt) return true;
+    return !accAt && String(bill.firstPendingRole || '') === 'hr';
 }
 
 /** A missing contract is not a difference. */
@@ -1640,13 +1649,9 @@ export async function createUtilityBillBatch(req, res) {
                     : 'Accounts step skipped (submitter is Accounts)';
             }
             if (stage.skipped.includes('hr')) {
-                doc.hrApprovedBy = requester?._id || null;
-                doc.hrApprovedAt = now;
                 doc.comment = stage.skipped.includes('accounts')
                     ? 'Accounts & HR skipped (submitter is Accounts; no difference) — Zoho / awaiting Pay'
-                    : needsHr
-                      ? 'HR step skipped (submitter is HR) — sent to Accounts for Zoho'
-                      : 'HR skipped (no difference) — sent to Accounts for Zoho';
+                    : 'HR skipped (no difference) — sent to Accounts for Zoho';
             }
 
             docs.push(doc);
@@ -2499,7 +2504,7 @@ export async function respondUtilityBillBatch(req, res) {
                     hr,
                     from: 'accounts_approve',
                     needsHr: billHasHrDifference(bill),
-                    hrAlreadyDone: Boolean(bill.hrApprovedBy),
+                    hrAlreadyDone: hrApprovalAlreadyRecorded(bill),
                 });
                 if (next.status === 'Pending HR') toHr.push(bill);
                 else toZoho.push({ bill, skippedHr: next.skipped.includes('hr') });
@@ -2529,13 +2534,8 @@ export async function respondUtilityBillBatch(req, res) {
                     userId: actor?._id || req.user?._id || null,
                     paymentBy,
                     stampApproval: (bill) => {
-                        const row = toZoho.find((item) => String(item.bill._id) === String(bill._id));
                         bill.accountsApprovedBy = actor?._id || null;
                         bill.accountsApprovedAt = now;
-                        if (!bill.hrApprovedBy && row?.skippedHr) {
-                            bill.hrApprovedBy = actor?._id || null;
-                            bill.hrApprovedAt = now;
-                        }
                     },
                 });
                 if (pushed.error) {
