@@ -1057,20 +1057,24 @@ export async function maybeStartVehicleServiceWorkflow(asset, { serviceRecordId,
         const accidentOtherParty =
             String(serviceType || '').trim() === 'Accident Repair' && isAccidentOtherParty(startRemark);
 
-        if (accidentOtherParty && serviceSub) {
+        if (accidentOtherParty) {
             startRemark.hrApprovalNotRequired = true;
             startRemark.accountsApprovalNotRequired = true;
-            serviceSub.remark = JSON.stringify(startRemark);
-            asset.markModified('services');
         }
+        const { serviceSkipsHrAccounts } = await import('../utils/vehicleServiceScheduleOrder.js');
+        const skipApprovals = accidentOtherParty || serviceSkipsHrAccounts(startRemark);
 
         const creatorIsAdminOfficer = req
             ? await userIsFlowchartAdminOfficerEmployeeOnly(req).catch(() => false)
             : false;
-        const hr = accidentOtherParty ? null : await resolveAssigneeForStage(STAGE.HR);
+        const hr = skipApprovals ? null : await resolveAssigneeForStage(STAGE.HR);
         const adminOfficer = await getDepartmentHOD('admincontroller');
-        const firstAssignee = accidentOtherParty ? null : creatorIsAdminOfficer ? hr : adminOfficer;
-        if (!accidentOtherParty && !firstAssignee?._id) {
+        const firstAssignee = skipApprovals
+            ? adminOfficer
+            : creatorIsAdminOfficer
+              ? hr
+              : adminOfficer;
+        if (!firstAssignee?._id) {
             console.warn('[VehicleServiceWorkflow] No flowchart assignee for the first step — workflow not started');
             return;
         }
@@ -1079,20 +1083,33 @@ export async function maybeStartVehicleServiceWorkflow(asset, { serviceRecordId,
         const populated = await AssetItem.findById(asset._id).populate('assignedTo', 'firstName lastName employeeId').lean();
         const subjectEmp = populated?.assignedTo || null;
 
-        const startStage = accidentOtherParty
-            ? ACCIDENT_REPAIR_STAGE.ADMIN_OFFICER
+        const startStage = skipApprovals
+            ? creatorIsAdminOfficer
+                ? 'scheduled_service'
+                : 'pending_admin_officer'
             : creatorIsAdminOfficer
               ? STAGE.HR
               : 'pending_admin_officer';
-        const startNote = accidentOtherParty
-            ? `Service logged: ${serviceType} — other party damage (Schedule only; HR and Accounts approval not required)`
+        const firstPendingStage =
+            startStage === 'scheduled_service'
+                ? 'Schedule'
+                : startStage === STAGE.HR
+                  ? 'HR Approval'
+                  : 'Admin Officer Approval';
+        const startNote = skipApprovals
+            ? creatorIsAdminOfficer
+                ? `Service logged: ${serviceType} — Schedule is open`
+                : `Service logged: ${serviceType} — waiting for Admin Officer review`
             : creatorIsAdminOfficer
               ? `Service logged: ${serviceType} — sent to HR Approval`
               : `Service logged: ${serviceType} — waiting for Admin Officer review`;
-        if (serviceSub && !accidentOtherParty) {
+        if (serviceSub) {
             startRemark.serviceFlow = 'sequential';
             startRemark.initiatedByAdminOfficer = Boolean(creatorIsAdminOfficer);
             startRemark.workflowStage = startStage;
+            startRemark.awaitingResend = false;
+            startRemark.awaitingResendStep = '';
+            startRemark.workflowReturnNote = '';
             serviceSub.remark = JSON.stringify(startRemark);
             asset.markModified('services');
         }
@@ -1129,7 +1146,7 @@ export async function maybeStartVehicleServiceWorkflow(asset, { serviceRecordId,
             const firstCopy = await applyVehicleServiceNotificationCopy({
                 recipient: firstAssignee,
                 serviceType: serviceType || 'Service',
-                pendingStage: creatorIsAdminOfficer ? 'HR Approval' : 'Admin Officer Approval',
+                pendingStage: firstPendingStage,
                 completeTrack: creatorIsAdminOfficer ? undefined : false,
             });
             await syncDashboardAction({
@@ -1272,111 +1289,145 @@ export async function maybeStartCarWashWorkflow(asset, { serviceRecordId, req })
     }
 }
 
-/** Send a rejected step back to the previous person: email, bell, and task assignee. */
-async function returnWorkflowToPreviousStep(asset, { fromStage, actorName, comment }) {
-    const from = String(fromStage || '').toLowerCase();
+function clearHrApprovalStamps(remark) {
+    delete remark.hrApprovedAt;
+    delete remark.hrApprovedByName;
+    delete remark.hrScheduleApprovedAt;
+    delete remark.hrScheduleApprovedByName;
+    delete remark.hrReviewApprovedAt;
+    delete remark.hrReviewApprovedByName;
+    delete remark.hrOnServiceApprovedAt;
+    delete remark.hrOnServiceApprovedByName;
+    delete remark.adminOfficerAcceptedAt;
+    delete remark.adminOfficerAcceptedByName;
+}
+
+function clearAccountsApprovalStamps(remark) {
+    delete remark.accountsQuoteApprovedAt;
+    delete remark.accountsQuoteApprovedByName;
+    delete remark.accountsGarageApprovedAt;
+    delete remark.accountsGarageApprovedByName;
+    delete remark.accountsApprovedAt;
+    delete remark.accountsApprovedByName;
+}
+
+/** Send a rejected step back to the previous person. The forward button there becomes Resend. */
+async function returnWorkflowToPreviousStep(asset, { fromStage, actorName, comment, rejectFrom = '' }) {
     const wf = asset.activeServiceWorkflow;
     if (!wf) return { handled: false };
     const service = wf.serviceRecordId ? asset.services?.id?.(wf.serviceRecordId) : null;
+    if (!service) return { handled: false };
     const remark = parseRemarkMeta(service?.remark);
+    const { serviceSkipsHrAccounts } = await import('../utils/vehicleServiceScheduleOrder.js');
+    const skipApprovals = serviceSkipsHrAccounts(remark);
+    const initiatorIsAdmin = remark.initiatedByAdminOfficer === true;
     const workFinished = String(remark.vehicleServiceCompleted || '').toLowerCase() === 'live'
         || Boolean(String(remark.vehicleServiceCompletedAt || '').trim());
+    const hinted = String(rejectFrom || '').trim().toLowerCase();
+    const from = hinted || String(fromStage || '').toLowerCase();
 
     let nextStage = '';
-    let role = '';
-    let pendingStage = '';
+    let resendStep = '';
     let message = '';
-    if (from === STAGE.HR || from === 'pending_hr') {
-        nextStage = 'pending_admin_officer';
-        role = 'admincontroller';
-        pendingStage = 'Admin Officer';
-        message = 'Rejected — returned to Admin Officer';
-        delete remark.hrApprovedAt;
-        delete remark.hrApprovedByName;
-        delete remark.hrScheduleApprovedAt;
-        delete remark.hrScheduleApprovedByName;
-        delete remark.hrReviewApprovedAt;
-        delete remark.hrReviewApprovedByName;
-        delete remark.hrOnServiceApprovedAt;
-        delete remark.hrOnServiceApprovedByName;
+    const backToInitiator = () => {
+        nextStage = 'pending';
+        resendStep = 'initiate';
+        message = 'Rejected — returned to the person who started this service';
+        remark.requestStatus = 'pending';
+        delete remark.oilServiceInitiatedAt;
+        delete remark.assignmentSubmittedAt;
         delete remark.adminOfficerAcceptedAt;
         delete remark.adminOfficerAcceptedByName;
-    } else if ((from === STAGE.ACCOUNTS || from === 'pending_accounts') && !workFinished) {
+    };
+
+    if (String(service.serviceType || '').trim() === 'Car Wash') {
+        backToInitiator();
+        remark.vehicleServiceCompleted = '';
+        delete remark.vehicleServiceCompletedAt;
+        remark.billingStatus = '';
+        remark.carWashPaymentStatus = '';
+    } else if (from === 'payment' || from === 'pending_billing' || ((from === STAGE.ACCOUNTS || from === 'pending_accounts') && workFinished)) {
+        nextStage = 'scheduled_service';
+        resendStep = 'complete';
+        message = 'Rejected — returned to Complete Service';
+        remark.vehicleServiceCompleted = '';
+        delete remark.vehicleServiceCompletedAt;
+        delete remark.oilServiceEndedAt;
+        remark.billingStatus = '';
+    } else if (from === 'complete' || from === 'pending_admin_return') {
+        nextStage = 'scheduled_service';
+        resendStep = 'schedule';
+        message = 'Rejected — returned to Schedule';
+        delete remark.garageSubmittedAt;
+        delete remark.garageSubmittedByName;
+        delete remark.scheduleSubmitStatus;
+        delete remark.oilServiceScheduledAt;
+    } else if (from === 'schedule' || from === STAGE.SCHEDULED || from === 'scheduled' || from === 'scheduled_service') {
+        if (skipApprovals) {
+            if (initiatorIsAdmin) backToInitiator();
+            else {
+                nextStage = 'pending_admin_officer';
+                resendStep = 'admin';
+                message = 'Rejected — returned to Admin Officer';
+            }
+        } else {
+            nextStage = STAGE.ACCOUNTS;
+            resendStep = 'accounts';
+            message = 'Rejected — returned to Accounts';
+            clearAccountsApprovalStamps(remark);
+        }
+    } else if ((from === STAGE.ACCOUNTS || from === 'pending_accounts' || from === 'accounts') && !workFinished) {
         nextStage = STAGE.HR;
-        role = 'hr';
-        pendingStage = 'HR Approval';
+        resendStep = 'hr';
         message = 'Rejected — returned to HR';
-        delete remark.accountsQuoteApprovedAt;
-        delete remark.accountsQuoteApprovedByName;
-        delete remark.accountsGarageApprovedAt;
-        delete remark.accountsGarageApprovedByName;
-        delete remark.accountsApprovedAt;
-        delete remark.hrApprovedAt;
-        delete remark.hrApprovedByName;
-        delete remark.hrScheduleApprovedAt;
-        delete remark.hrScheduleApprovedByName;
-        delete remark.hrReviewApprovedAt;
-        delete remark.hrReviewApprovedByName;
-    } else if (from === STAGE.SCHEDULED || from === 'scheduled' || from === 'scheduled_service') {
-        const isOil = String(service?.serviceType || wf.serviceTypeLabel || '').trim() === 'Oil Service';
-        nextStage = isOil ? STAGE.SCHEDULED : STAGE.ACCOUNTS;
-        role = 'accounts';
-        pendingStage = 'Accounts Approve';
-        message = 'Rejected — returned to Accounts';
-        delete remark.accountsQuoteApprovedAt;
-        delete remark.accountsQuoteApprovedByName;
-        delete remark.accountsGarageApprovedAt;
-        delete remark.accountsGarageApprovedByName;
-        delete remark.accountsApprovedAt;
+        clearAccountsApprovalStamps(remark);
+        clearHrApprovalStamps(remark);
+    } else if (from === STAGE.HR || from === 'pending_hr' || from === 'hr') {
+        clearHrApprovalStamps(remark);
+        if (initiatorIsAdmin) backToInitiator();
+        else {
+            nextStage = 'pending_admin_officer';
+            resendStep = 'admin';
+            message = 'Rejected — returned to Admin Officer';
+        }
+    } else if (from === 'pending_admin_officer' || from === 'admin') {
+        backToInitiator();
     } else {
         return { handled: false };
     }
 
+    const reason = String(comment || '').trim();
+    remark.awaitingResend = true;
+    remark.awaitingResendStep = resendStep;
+    remark.workflowReturnNote = reason;
     remark.workflowStage = nextStage;
-    remark.workflowReturnNote = String(comment || '').trim();
-    if (service) {
-        service.remark = JSON.stringify(remark);
-        asset.markModified('services');
-    }
+    service.remark = JSON.stringify(remark);
+    asset.markModified('services');
     wf.stage = nextStage;
     await pushWorkflowHistory(asset, {
         stage: from,
         action: 'reject',
-        note: comment || message,
+        note: reason || message,
         byName: actorName,
     });
-
-    const recipient = await getDepartmentHOD(role);
-    if (recipient?._id) {
-        const copy = await applyVehicleServiceNotificationCopy({
-            recipient,
-            serviceType: wf.serviceTypeLabel || service?.serviceType || 'Service',
-            pendingStage,
-        });
-        await syncDashboardAction({
-            requestId: asset._id,
-            requestType: 'Vehicle Service Request',
-            status: 'Pending',
-            assignedTo: recipient._id,
-            subjectEmployee: asset.assignedTo,
-            requestedByName: actorName,
-            extra1: copy.extra1,
-            extra2: comment ? `${copy.extra2} ${comment}`.trim() : copy.extra2,
-            extra3: vehicleServiceDashboardMetaForWorkflow(asset, wf),
-        });
-        await sendWorkflowEmailWithConsole({
-            recipient,
-            asset,
-            stageLabel: pendingStage,
-            actionLabel: message,
-            detailLine: comment ? `${message}. ${comment}` : message,
-            linkPath: vehicleServiceDetailsPathForWorkflow(asset, wf),
-        });
-    }
-
     persistWorkflowSnapshotToServiceSubdoc(asset);
     asset.markModified('activeServiceWorkflow');
     await asset.save();
+
+    try {
+        const { recordServiceRejectionWorkUpdate, syncVehicleServiceFlowFromAsset } = await import(
+            '../utils/vehicleServiceFlowTask.js'
+        );
+        await syncVehicleServiceFlowFromAsset(asset, service._id, { email: true });
+        await recordServiceRejectionWorkUpdate({
+            asset,
+            service,
+            actorName,
+            reason,
+        });
+    } catch (taskErr) {
+        console.error('[VehicleServiceWorkflow] reject task update failed:', taskErr);
+    }
     return { handled: true, message };
 }
 
@@ -1448,7 +1499,7 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
         }
 
         const stage = wf.stage;
-        if (stage === STAGE.SCHEDULED) {
+        if (stage === STAGE.SCHEDULED && action !== 'reject') {
             return res.status(400).json({
                 message:
                     'This request is in the scheduled service window. Use Extend or Mark live (POST .../service-workflow/period), not the approval endpoint.',
@@ -1479,7 +1530,9 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             [STAGE.HR, STAGE.ACCOUNTS, STAGE.ADMIN].includes(stage) &&
             ['approve', 'save'].includes(action);
 
-        if (!assignee?._id && !isPortalAdmin(req.user) && !oilManagerStage) {
+        const scheduleReject =
+            action === 'reject' && (stage === STAGE.SCHEDULED || stage === 'pending_admin_return');
+        if (!assignee?._id && !isPortalAdmin(req.user) && !oilManagerStage && !scheduleReject) {
             return res.status(503).json({ message: missingAssigneeMessage(stage) });
         }
 
@@ -1516,6 +1569,13 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             allowed = serviceRecordId
                 ? await viewerInheritsRequestAction(req.user, asset._id, { serviceId: serviceRecordId }).catch(() => false)
                 : false;
+        }
+        if (
+            !allowed &&
+            action === 'reject' &&
+            (stage === STAGE.SCHEDULED || stage === 'pending_admin_return')
+        ) {
+            allowed = await isUserInFlowchart(req.user, 'admincontroller').catch(() => false);
         }
         if (!allowed) {
             return res.status(403).json({
@@ -1556,11 +1616,12 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             if (gateIsSequential && !gateOtherParty) {
                 gateRemark.adminOfficerAcceptedAt = new Date().toISOString();
                 gateRemark.adminOfficerAcceptedByName = actorName;
-                gateRemark.workflowStage = STAGE.HR;
+                gateRemark.awaitingResend = false;
+                gateRemark.awaitingResendStep = '';
                 gateRemark.workflowReturnNote = '';
-                const warranty = String(gateRemark.amountMode || '').toLowerCase() === 'warranty'
-                    || gateRemark.hrApprovalNotRequired === true;
-                const nextStage = warranty ? 'pending_hr' : STAGE.HR;
+                const { serviceSkipsHrAccounts } = await import('../utils/vehicleServiceScheduleOrder.js');
+                const skipNext = serviceSkipsHrAccounts(gateRemark);
+                const nextStage = skipNext ? 'scheduled_service' : STAGE.HR;
                 gateRemark.workflowStage = nextStage;
                 if (gateService) {
                     gateService.remark = JSON.stringify(gateRemark);
@@ -1570,51 +1631,26 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 await pushWorkflowHistory(asset, {
                     stage: 'pending_admin_officer',
                     action: 'approve',
-                    note: comment || (warranty ? 'Admin Officer accepted — Schedule is open' : 'Admin Officer accepted — sent to HR'),
+                    note: comment || (skipNext ? 'Admin Officer accepted — Schedule is open' : 'Admin Officer accepted — sent to HR'),
                     byName: actorName,
                     bySignatureUrl: actorSignatureUrl,
                 });
-                if (!warranty) {
-                    const hrAssignee = await resolveAssigneeForStage(STAGE.HR);
-                    if (hrAssignee?._id) {
-                        const hrCopy = await applyVehicleServiceNotificationCopy({
-                            recipient: hrAssignee,
-                            serviceType: wf.serviceTypeLabel || gateService?.serviceType || 'Service',
-                            pendingStage: 'HR Approval',
-                        });
-                        await syncDashboardAction({
-                            requestId: asset._id,
-                            requestType: 'Vehicle Service Request',
-                            status: 'Pending',
-                            assignedTo: hrAssignee._id,
-                            subjectEmployee: asset.assignedTo,
-                            requestedByName: actorName,
-                            extra1: hrCopy.extra1,
-                            extra2: hrCopy.extra2,
-                            extra3: vehicleServiceDashboardMetaForWorkflow(asset, wf),
-                        });
-                        await sendWorkflowEmailWithConsole({
-                            recipient: hrAssignee,
-                            asset,
-                            stageLabel: 'HR Approval',
-                            actionLabel: 'Admin Officer sent this service to HR',
-                            detailLine: comment
-                                ? `Admin Officer accepted the request. ${comment}`
-                                : 'Admin Officer accepted the request. HR Approval is open.',
-                            linkPath: vehicleServiceDetailsPathForWorkflow(asset, wf),
-                        });
-                    }
-                }
                 persistWorkflowSnapshotToServiceSubdoc(asset);
                 asset.markModified('activeServiceWorkflow');
                 await asset.save();
+                try {
+                    const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+                    await syncVehicleServiceFlowFromAsset(asset, gateService?._id || wf.serviceRecordId, { email: true });
+                } catch (flowErr) {
+                    console.error('[VehicleServiceWorkflow] Admin accept handoff failed:', flowErr);
+                }
                 const gateFresh = await AssetItem.findById(asset._id).populate(
                     'assignedTo',
                     'firstName lastName employeeId',
                 );
                 return res.json({
-                    message: warranty
-                        ? 'Accepted — Schedule and Reschedule is open'
+                    message: skipNext
+                        ? 'Accepted — Schedule is open'
                         : 'Accepted — sent to HR Approval',
                     asset: gateFresh,
                 });
@@ -1893,11 +1929,16 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
         }
 
         if (action === 'reject') {
+            const rejectionReason = String(comment || '').trim();
+            if (!rejectionReason) {
+                return res.status(400).json({ message: 'Write a rejection reason before rejecting.' });
+            }
             try {
                 const returned = await returnWorkflowToPreviousStep(asset, {
                     fromStage: stage,
                     actorName,
-                    comment: comment || '',
+                    comment: rejectionReason,
+                    rejectFrom: String(req.body?.rejectFrom || '').trim(),
                 });
                 if (returned?.handled) {
                     const returnedFresh = await AssetItem.findById(asset._id).populate(
@@ -1949,6 +1990,20 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             }
             const rejectedFresh = await AssetItem.findById(asset._id).populate('assignedTo', 'firstName lastName employeeId');
             return res.json({ message: 'Workflow rejected', asset: rejectedFresh });
+        }
+
+        if (action === 'approve') {
+            const approveService = wf.serviceRecordId ? asset.services?.id?.(wf.serviceRecordId) : null;
+            if (approveService) {
+                const approveRemark = parseRemarkMeta(approveService.remark);
+                if (approveRemark.awaitingResend) {
+                    approveRemark.awaitingResend = false;
+                    approveRemark.awaitingResendStep = '';
+                    approveRemark.workflowReturnNote = '';
+                    approveService.remark = JSON.stringify(approveRemark);
+                    asset.markModified('services');
+                }
+            }
         }
 
         // approve — close this assignee's pending row when possible
@@ -3044,11 +3099,16 @@ export const respondVehicleServiceScheduledPeriod = async (req, res) => {
             return res.json({ message: 'Scheduled service cancelled and vehicle status restored.', asset: doneFresh });
         }
         if (action === 'reject') {
+            const rejectionReason = String(comment || '').trim();
+            if (!rejectionReason) {
+                return res.status(400).json({ message: 'Write a rejection reason before rejecting.' });
+            }
             try {
                 const returned = await returnWorkflowToPreviousStep(asset, {
                     fromStage: wf.stage || STAGE.SCHEDULED,
                     actorName,
-                    comment: String(comment || 'Rejected in scheduled period').trim(),
+                    comment: rejectionReason,
+                    rejectFrom: String(req.body?.rejectFrom || 'schedule').trim(),
                 });
                 if (returned?.handled) {
                     const returnedFresh = await AssetItem.findById(asset._id).populate(

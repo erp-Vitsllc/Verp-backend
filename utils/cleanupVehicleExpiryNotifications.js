@@ -34,10 +34,9 @@ export const cleanupVehicleExpiryNotificationsByLabels = async ({
         .lean();
     if (!pending.length) return;
     const actionIds = pending.map((row) => row._id);
-    await DashboardAction.deleteMany({ _id: { $in: actionIds } });
     try {
-        const { finishTasksForRemovedExpiryActions } = await import('./finishVehicleExpiryTasks.js');
-        await finishTasksForRemovedExpiryActions(actionIds);
+        const { retireExpiryDashboardActions } = await import('./finishVehicleExpiryTasks.js');
+        await retireExpiryDashboardActions(actionIds);
     } catch (err) {
         console.warn('[vehicle expiry] finish linked tasks:', err?.message || err);
     }

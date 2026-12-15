@@ -341,19 +341,10 @@ const filterStaleExpiryDashboardRows = async (items = []) => {
 
         if (staleVehicleActionIds.length) {
             try {
-                const { finishTasksForRemovedExpiryActions, mongoIdList } = await import(
+                const { retireExpiryDashboardActions } = await import(
                     "../../utils/finishVehicleExpiryTasks.js"
                 );
-                const DashboardAction = (await import("../../models/DashboardAction.js")).default;
-                const actionIds = mongoIdList(staleVehicleActionIds);
-                if (actionIds.length) {
-                    await DashboardAction.deleteMany({
-                        _id: { $in: actionIds },
-                        requestType: "Vehicle Document Expiry Reminder",
-                        status: "Pending",
-                    });
-                    await finishTasksForRemovedExpiryActions(actionIds);
-                }
+                await retireExpiryDashboardActions(staleVehicleActionIds);
             } catch (deleteErr) {
                 console.warn(
                     "[getUserActivityStats] vehicle expiry reminder delete skipped:",

@@ -289,6 +289,9 @@ export async function submitTireChangeGarage(asset, serviceId, serviceUpdates, r
     if (!wf || !isTireChangeWorkflow(wf, service)) throw new Error('Not a tire change workflow.');
     let stage = String(wf.stage || '').toLowerCase();
     const remarkBefore = parseRemark(service);
+    const { scheduleBeforeApprovalMessage } = await import('./vehicleServiceScheduleOrder.js');
+    const scheduleBlocked = scheduleBeforeApprovalMessage(remarkBefore);
+    if (scheduleBlocked) throw new Error(scheduleBlocked);
     const garageAlreadySubmitted = Boolean(wf.garageSubmittedAt || remarkBefore.garageSubmittedByName);
     // Admin may schedule / reschedule anytime after initiate until Complete Service.
     // Accounts Approve does not lock Schedule; Ready / On Service still needs both.
@@ -483,6 +486,15 @@ export async function submitTireChangeGarage(asset, serviceId, serviceUpdates, r
                 });
             }
         }
+        const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch(() => {});
+        return asset;
+    }
+
+    const { serviceSkipsHrAccounts } = await import('./vehicleServiceScheduleOrder.js');
+    if (serviceSkipsHrAccounts(remark) || stage === 'scheduled_service' || stage === 'pending_admin_return') {
+        const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch(() => {});
         return asset;
     }
 

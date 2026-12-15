@@ -14600,6 +14600,7 @@ export const addAssetService = async (req, res) => {
                     ? 'draft'
                     : 'submitted';
         remarkObj.requestedByUserId = req.user?.id || req.user?._id || null;
+        remarkObj.requestedByEmployeeId = req.user?.employeeObjectId || null;
         if (String(serviceType || '').trim() === 'Car Wash' && !isDraft) {
             remarkObj.carWashPaymentStatus = 'pending';
         }
@@ -14720,7 +14721,8 @@ export const addAssetService = async (req, res) => {
             const isCarWashCreate = String(serviceType || '').trim() === 'Car Wash';
             const notifyAdminOnCreate =
                 !isCarWashCreate &&
-                (!isDraft || createStatus === 'pending' || createStatus === 'draft' || createStatus === 'submitted');
+                !isDraft &&
+                createStatus === 'submitted';
             if (notifyAdminOnCreate && lastServiceDoc?._id) {
                 try {
                     const creatorName =
@@ -14741,6 +14743,14 @@ export const addAssetService = async (req, res) => {
                     });
                 } catch (notifyErr) {
                     console.error('[addAssetService] Admin officer create notify failed:', notifyErr);
+                }
+            }
+            if (isDraft && lastServiceDoc?._id) {
+                try {
+                    const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+                    await syncVehicleServiceFlowFromAsset(asset, lastServiceDoc._id, { email: true });
+                } catch (draftTaskErr) {
+                    console.error('[addAssetService] Initiator task failed:', draftTaskErr);
                 }
             }
         }
@@ -14833,20 +14843,34 @@ export const deleteAssetService = async (req, res) => {
             String(asset.plateNumber || '').trim() !== '' ||
             String(asset.vehicleProfileActivationStatus || '').trim() !== '';
 
-        if (isFleetVehicle) {
-            // Fleet vehicle: portal Super User only (never Flowchart Admin Officer).
-            if (!isAdminUser) {
-                return res.status(403).json({
-                    message: 'Only the system Super User can delete vehicle service records.',
-                });
-            }
-        } else if (!isAdminUser) {
-            return res.status(403).json({ message: 'Access denied. Only admin can delete service records.' });
-        }
-
         const serviceSubdoc = asset.services?.id?.(serviceId);
         if (!serviceSubdoc) {
             return res.status(404).json({ message: 'Service record not found' });
+        }
+
+        let remarkForDelete = {};
+        try {
+            remarkForDelete = serviceSubdoc.remark ? JSON.parse(serviceSubdoc.remark) : {};
+        } catch {
+            remarkForDelete = {};
+        }
+        const statusForDelete = String(remarkForDelete.requestStatus || '').toLowerCase();
+        const stillWithInitiator =
+            statusForDelete === 'draft' ||
+            statusForDelete === 'pending' ||
+            remarkForDelete.awaitingResendStep === 'initiate';
+        const creatorId = String(remarkForDelete.requestedByEmployeeId || remarkForDelete.requestedByUserId || '');
+        const actorId = String(req.user?.employeeObjectId || req.user?.id || req.user?._id || '');
+        const creatorMayDelete = stillWithInitiator && creatorId && actorId && creatorId === actorId;
+
+        if (isFleetVehicle) {
+            if (!isAdminUser && !creatorMayDelete) {
+                return res.status(403).json({
+                    message: 'Only the person who started this service can delete it before it is submitted.',
+                });
+            }
+        } else if (!isAdminUser && !creatorMayDelete) {
+            return res.status(403).json({ message: 'Access denied. Only admin can delete service records.' });
         }
 
         const removedServiceType = serviceSubdoc.serviceType || 'Service';
@@ -15238,34 +15262,36 @@ export const updateAssetServiceDraft = async (req, res) => {
                 const nowInitiated = Boolean(String(afterRemark.oilServiceInitiatedAt || '').trim());
                 if (!wasInitiated && nowInitiated) {
                     const creatorName = await getRequesterName(req.user);
-                    // Skip Admin email only when flowchart Admin Officer initiates (not portal Super User).
                     const creatorIsAdminOfficer =
                         await userIsFlowchartAdminOfficerEmployeeOnly(req).catch(() => false);
-                    await notifyAdminOfficerOnVehicleServiceCreated({
-                        asset,
-                        serviceRecordId: serviceId,
-                        serviceType: 'Oil Service',
-                        requestedByName: creatorName,
-                        sendEmail: !creatorIsAdminOfficer,
-                        notifyAssignee: false,
-                        event: 'initiated',
-                        pendingStage: creatorIsAdminOfficer ? 'Schedule' : 'Admin Officer Approval',
-                        serviceReqNo: asset.services?.id?.(serviceId)?.serviceReqNo || '',
-                    });
-                    // Cash: open Schedule + HR together — email + dashboard/bell to Admin + HR.
                     try {
                         const freshForBootstrap = await AssetItem.findById(asset._id);
                         if (freshForBootstrap) {
+                            const live = freshForBootstrap.services.id(serviceId);
+                            if (live?.remark) {
+                                const liveRemark = JSON.parse(live.remark);
+                                liveRemark.awaitingResend = false;
+                                liveRemark.awaitingResendStep = '';
+                                liveRemark.workflowReturnNote = '';
+                                liveRemark.initiatedByAdminOfficer = creatorIsAdminOfficer;
+                                if (!liveRemark.requestedByEmployeeId && req.user?.employeeObjectId) {
+                                    liveRemark.requestedByEmployeeId = req.user.employeeObjectId;
+                                }
+                                live.remark = JSON.stringify(liveRemark);
+                                freshForBootstrap.markModified('services');
+                            }
                             await bootstrapOilCashAfterInitiate(freshForBootstrap, serviceId, {
                                 byName: creatorName,
                                 initiatorIsAdminOfficer: creatorIsAdminOfficer,
                             });
+                            const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+                            await syncVehicleServiceFlowFromAsset(freshForBootstrap, serviceId, { email: false });
                             asset.activeServiceWorkflow = freshForBootstrap.activeServiceWorkflow;
                             asset.services = freshForBootstrap.services;
                         }
                     } catch (bootstrapErr) {
                         console.error(
-                            '[updateAssetServiceDraft] Oil Schedule/HR bootstrap failed:',
+                            '[updateAssetServiceDraft] Oil initiate handoff failed:',
                             bootstrapErr,
                         );
                     }
@@ -15328,6 +15354,9 @@ export const submitAssetServiceDraft = async (req, res) => {
 
         remarkObj.requestStatus = 'submitted';
         remarkObj.assignmentSubmittedAt = new Date().toISOString();
+        remarkObj.awaitingResend = false;
+        remarkObj.awaitingResendStep = '';
+        remarkObj.workflowReturnNote = '';
         if (String(service.serviceType || '').trim() === 'Car Wash') {
             remarkObj.carWashPaymentStatus = 'pending';
         }
@@ -15335,6 +15364,9 @@ export const submitAssetServiceDraft = async (req, res) => {
         // instead of falling back to the flowchart Admin Officer.
         const requesterName = await getRequesterName(req.user);
         remarkObj.requestedByName = requesterName;
+        if (!remarkObj.requestedByEmployeeId && req.user?.employeeObjectId) {
+            remarkObj.requestedByEmployeeId = req.user.employeeObjectId;
+        }
         service.remark = JSON.stringify(remarkObj);
         if (isTireChangeServiceType(service.serviceType)) {
             appendTireChangeActivity(service, {
@@ -15345,27 +15377,6 @@ export const submitAssetServiceDraft = async (req, res) => {
         }
         asset.markModified('services');
         await asset.save();
-
-        try {
-            // Car Wash: Accounts Zoho Expense only — no Admin Officer inbox/email.
-            if (String(service.serviceType || '').trim() !== 'Car Wash') {
-                const initiatorIsAdminOfficer =
-                    await userIsFlowchartAdminOfficerEmployeeOnly(req).catch(() => false);
-                await notifyAdminOfficerOnVehicleServiceCreated({
-                    asset,
-                    serviceRecordId: service._id,
-                    serviceType: service.serviceType,
-                    requestedByName: requesterName,
-                    sendEmail: !initiatorIsAdminOfficer,
-                    notifyAssignee: false,
-                    event: 'initiated',
-                    pendingStage: initiatorIsAdminOfficer ? 'Schedule' : 'Admin Officer Approval',
-                    serviceReqNo: service.serviceReqNo || '',
-                });
-            }
-        } catch (notifyErr) {
-            console.error('[submitAssetServiceRequest] Admin officer initiate notify failed:', notifyErr);
-        }
 
         try {
             if (String(service.serviceType || '').trim() === 'Car Wash') {
@@ -15381,6 +15392,13 @@ export const submitAssetServiceDraft = async (req, res) => {
                 });
             }
         } catch (wfErr) {
+        }
+
+        try {
+            const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+            await syncVehicleServiceFlowFromAsset(asset, service._id, { email: false });
+        } catch (flowErr) {
+            console.error('[submitAssetServiceRequest] Flow task handoff failed:', flowErr);
         }
 
         const fresh = await AssetItem.findById(asset._id).lean();

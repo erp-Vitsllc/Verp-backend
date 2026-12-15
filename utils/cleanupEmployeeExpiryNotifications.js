@@ -1,5 +1,5 @@
 import DashboardAction from "../models/DashboardAction.js";
-import { finishTasksForRemovedExpiryActions } from "./finishVehicleExpiryTasks.js";
+import { finishTasksForRemovedExpiryActions, retireExpiryDashboardActions } from "./finishVehicleExpiryTasks.js";
 
 const escapeRegExp = (value = "") => String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -50,8 +50,7 @@ export const cleanupEmployeeExpiryNotificationsByLabels = async ({
     }).select("_id").lean();
     const ids = rows.map((row) => row._id);
     if (!ids.length) return;
-    await DashboardAction.deleteMany({ _id: { $in: ids } });
-    await finishTasksForRemovedExpiryActions(ids);
+    await retireExpiryDashboardActions(ids);
 };
 
 /**

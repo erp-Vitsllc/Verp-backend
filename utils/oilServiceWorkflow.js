@@ -570,6 +570,49 @@ async function openOilAdminOfficerGate(asset, service, serviceId, remark, byName
     return populated;
 }
 
+/** Warranty oil started by the Admin Officer opens Schedule. There is no HR or Accounts step. */
+async function openOilScheduleStage(asset, service, serviceId, remark, byName) {
+    remark.workflowStage = 'scheduled_service';
+    remark.serviceFlow = 'sequential';
+    remark.initiatedByAdminOfficer = true;
+    remark.awaitingResend = false;
+    remark.awaitingResendStep = '';
+    remark.workflowReturnNote = '';
+    service.remark = JSON.stringify(remark);
+    asset.activeServiceWorkflow = {
+        serviceRecordId: service._id,
+        stage: 'scheduled_service',
+        previousStatus: asset.status,
+        serviceTypeLabel: 'Oil Service',
+        history: [],
+    };
+    recordOilServiceActivity(asset, service, serviceId, {
+        type: 'service_updated',
+        byName,
+        note: 'Oil service initiated by Admin Officer — Schedule is open',
+    });
+    persistWorkflowSnapshot(asset);
+    asset.markModified('services');
+    asset.markModified('activeServiceWorkflow');
+    await asset.save();
+
+    const populated = await AssetItem.findById(asset._id)
+        .populate('assignedTo', 'firstName lastName employeeId companyEmail workEmail personalEmail email')
+        .lean();
+    const adminOfficer = await getDepartmentHOD('admincontroller');
+    if (!adminOfficer?._id) return populated;
+    const plate = [populated?.plateEmirate, populated?.plateNumber].filter(Boolean).join(' ').trim();
+    await notifyStakeholders({
+        asset: populated,
+        serviceRecordId: service._id,
+        recipients: [adminOfficer],
+        actionLabel: 'Oil service — Schedule',
+        detailLine: `${byName} initiated an oil service for ${populated?.assetId || ''}${plate ? ` (${plate})` : ''}. Schedule is open.`,
+        oilStage: 'schedule',
+    });
+    return populated;
+}
+
 /**
  * After Initiate Service.
  * Someone other than the Admin Officer waits for that officer first.
@@ -583,7 +626,9 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
     if (!String(remark.oilServiceInitiatedAt || '').trim()) return null;
     if (String(remark.hrScheduleApprovedAt || '').trim()) return null;
     if (!isOilServiceCashPayment(remark)) {
-        if (initiatorIsAdminOfficer) return null;
+        if (initiatorIsAdminOfficer) {
+            return openOilScheduleStage(asset, service, serviceId, remark, byName);
+        }
         return openOilAdminOfficerGate(asset, service, serviceId, remark, byName);
     }
 
@@ -852,7 +897,7 @@ export async function userMayApproveOilAccountsQuote(reqUser, asset, serviceId) 
     const remark = parseOilServiceRemark(service);
     const hrDone = Boolean(String(remark.hrScheduleApprovedAt || remark.hrPaymentApprovedAt || '').trim());
     if (stage === STAGE_PENDING_HR && !hrDone) return false;
-    if (stage !== STAGE_SCHEDULED && stage !== STAGE_PENDING_HR) return false;
+    if (stage !== STAGE_SCHEDULED && stage !== STAGE_PENDING_HR && stage !== STAGE_PENDING_ACCOUNTS) return false;
     if (String(remark.accountsQuoteApprovedAt || '').trim()) return false;
 
     if (await userIsOilServiceAccounts(reqUser)) return true;
@@ -880,10 +925,8 @@ export async function approveOilAccountsQuote(asset, serviceId, reqUser, payment
     if (stage === STAGE_PENDING_HR && !hrDone) {
         throw new Error('Accounts approval is available after HR Approval.');
     }
-    if (stage !== STAGE_SCHEDULED && !(stage === STAGE_PENDING_HR && hrDone)) {
-        if (stage !== STAGE_SCHEDULED) {
-            throw new Error('Accounts approval is only available after HR has approved the schedule.');
-        }
+    if (stage !== STAGE_SCHEDULED && stage !== STAGE_PENDING_ACCOUNTS && !(stage === STAGE_PENDING_HR && hrDone)) {
+        throw new Error('Accounts approval is only available after HR Approval.');
     }
     if (String(remark.accountsQuoteApprovedAt || '').trim()) {
         throw new Error('Accounts has already approved this quotation.');
@@ -938,11 +981,12 @@ export async function approveOilAccountsQuote(asset, serviceId, reqUser, payment
     const actorName = await getRequesterName(reqUser);
     remark.accountsQuoteApprovedAt = new Date().toISOString();
     remark.accountsQuoteApprovedByName = actorName;
-    // Ensure we are on scheduled_service after both approvals.
-    if (stage === STAGE_PENDING_HR || switchedToWarranty) {
-        wf.stage = STAGE_SCHEDULED;
-        remark.workflowStage = STAGE_SCHEDULED;
-    }
+    // Schedule opens only after HR and Accounts have both approved.
+    remark.awaitingResend = false;
+    remark.awaitingResendStep = '';
+    remark.workflowReturnNote = '';
+    wf.stage = STAGE_SCHEDULED;
+    remark.workflowStage = STAGE_SCHEDULED;
     service.remark = JSON.stringify(remark);
 
     recordOilServiceActivity(asset, service, serviceId, {
@@ -1024,6 +1068,11 @@ export async function approveOilAccountsQuote(asset, serviceId, reqUser, payment
             });
         }
     }
+
+    const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+        console.error('[OilService] Flow task handoff failed:', error?.message || error);
+    });
 
     return asset;
 }
@@ -1836,6 +1885,11 @@ export async function submitOilServiceAssignment(asset, serviceId, req) {
     const requesterName = await getRequesterName(req.user);
     const previousStatus = asset.status;
     const isCash = isOilServiceCashPayment(remark);
+    if (isCash) {
+        const { scheduleBeforeApprovalMessage } = await import('./vehicleServiceScheduleOrder.js');
+        const blocked = scheduleBeforeApprovalMessage(remark);
+        if (blocked) throw new Error(blocked);
+    }
     const hrAlreadyApproved = Boolean(
         String(remark.hrScheduleApprovedAt || remark.hrPaymentApprovedAt || '').trim(),
     );
@@ -2009,6 +2063,11 @@ export async function submitOilServiceAssignment(asset, serviceId, req) {
             });
         }
     }
+
+    const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+    await syncVehicleServiceFlowFromAsset(asset, service._id, { email: false }).catch((error) => {
+        console.error('[OilService] Schedule handoff failed:', error?.message || error);
+    });
 
     return populated;
 }
@@ -2309,6 +2368,11 @@ export async function submitOilServiceDetails(asset, serviceId, serviceUpdates, 
             `[OilService] Accounts Make Payment notified -> ${accounts.firstName || ''} ${accounts.lastName || ''} (${accounts.employeeId || accounts._id})`,
         );
 
+        const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+            console.error('[OilService] Make Payment handoff failed:', error?.message || error);
+        });
+
         return { asset: populated, zohoBillSync: null, routedTo: 'pending_accounts' };
     }
 
@@ -2345,6 +2409,11 @@ export async function submitOilServiceDetails(asset, serviceId, serviceUpdates, 
         serviceRecordId: serviceId,
         detailLine,
         actionedBy: req.user?.employeeObjectId || req.user?._id || null,
+    });
+
+    const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+        console.error('[OilService] Complete handoff failed:', error?.message || error);
     });
 
     return { asset: populated, zohoBillSync: null, routedTo: 'complete' };
@@ -2486,10 +2555,9 @@ export async function advanceOilCashAfterHrApprove(asset, wf, actorName) {
     if (!isOilServiceCashPayment(remark)) {
         throw new Error('Only Cash oil services require HR schedule approval before On Service.');
     }
-    // Schedule + HR are parallel after Initiate — do not block HR on Schedule OK.
-
-    wf.stage = STAGE_SCHEDULED;
-    remark.workflowStage = STAGE_SCHEDULED;
+    // HR then Accounts. Schedule stays closed until Accounts approves.
+    wf.stage = STAGE_PENDING_ACCOUNTS;
+    remark.workflowStage = STAGE_PENDING_ACCOUNTS;
     remark.hrScheduleApprovedAt = new Date().toISOString();
     remark.hrScheduleApprovedByName = actorName || '';
     remark.hrPaymentApprovedAt = remark.hrScheduleApprovedAt;
@@ -2568,6 +2636,11 @@ export async function advanceOilCashAfterHrApprove(asset, wf, actorName) {
             stageLabel: adminHrCopy.stageLabel,
         });
     }
+
+    const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+        console.error('[OilService] Flow task handoff failed:', error?.message || error);
+    });
 
     return populated;
 }
@@ -2656,6 +2729,11 @@ export async function advanceOilCashAfterAccountsApprove(asset, wf, actorName) {
         serviceRecordId: serviceId,
         detailLine,
         actionedBy: null,
+    });
+
+    const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+        console.error('[OilService] Billed handoff failed:', error?.message || error);
     });
 
     return { asset: populated, zohoBillSync };

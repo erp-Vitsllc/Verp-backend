@@ -527,6 +527,8 @@ export async function routeShopServiceToAccountsApproveAfterGarage(
         }).catch(() => {});
     }
 
+    const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+    await syncVehicleServiceFlowFromAsset(asset, serviceRecordId, { email: false }).catch(() => {});
     return asset;
 }
 
@@ -887,6 +889,8 @@ export async function advanceShopServiceToScheduledAfterAccountsApprove(
         notify: true,
     });
 
+    const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+    await syncVehicleServiceFlowFromAsset(asset, serviceRecordId, { email: false }).catch(() => {});
     return { asset, zohoBillSync: { ok: true, skipped: true, message: 'Zoho deferred until after End Service.' } };
 }
 
@@ -1142,6 +1146,8 @@ export async function routeShopServiceToBillingAfterComplete(
         );
     }
 
+    const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch(() => {});
     return asset;
 }
 
@@ -1288,6 +1294,8 @@ export async function advanceShopBillingAfterAccountsApprove(
         console.error('[ShopService] Post-billed completion email failed:', err?.message || err);
     }
 
+    const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch(() => {});
     return { asset, zohoBillSync };
 }
 

@@ -18,6 +18,7 @@ import {
     displayTaskType,
     isManualTaskType,
     isGeneralHubRequestType,
+    moduleForExpiryOwner,
     moduleForRequestType,
     moduleForText,
     promoteDueTaskCompletions,
@@ -324,6 +325,17 @@ const GENERAL_TITLES = {
 
 function isFollowUpSentence(value) {
     return /^expiry follow-up required:/i.test(String(value || "").trim());
+}
+
+function listedManualExpiryTitle(row) {
+    const stored = String(row?.taskName || "").trim();
+    if (!isFollowUpSentence(stored)) return null;
+    return formatTaskDisplayParts({
+        requestType: "System Task",
+        extra2: row?.description,
+        taskName: stored,
+        manual: true,
+    });
 }
 
 /** Plate, or the fleet id when the plate is empty. Tools assets stay on asset id and name. */
@@ -1029,7 +1041,11 @@ export function taskTitleAndDescription({
         manual,
         source,
     });
-    return { taskName: nextName, taskSubject, description: composed || nextDescription };
+    let shownDescription = composed || nextDescription;
+    if (!composed && isFollowUpSentence(shownDescription) && !isFollowUpSentence(nextName)) {
+        shownDescription = [label, storedDescription].find((value) => value && !isFollowUpSentence(value)) || "";
+    }
+    return { taskName: nextName, taskSubject, description: shownDescription };
 }
 
 function isGeneralHubRequest(requestType) {
@@ -2131,7 +2147,10 @@ export const getTaskManagerNotifications = async (req, res) => {
             const sourceForRow = actionById.get(String(row.sourceDashboardActionId || ""));
             if (actionIsLeftUserProfileUpkeep(sourceForRow, leftUserSets)) continue;
             if (taskTextIsLeftUserProfileUpkeep(row, leftUserSets)) continue;
-            const requestedAt = row.createdAt || null;
+            const expiryTitle = listedManualExpiryTitle(row);
+            const requestedAt = (expiryTitle && (sourceForRow?.requestedDate || sourceForRow?.createdAt || row.completionDate))
+                || row.createdAt
+                || null;
             const requestedKey = dubaiDateKey(requestedAt);
             const dueKey = dubaiDateKey(row.completionDate);
             const status = statusShownOnList({
@@ -2190,8 +2209,15 @@ export const getTaskManagerNotifications = async (req, res) => {
                 }
             }
 
-            const sourceAction = actionById.get(String(row.sourceDashboardActionId || ""));
-            const destination = moduleForText(row.taskName, row.description, row.taskType);
+            const sourceAction = sourceForRow;
+            const destination = expiryTitle
+                ? (sourceAction?.requestType
+                    ? moduleForRequestType(
+                        sourceAction.requestType,
+                        `${sourceAction.extra1 || ""} ${sourceAction.extra2 || ""} ${row.description || ""}`,
+                    )
+                    : moduleForExpiryOwner(row.description))
+                : moduleForText(row.taskName, row.description, row.taskType);
             const sourceType = String(sourceAction?.requestType || "").trim();
             const category = isWorkOrderRequestType(sourceType)
                 ? "Project Task"
@@ -2259,8 +2285,8 @@ export const getTaskManagerNotifications = async (req, res) => {
                 taskCategory: category,
                 accessPath: accessPathFor(destination, "", ""),
                 requestType: isWorkOrderRequestType(sourceType) ? sourceType : displayTaskType(row.taskType),
-                taskName: row.taskName || "Task",
-                taskSubject: "",
+                taskName: expiryTitle?.title || row.taskName || "Task",
+                taskSubject: expiryTitle?.subject || "",
                 description: row.description || "",
                 requesterName: listedRequester.name,
                 requesterBaseName: listedRequester.base,

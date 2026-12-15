@@ -27,7 +27,7 @@ import {
     expiryFollowUpDateChanged,
     pendingNotRenewDocumentLabels,
 } from "./expiryFollowUpClose.js";
-import { finishTasksForRemovedExpiryActions } from "./finishVehicleExpiryTasks.js";
+import { retireExpiryDashboardActions } from "./finishVehicleExpiryTasks.js";
 import TaskManagerTask from "../models/TaskManagerTask.js";
 import ExpiryReminderLog from "../models/ExpiryReminderLog.js";
 import User from "../models/User.js";
@@ -219,8 +219,7 @@ const ensureDashboardAction = async ({
         return;
     }
     if (existing) {
-        await DashboardAction.deleteMany({ _id: existing._id });
-        await finishTasksForRemovedExpiryActions([existing._id]);
+        await retireExpiryDashboardActions([existing._id]);
     }
 
     await DashboardAction.create({
@@ -260,10 +259,8 @@ const removeVehicleExpiryActionsOutsideLiveSet = async ({ requestId, allowedExtr
         .map((row) => row._id);
 
     if (actionIdsToDelete.length > 0) {
-        await DashboardAction.deleteMany({ _id: { $in: actionIdsToDelete } });
         try {
-            const { finishTasksForRemovedExpiryActions } = await import("./finishVehicleExpiryTasks.js");
-            await finishTasksForRemovedExpiryActions(actionIdsToDelete);
+            await retireExpiryDashboardActions(actionIdsToDelete);
         } catch (err) {
             console.warn("[vehicle expiry] finish linked tasks:", err?.message || err);
         }
@@ -292,9 +289,8 @@ const removeObsoleteExpiryActions = async ({ requestId, requestType, allowedExtr
         .map((row) => row._id);
 
     if (actionIdsToDelete.length > 0) {
-        await DashboardAction.deleteMany({ _id: { $in: actionIdsToDelete } });
         try {
-            await finishTasksForRemovedExpiryActions(actionIdsToDelete);
+            await retireExpiryDashboardActions(actionIdsToDelete);
         } catch (err) {
             console.warn("[expiry] finish linked tasks:", err?.message || err);
         }

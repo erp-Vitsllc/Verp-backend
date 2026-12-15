@@ -30,7 +30,7 @@ import { userMaySubmitCompanyNotRenew } from "../../utils/companyProfileEditAcce
 import { moduleForDocumentContext } from "../../utils/companyProfileDeleteAccess.js";
 import { hasPermission } from "../../services/permissionService.js";
 import { isReqUserAdmin } from "../../utils/sendAdminDeletionNotificationEmails.js";
-import { finishTasksForRemovedExpiryActions } from "../../utils/finishVehicleExpiryTasks.js";
+import { retireExpiryDashboardActions } from "../../utils/finishVehicleExpiryTasks.js";
 import { syncCompanyExpiryTasks } from "../../utils/repairDetachedExpiryTasks.js";
 
 const KINDS = new Set(["tradeLicense", "establishmentCard", "document", "ownerDoc", "ejari", "insurance"]);
@@ -125,8 +125,7 @@ const cleanupCompanyExpiryNotificationsByLabels = async ({ companyObjectId, labe
     }).select("_id").lean();
     const ids = rows.map((row) => row._id);
     if (!ids.length) return;
-    await DashboardAction.deleteMany({ _id: { $in: ids } });
-    await finishTasksForRemovedExpiryActions(ids);
+    await retireExpiryDashboardActions(ids);
 };
 
 const resolveDocumentIndex = (company, entry) => {

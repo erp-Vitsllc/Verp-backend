@@ -1,6 +1,6 @@
 import DashboardAction from '../models/DashboardAction.js';
 import AssetItem from '../models/AssetItem.js';
-import { finishTasksForRemovedExpiryActions, mongoIdList } from './finishVehicleExpiryTasks.js';
+import { mongoIdList, retireExpiryDashboardActions } from './finishVehicleExpiryTasks.js';
 import {
     buildVehicleExpiryDocumentLabel,
     collectVehicleExpiryDocuments,
@@ -118,11 +118,8 @@ function escapeRegex(value) {
 }
 
 async function deleteExpiryActionsAndFinishTasks(ids) {
-    const actionIds = mongoIdList(ids);
-    if (!actionIds.length) return;
-    await DashboardAction.deleteMany({ _id: { $in: actionIds } });
     try {
-        await finishTasksForRemovedExpiryActions(actionIds);
+        await retireExpiryDashboardActions(ids);
     } catch (err) {
         console.error('[vehicle expiry] finish linked tasks:', err?.message || err);
     }

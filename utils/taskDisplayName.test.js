@@ -83,6 +83,38 @@ test("expiry lists the document first, then the owner", () => {
     );
 });
 
+test("a closed expiry follow-up keeps the document name", () => {
+    assert.deepEqual(
+        formatTaskDisplayParts({
+            requestType: "System Task",
+            extra1: "MOHAMMED RAMEES K A (VEGA-HR-00005)",
+            taskName: "Expiry follow-up required: Labour Card (Exp: 18/08/2026)",
+            manual: true,
+        }),
+        { title: "Labour Card Expiry", subject: "MOHAMMED RAMEES K A\nVEGA-HR-00005" },
+    );
+    assert.deepEqual(
+        formatTaskDisplayParts({
+            requestType: "System Task",
+            extra2: "Corolla (VEGA-VHCL-001)",
+            taskName: "Expiry follow-up required: Mulkia (Registration) (Exp: 16/10/2026)",
+            manual: true,
+        }),
+        { title: "Mulkia (Registration) Expiry", subject: "Corolla\nVEGA-VHCL-001" },
+    );
+});
+
+test("a manual task that is not an expiry follow-up keeps its written name", () => {
+    assert.deepEqual(
+        formatTaskDisplayParts({
+            requestType: "System Task",
+            taskName: "Call the supplier",
+            manual: true,
+        }),
+        { title: "Call the supplier", subject: "" },
+    );
+});
+
 test("utility reminder lists the bill type, then the account", () => {
     assert.deepEqual(
         formatTaskDisplayParts({

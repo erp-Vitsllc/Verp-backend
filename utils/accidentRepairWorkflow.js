@@ -308,6 +308,9 @@ export async function submitAccidentRepairGarage(asset, serviceId, serviceUpdate
     if (!wf || !isAccidentRepairWorkflow(wf, service)) throw new Error('Not an accident repair workflow.');
     let stage = String(wf.stage || '').toLowerCase();
     const remarkBefore = parseRemark(service);
+    const { scheduleBeforeApprovalMessage } = await import('./vehicleServiceScheduleOrder.js');
+    const scheduleBlocked = scheduleBeforeApprovalMessage(remarkBefore);
+    if (scheduleBlocked) throw new Error(scheduleBlocked);
     const garageAlreadySubmitted = Boolean(wf.garageSubmittedAt || remarkBefore.garageSubmittedByName);
     // Admin may schedule / reschedule anytime after initiate unlock until Complete Service.
     const remarkLive = String(remarkBefore.vehicleServiceCompleted || '').toLowerCase() === 'live';
@@ -554,6 +557,15 @@ export async function submitAccidentRepairGarage(asset, serviceId, serviceUpdate
                 });
             }
         }
+        const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch(() => {});
+        return asset;
+    }
+
+    const { serviceSkipsHrAccounts } = await import('./vehicleServiceScheduleOrder.js');
+    if (serviceSkipsHrAccounts(remark) || stage === 'scheduled_service' || stage === 'pending_admin_return') {
+        const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch(() => {});
         return asset;
     }
 

@@ -68,6 +68,7 @@ import {
     displayTaskType,
     isObjectId,
     loadPeopleDetails,
+    moduleForExpiryOwner,
     moduleForRequestType,
     moduleForText,
     peopleIndex,
@@ -1426,6 +1427,7 @@ async function buildDetail(target, viewer) {
     const manual = target.kind === "manual";
     const task = target.task;
     const action = target.action;
+    const detachedExpiry = manual && /^expiry follow-up required:/i.test(String(task?.taskName || ""));
     const assigneeId = manual ? task.assignee : task?.assignee || action.assignedTo;
     const assigneeCode = manual ? task.assigneeEmpId : task?.assigneeEmpId || action.assignedToEmpId;
     const people = await loadPeopleDetails([assigneeId], [assigneeCode]);
@@ -1508,6 +1510,8 @@ async function buildDetail(target, viewer) {
             mailAction.requestType,
             `${mailAction.extra1 || ""} ${mailAction.extra2 || ""} ${task?.taskName || ""} ${task?.description || ""}`,
         );
+    } else if (detachedExpiry) {
+        destination = moduleForExpiryOwner(task?.description);
     }
     const taskTitle = String(task?.taskName || mailAction?.extra1 || "").trim();
     const expirySource = [mailAction?.extra1, task?.description, task?.taskName]
@@ -1753,7 +1757,11 @@ async function buildDetail(target, viewer) {
             ? "High"
             : (task?.priority || "Medium"),
         status: task?.status || action?.status || "Pending",
-        requestDate: manual ? task.createdAt : action.requestedDate || action.createdAt,
+        requestDate: manual
+            ? ((detachedExpiry && (mailAction?.requestedDate || task?.completionDate))
+                ? (mailAction?.requestedDate || task.completionDate)
+                : task.createdAt)
+            : (action.requestedDate || action.createdAt),
         completionDate: task?.completionDate || action?.actionedDate || null,
         originalCompletionDate: task?.originalCompletionDate || null,
         updatedAt: task?.updatedAt || action?.updatedAt || null,

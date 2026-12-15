@@ -102,6 +102,19 @@ function fleetVehicleNotice(requestType, extraText = "") {
         || /\bvhcl-\d+/i.test(extra);
 }
 
+/** Employee, company, or vehicle module for an expiry task whose dashboard row is gone. */
+export function moduleForExpiryOwner(ownerLine = "") {
+    const code = String(ownerLine || "").match(/\(([^)]+)\)\s*$/)?.[1] || "";
+    const blob = `${code} ${ownerLine || ""}`.toLowerCase();
+    if (/\bvega-vhcl\b|\bvega-veh-\d|\bvehicle\b/.test(blob)) {
+        return moduleForRequestType("Vehicle Document Expiry Reminder");
+    }
+    if (/\bvega-co\b|-co-\d|\bcompany\b/.test(blob)) {
+        return moduleForRequestType("Company");
+    }
+    return moduleForRequestType("Employee Document Expiry Reminder");
+}
+
 export function moduleForRequestType(requestType, extraText = "") {
     const type = String(requestType || "");
     const low = type.toLowerCase();

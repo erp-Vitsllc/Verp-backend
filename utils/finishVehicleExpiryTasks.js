@@ -67,6 +67,21 @@ async function completeTasksAndNotices(tasks, actionIds, detail) {
 }
 
 /**
+ * Finish the reminder without deleting it.
+ * The task page reads the dashboard row for the short name, request date, and module.
+ * Pending bells only read Pending and On Hold, so Approved drops the reminder.
+ */
+export async function retireExpiryDashboardActions(actionIds = [], detail = '') {
+    const ids = mongoIdList(actionIds);
+    if (!ids.length) return 0;
+    await DashboardAction.updateMany(
+        { _id: { $in: ids }, status: { $in: ['Pending', 'On Hold'] } },
+        { $set: { status: 'Approved', actionedDate: new Date() } },
+    );
+    return finishTasksForRemovedExpiryActions(ids, detail);
+}
+
+/**
  * A renewed or not-renewed document closes the expiry task and its notices.
  * The pending bell reads those rows, so leaving the task open keeps the reminder.
  */

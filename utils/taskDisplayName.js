@@ -411,7 +411,19 @@ export function formatTaskDisplayParts({
     const meta = parseMeta(extra3);
     const owners = { subjectName, subjectEmployeeId, extra2: secondary, source, vehicleNo, assetNo, assetName };
 
-    if (manual || MANUAL_TYPES.has(typeKey)) return uniqueLines(stored || body || "Task");
+    if (manual || MANUAL_TYPES.has(typeKey)) {
+        // A finished reminder can lose its dashboard row. The stored sentence still shows as the document name.
+        const sentence = [stored, body].find((value) => /^expiry follow-up required:/i.test(value)) || "";
+        if (sentence) {
+            const ownerLine = secondary || [body, stored].find((value) => value && value !== sentence) || "";
+            const doc = docLabel(sentence, meta) || "Document";
+            const ownerInput = { ...owners, extra2: secondary || ownerLine };
+            const vehicle = /vehicle/i.test(typeKey) || /\bvega-vhcl\b|\bvega-veh-\d/i.test(ownerLine);
+            const lines = vehicle ? vehicleLines(ownerInput) : personLines(ownerInput);
+            return uniqueLines(documentTaskTitle(doc, "Expiry"), lines);
+        }
+        return uniqueLines(stored || body || "Task");
+    }
 
     if (isAttendanceTaskType(type)) {
         const facts = resolveAttendanceFacts({

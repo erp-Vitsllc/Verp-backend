@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import DashboardAction from '../models/DashboardAction.js';
+import TaskManagerTask from '../models/TaskManagerTask.js';
 import AssetItem from '../models/AssetItem.js';
 import AssetHistory from '../models/AssetHistory.js';
 
@@ -256,5 +257,9 @@ export async function deleteDashboardActionsForVehicleService(assetId, serviceRe
         .map((row) => row._id);
 
     if (!idsToDelete.length) return;
+    await TaskManagerTask.updateMany(
+        { sourceDashboardActionId: { $in: idsToDelete } },
+        { $set: { status: 'Cancelled' } },
+    ).catch(() => null);
     await DashboardAction.deleteMany({ _id: { $in: idsToDelete } });
 }
