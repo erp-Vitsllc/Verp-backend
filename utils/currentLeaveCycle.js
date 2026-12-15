@@ -7,6 +7,7 @@ import {
     addDays,
     countPolicyEntitlements,
     historicalPeriod,
+    inclusiveCalendarDays,
     isActiveLeave,
     isDateKey,
     policyLeaveMultipliers,
@@ -97,6 +98,22 @@ function leaveRowDays(row) {
     return Math.max(0, Number(row?.eligibleWorkingDays ?? row?.actualDays ?? row?.calendarDays) || 0);
 }
 
+/** Days of one leave record that have already been taken, through `throughDate`. */
+function leaveRowDaysThrough(row, throughDate) {
+    const days = leaveRowDays(row);
+    if (!isDateKey(throughDate) || !(days > 0)) return days;
+    const { start, end } = rowWindow(row);
+    if (!isDateKey(start)) return days;
+    const endKey = isDateKey(end) ? end : start;
+    if (endKey <= throughDate) return days;
+    if (start > throughDate) return 0;
+    const span = inclusiveCalendarDays(start, endKey);
+    const elapsed = inclusiveCalendarDays(start, throughDate);
+    if (!(span > 0) || !(elapsed > 0)) return 0;
+    if (days >= span) return elapsed;
+    return Math.max(0, Math.round((days * elapsed) / span));
+}
+
 export function enrollLeaveUsedByStatus({
     leaveRecords,
     annualLeaveRecords,
@@ -104,6 +121,7 @@ export function enrollLeaveUsedByStatus({
     cycleEnd,
     lastAnnualLeaveEnd,
     allRecords = false,
+    throughDate = '',
 } = {}) {
     const used = {
         on_leave: 0,
@@ -130,7 +148,7 @@ export function enrollLeaveUsedByStatus({
         const type = String(row?.leaveType || '').toLowerCase();
         const statusKey = ENROLL_LEAVE_STATUS[type];
         if (!statusKey) continue;
-        used[statusKey] += leaveRowDays(row);
+        used[statusKey] += leaveRowDaysThrough(row, throughDate);
     }
     return used;
 }

@@ -18,8 +18,15 @@ import EmployeeEmiratesId from "../models/EmployeeEmiratesId.js";
 import EmployeeLabourCard from "../models/EmployeeLabourCard.js";
 import EmployeeMedicalInsurance from "../models/EmployeeMedicalInsurance.js";
 import EmployeeDrivingLicense from "../models/EmployeeDrivingLicense.js";
+import CompanyWorkflow from "../models/CompanyWorkflow.js";
 import DashboardAction from "../models/DashboardAction.js";
 import { documentTaskLabel } from "./taskDuplicateKey.js";
+import {
+    docsStillNeedingExpiryTask,
+    documentHeldForNotRenew,
+    expiryFollowUpDateChanged,
+    pendingNotRenewDocumentLabels,
+} from "./expiryFollowUpClose.js";
 import { finishTasksForRemovedExpiryActions } from "./finishVehicleExpiryTasks.js";
 import TaskManagerTask from "../models/TaskManagerTask.js";
 import ExpiryReminderLog from "../models/ExpiryReminderLog.js";
@@ -201,7 +208,7 @@ const ensureDashboardAction = async ({
         .select("_id extra1 extra3")
         .lean();
     const existing = pending.find((row) => documentTaskLabel(row.extra1) === label);
-    if (existing) {
+    if (existing && !expiryFollowUpDateChanged(existing.extra1, extra1)) {
         const patch = {};
         if (extra1 && existing.extra1 !== extra1) patch.extra1 = extra1;
         if (extra2) patch.extra2 = extra2;
@@ -210,6 +217,10 @@ const ensureDashboardAction = async ({
         if (extra3 && String(existing.extra3 || "") !== String(extra3)) patch.extra3 = extra3;
         if (Object.keys(patch).length) await DashboardAction.updateOne({ _id: existing._id }, { $set: patch });
         return;
+    }
+    if (existing) {
+        await DashboardAction.deleteMany({ _id: existing._id });
+        await finishTasksForRemovedExpiryActions([existing._id]);
     }
 
     await DashboardAction.create({
@@ -509,8 +520,19 @@ const resolveOwnerExpiryReminderMeta = (company, doc, canonicalOwnerTargets) => 
     };
 };
 
+async function heldCompanyNotRenewLabels(company) {
+    const row = company?._id
+        ? await CompanyWorkflow.findOne({ company: company._id }).select("pendingNotRenewRequests").lean()
+        : null;
+    const requests = Array.isArray(row?.pendingNotRenewRequests)
+        ? row.pendingNotRenewRequests
+        : company?.pendingNotRenewRequests;
+    return pendingNotRenewDocumentLabels(requests);
+}
+
 const syncCompanyDocumentExpiryDashboard = async (company, canonicalOwnerTargets, recipients) => {
-    const docs = buildCompanyDocuments(company);
+    const held = await heldCompanyNotRenewLabels(company);
+    const docs = buildCompanyDocuments(company).filter((doc) => !documentHeldForNotRenew(doc.label, held));
     const activeTaskWindowExtra1 = new Set();
 
     for (const doc of docs) {
@@ -622,7 +644,8 @@ const processCompanyReminders = async () => {
     for (const company of companies) {
         await syncCompanyDocumentExpiryDashboard(company, canonicalOwnerTargets, recipients);
 
-        const docs = buildCompanyDocuments(company);
+        const held = await heldCompanyNotRenewLabels(company);
+        const docs = buildCompanyDocuments(company).filter((doc) => !documentHeldForNotRenew(doc.label, held));
         for (const doc of docs) {
             const days = getDaysUntil(doc.expiryDate);
             if (days == null) continue;
@@ -742,13 +765,13 @@ export const reconcileEmployeeDocumentExpiryDashboard = async (employeeMongoIdOr
 
     const idStr = String(employeeMongoIdOrHumanId).trim();
     let employee = await EmployeeBasic.findById(idStr)
-        .select("_id employeeId firstName lastName documents contractExpiryDate primaryReportee status profileStatus")
+        .select("_id employeeId firstName lastName documents contractExpiryDate primaryReportee status profileStatus pendingNotRenewRequests")
         .lean()
         .catch(() => null);
 
     if (!employee) {
         employee = await EmployeeBasic.findOne({ employeeId: idStr })
-            .select("_id employeeId firstName lastName documents contractExpiryDate primaryReportee status profileStatus")
+            .select("_id employeeId firstName lastName documents contractExpiryDate primaryReportee status profileStatus pendingNotRenewRequests")
             .lean();
     }
     if (!employee) return;
@@ -786,9 +809,10 @@ const syncOneEmployeeExpiryDashboardTasks = async (employee) => {
             expiryDate: employee.contractExpiryDate,
         });
     }
+    const taskDocs = docsStillNeedingExpiryTask(docs, employee.pendingNotRenewRequests);
 
     const activeTaskWindowExtra1 = new Set(
-        docs
+        taskDocs
             .filter((doc) =>
                 isExpiryHrTaskDueForDoc(getDaysUntil(doc.expiryDate), {
                     isCertificate: doc.isCertificate,
@@ -816,7 +840,7 @@ const syncOneEmployeeExpiryDashboardTasks = async (employee) => {
     const subjectName =
         `${employee.firstName || ""} ${employee.lastName || ""}`.trim() || employee.employeeId;
 
-    for (const doc of docs) {
+    for (const doc of taskDocs) {
         const days = getDaysUntil(doc.expiryDate);
         if (days == null) continue;
         if (!isExpiryHrTaskDueForDoc(days, { isCertificate: doc.isCertificate }) || !recipients.hr?._id) {
@@ -844,7 +868,7 @@ const processEmployeeReminders = async () => {
         profileStatus: "active",
         status: { $ne: "Left User" } 
     })
-        .select("_id employeeId firstName lastName status profileStatus documents contractExpiryDate primaryReportee companyEmail workEmail")
+        .select("_id employeeId firstName lastName status profileStatus documents contractExpiryDate primaryReportee companyEmail workEmail pendingNotRenewRequests")
         .lean();
     const employeeIds = employees.map((e) => e.employeeId);
     const map = await buildEmployeeDocumentMap(employeeIds);
@@ -869,9 +893,10 @@ const processEmployeeReminders = async () => {
                 expiryDate: employee.contractExpiryDate,
             });
         }
+        const taskDocs = docsStillNeedingExpiryTask(docs, employee.pendingNotRenewRequests);
 
         const activeTaskWindowExtra1 = new Set(
-            docs
+            taskDocs
                 .filter((doc) =>
                     isExpiryHrTaskDueForDoc(getDaysUntil(doc.expiryDate), {
                         isCertificate: doc.isCertificate,
@@ -896,7 +921,7 @@ const processEmployeeReminders = async () => {
         });
         const subjectName = `${employee.firstName || ""} ${employee.lastName || ""}`.trim() || employee.employeeId;
 
-        for (const doc of docs) {
+        for (const doc of taskDocs) {
             const days = getDaysUntil(doc.expiryDate);
             if (days == null) continue;
 

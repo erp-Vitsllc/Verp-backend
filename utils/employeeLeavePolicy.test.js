@@ -123,6 +123,21 @@ describe('employee leave policy', () => {
         assert.equal(extras.length, 0);
     });
 
+    it('does not count approved annual leave after the taken-through date', () => {
+        const entitlements = leavePolicyEntitlements({});
+        const dates = [];
+        for (let day = 7; day <= 31; day += 1) dates.push(`2026-12-${String(day).padStart(2, '0')}`);
+        const { types } = buildLeaveBalances({
+            records: dates.map((date) => ({ date, statusKey: 'on_leave' })),
+            entitlements,
+            from: '2026-01-01',
+            to: '2026-12-31',
+            takenThrough: '2026-12-14',
+        });
+        assert.equal(types.on_leave.taken, 8);
+        assert.equal(types.on_leave.remaining, 22);
+    });
+
     it('builds remaining sick/annual balances from policy and sandwich days', () => {
         const entitlements = leavePolicyEntitlements({
             processingRules: { allowedSickLeavePerYear: true, sandwichLeave: true },

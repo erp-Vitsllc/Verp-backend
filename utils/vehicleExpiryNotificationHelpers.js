@@ -14,6 +14,7 @@ import {
 } from './vehicleExpiryScanUtils.js';
 import { cleanupVehicleExpiryNotificationsByLabels, VEHICLE_EXPIRY_REQUEST_TYPE } from './cleanupVehicleExpiryNotifications.js';
 import { formatExpiryDateLabel } from './processDocumentExpiryReminders.js';
+import { expiryFollowUpDateChanged } from './expiryFollowUpClose.js';
 import { documentTaskLabel } from './taskDuplicateKey.js';
 import { getDaysUntil, isExpiryHrTaskDueForDoc } from './documentExpiryReminderStages.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
@@ -186,7 +187,9 @@ export async function ensureLiveDueVehicleExpiryNotifications(asset, hrUser = nu
             .select('_id extra1')
             .lean();
         const already = pendingSameVehicle.find((row) => documentTaskLabel(row.extra1) === label);
-        if (already) {
+        if (already && expiryFollowUpDateChanged(already.extra1, extra1)) {
+            await deleteExpiryActionsAndFinishTasks([already._id]);
+        } else if (already) {
             if (already.extra1 !== extra1) {
                 await DashboardAction.updateOne({ _id: already._id }, { $set: { extra1, extra2: vehicleLabel } });
             }

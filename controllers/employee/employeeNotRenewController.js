@@ -20,6 +20,8 @@ import { isLeftUserStatus } from "../../utils/applyEmployeeLeftUserStatus.js";
 import { stripPendingReactivationForNotRenew } from "../../utils/employeeDocumentRenewal.js";
 import { isReqUserAdmin } from "../../utils/sendAdminDeletionNotificationEmails.js";
 import { scheduleAdminEmployeeCardNotRenewHrEmail } from "../../utils/employeeInformativeHrNotify.js";
+import { finishTasksForRemovedExpiryActions } from "../../utils/finishVehicleExpiryTasks.js";
+import { syncEmployeeExpiryTasks } from "../../utils/repairDetachedExpiryTasks.js";
 
 const createTransporter = () => {
     const emailUser = process.env.EMAIL_USER?.trim();
@@ -130,6 +132,10 @@ const closeDashboardAction = async (employeeMongoId, notRenewRequestId, status, 
     );
     if (status !== "Pending") {
         await DashboardAction.deleteMany({ _id: { $in: matchedIds } });
+        await finishTasksForRemovedExpiryActions(
+            matchedIds,
+            "The not-renew request is finished, so this task is closed.",
+        );
     }
 };
 
@@ -455,6 +461,7 @@ export const submitEmployeeDocumentNotRenewRequest = async (req, res) => {
         if (autoApprove) {
             try {
                 const { completeEmployee, deletedDocLabel } = await finalizeApprovedNotRenew(employee, row);
+                await syncEmployeeExpiryTasks(employee._id);
                 return res.status(201).json({
                     message: "Not renew applied and moved to Old Documents.",
                     employee: completeEmployee,
@@ -529,6 +536,7 @@ export const submitEmployeeDocumentNotRenewRequest = async (req, res) => {
         }
 
         const completeEmployee = await getCompleteEmployee(employee.employeeId);
+        await syncEmployeeExpiryTasks(employee._id);
         return res.status(201).json({
             message: "Request submitted for HR approval.",
             requestId,
@@ -579,6 +587,7 @@ export const respondEmployeeDocumentNotRenewRequest = async (req, res) => {
             await employee.save();
 
             await closeDashboardAction(employee._id, requestId, "Rejected", hrComment, req.user.employeeObjectId);
+            await syncEmployeeExpiryTasks(employee._id);
 
             const submitter = entry.submittedByUserId
                 ? await User.findById(entry.submittedByUserId).select("email companyEmail name").lean()
@@ -619,6 +628,7 @@ export const respondEmployeeDocumentNotRenewRequest = async (req, res) => {
         }
 
         await closeDashboardAction(employee._id, requestId, "Approved", "", req.user.employeeObjectId);
+        await syncEmployeeExpiryTasks(employee._id);
 
         const submitter = entry.submittedByUserId
             ? await User.findById(entry.submittedByUserId).select("email companyEmail name").lean()

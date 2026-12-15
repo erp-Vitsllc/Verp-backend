@@ -554,6 +554,7 @@ export function buildLeaveBalances({
     lastAnnualLeaveEnd = '',
     nextAnnualLeaveStart = '',
     priorSickDays = 0,
+    takenThrough = '',
 } = {}) {
     const skipDates = excludeDates instanceof Set ? excludeDates : new Set(excludeDates || []);
     const skipGroup = String(excludeGroupId || '').trim();
@@ -630,9 +631,11 @@ export function buildLeaveBalances({
     }
 
     const currentCycle = sickCycleBounds({ lastAnnualLeaveEnd, nextAnnualLeaveStart });
+    const elapsedThrough = /^\d{4}-\d{2}-\d{2}$/.test(String(takenThrough || '')) ? String(takenThrough) : '';
     const taken = emptyTypeCounts();
     for (const [date, statusKey] of leaveByDate.entries()) {
         if (taken[statusKey] == null) continue;
+        if (elapsedThrough && date > elapsedThrough) continue;
         if (statusKey === 'sick_leave') {
             if (dateInSickCycle(date, currentCycle)) taken.sick_leave += 1;
             continue;

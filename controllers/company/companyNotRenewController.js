@@ -30,6 +30,8 @@ import { userMaySubmitCompanyNotRenew } from "../../utils/companyProfileEditAcce
 import { moduleForDocumentContext } from "../../utils/companyProfileDeleteAccess.js";
 import { hasPermission } from "../../services/permissionService.js";
 import { isReqUserAdmin } from "../../utils/sendAdminDeletionNotificationEmails.js";
+import { finishTasksForRemovedExpiryActions } from "../../utils/finishVehicleExpiryTasks.js";
+import { syncCompanyExpiryTasks } from "../../utils/repairDetachedExpiryTasks.js";
 
 const KINDS = new Set(["tradeLicense", "establishmentCard", "document", "ownerDoc", "ejari", "insurance"]);
 
@@ -115,12 +117,16 @@ const cleanupCompanyExpiryNotificationsByLabels = async ({ companyObjectId, labe
     if (!companyObjectId) return;
     const normalizedLabels = [...new Set((labels || []).map((x) => String(x || "").trim()).filter(Boolean))];
     if (normalizedLabels.length === 0) return;
-    await DashboardAction.deleteMany({
+    const rows = await DashboardAction.find({
         requestId: companyObjectId,
         requestType: "Document Expiry Reminder",
         status: "Pending",
         $or: normalizedLabels.map((label) => ({ extra1: { $regex: buildExtra1Regex(label) } })),
-    });
+    }).select("_id").lean();
+    const ids = rows.map((row) => row._id);
+    if (!ids.length) return;
+    await DashboardAction.deleteMany({ _id: { $in: ids } });
+    await finishTasksForRemovedExpiryActions(ids);
 };
 
 const resolveDocumentIndex = (company, entry) => {
@@ -428,6 +434,7 @@ export const submitCompanyNotRenewRequest = async (req, res) => {
                 companyObjectId: core._id,
                 labels: [row.label || row.kind],
             });
+            await syncCompanyExpiryTasks(core._id);
             await syncCompanyStatus(core._id);
             const refreshedCompany = await loadCompanyFullProfile(core);
             return res.status(201).json({
@@ -460,6 +467,8 @@ export const submitCompanyNotRenewRequest = async (req, res) => {
                 </div>`,
             });
         }
+
+        await syncCompanyExpiryTasks(core._id);
 
         if (hr?._id) {
             await DashboardAction.create({
@@ -533,6 +542,7 @@ export const respondCompanyNotRenewRequest = async (req, res) => {
             );
 
             await createCreatorNotRenewFollowUpAfterReject({ core, entry, hrComment });
+            await syncCompanyExpiryTasks(core._id);
 
             const submitter = entry.submittedByUserId
                 ? await User.findById(entry.submittedByUserId).select("email companyEmail name").lean()
@@ -569,6 +579,7 @@ export const respondCompanyNotRenewRequest = async (req, res) => {
             companyObjectId: core._id,
             labels: [entry.label || entry.kind],
         });
+        await syncCompanyExpiryTasks(core._id);
         await syncCompanyStatus(core._id);
 
         await closeHrNotRenewDashboardAction(core._id, requestId, "Approved", "", req.user.employeeObjectId);

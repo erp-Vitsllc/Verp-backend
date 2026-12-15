@@ -673,6 +673,12 @@ export async function loadCurrentLeaveCycleEligibility({
         annualLeaveRecords: annualHistory,
         allRecords: true,
     });
+    const usedElapsed = enrollLeaveUsedByStatus({
+        leaveRecords,
+        annualLeaveRecords: annualHistory,
+        allRecords: true,
+        throughDate: addDays(todayKey, -1),
+    });
     const deductions = cycleLeaveDeductions({
         leaveRecords,
         annualLeaveRecords: annualHistory,
@@ -706,6 +712,7 @@ export async function loadCurrentLeaveCycleEligibility({
         liveWorkingDays: Number(salaryWorking?.liveWorkingDays) || 0,
         accumulatedDays,
         used,
+        usedElapsed,
         attendance: {
             office: officeDays,
             wfh: liveMarks.work_from_home,

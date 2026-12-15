@@ -118,6 +118,25 @@ function leaveRecordDayCount(row) {
     return 0;
 }
 
+function inclusiveDateCount(from, to) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from) return 0;
+    const [fromYear, fromMonth, fromDay] = from.split('-').map(Number);
+    const [toYear, toMonth, toDay] = to.split('-').map(Number);
+    return Math.round((Date.UTC(toYear, toMonth - 1, toDay) - Date.UTC(fromYear, fromMonth - 1, fromDay)) / 86400000) + 1;
+}
+
+/** Stored leave days that fall on or before `throughDate`. A future day is not used. */
+function elapsedLeaveDays(from, to, storedDays, throughDate) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(throughDate)) return storedDays;
+    if (from > throughDate) return 0;
+    const end = to > throughDate ? throughDate : to;
+    const span = inclusiveDateCount(from, to);
+    const elapsed = inclusiveDateCount(from, end);
+    if (!(elapsed > 0)) return 0;
+    if (!(span > 0) || storedDays >= span) return elapsed;
+    return Math.max(0, Math.round((storedDays * elapsed) / span));
+}
+
 function leaveRecordFromDate(row) {
     return String(row?.fromDate || row?.startDate || '').trim();
 }
@@ -148,9 +167,11 @@ export function buildAttendanceYearCard({
     annualGrant = 0,
     sickAllowed = 0,
     requestStats = {},
+    throughDate = '',
 } = {}) {
     const selectedYear = Number(year) || 0;
     const yearPrefix = `${selectedYear}-`;
+    const cap = /^\d{4}-\d{2}-\d{2}$/.test(String(throughDate || '')) ? String(throughDate) : '';
     const used = emptyYearCardUsed();
     const covered = {
         on_leave: new Set(),
@@ -177,14 +198,14 @@ export function buildAttendanceYearCard({
         if (!statusKey) continue;
         const from = leaveRecordFromDate(row);
         if (!from.startsWith(yearPrefix)) continue;
-        const days = leaveRecordDayCount(row);
-        if (days <= 0) continue;
         const to = String(row?.toDate || row?.endDate || from).trim();
+        const days = cap ? elapsedLeaveDays(from, to, leaveRecordDayCount(row), cap) : leaveRecordDayCount(row);
+        if (days <= 0) continue;
         const identity = `${statusKey}|${from}|${to}|${days}`;
         if (seen.has(identity)) continue;
         seen.add(identity);
         used[statusKey] += days;
-        coverLeaveDates(covered, statusKey, from, to);
+        coverLeaveDates(covered, statusKey, from, cap && to > cap ? cap : to);
     }
 
     let office = 0;
@@ -192,6 +213,7 @@ export function buildAttendanceYearCard({
     for (const row of attendanceRecords || []) {
         const date = String(row?.date || '').trim();
         if (!date.startsWith(yearPrefix)) continue;
+        if (cap && date > cap) continue;
         const statusKey = leaveStatusKeyForCount(row);
         if (statusKey === 'on_office') {
             office += 1;
@@ -1126,6 +1148,7 @@ export async function getEmployeeAttendanceProfile(req, res) {
             if (!date || balanceByDate.has(date)) continue;
             balanceByDate.set(date, row);
         }
+        const takenThrough = shiftDateKey(todayKey, -1);
         const { types: rawLeaveBalances, sandwichRows, overflowSickDates } = buildLeaveBalances({
             records: [...balanceByDate.values()],
             entitlements,
@@ -1134,6 +1157,7 @@ export async function getEmployeeAttendanceProfile(req, res) {
             to,
             lastAnnualLeaveEnd: lastHolidayEnd,
             nextAnnualLeaveStart: nextHolidayStart,
+            takenThrough,
         });
         const countOnlyExtra = {};
         for (const entry of overlay.entries || []) {
@@ -1143,7 +1167,7 @@ export async function getEmployeeAttendanceProfile(req, res) {
             countOnlyExtra[key] = (Number(countOnlyExtra[key]) || 0) + (Number(entry.days) || 0);
         }
         const leaveBalances = applyOverlayCountsToBalances(rawLeaveBalances, countOnlyExtra);
-        const enrollUsed = leaveCycle.used || {};
+        const enrollUsed = leaveCycle.usedElapsed || leaveCycle.used || {};
         const enrollAttendance = leaveCycle.attendance || {};
         const cycleRequiredDays =
             Number(leaveCycle.requiredPresentDays) ||
@@ -1155,6 +1179,11 @@ export async function getEmployeeAttendanceProfile(req, res) {
         const annualGrantUnlocked =
             cycleCompleted > 0 && !(cycleRequiredDays > 0 && cycleTowardDays > 0 && cycleTowardDays < cycleRequiredDays);
         const annualEligible = annualGrantUnlocked;
+        const yearUsedThrough = year > dubai.year
+            ? shiftDateKey(`${year}-01-01`, -1)
+            : year < dubai.year
+              ? `${year}-12-31`
+              : takenThrough;
         const yearCard = buildAttendanceYearCard({
             year,
             profile: historicalProfile,
@@ -1166,6 +1195,7 @@ export async function getEmployeeAttendanceProfile(req, res) {
                     ? Number(entitlements.sickAllowedDays) || 0
                     : Number(entitlements.allowedSickLeaveDaysPerYear) || 0,
             requestStats,
+            throughDate: yearUsedThrough,
         });
         for (const statusKey of [
             'on_leave',

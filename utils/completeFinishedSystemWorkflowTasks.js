@@ -447,6 +447,14 @@ async function execute(options) {
             console.error("Complete system or workflow task:", error?.message || error);
         }
     }
+    if (!options.requestId) {
+        try {
+            const { repairDetachedExpiryFollowUps } = await import("./repairDetachedExpiryTasks.js");
+            completed += await repairDetachedExpiryFollowUps();
+        } catch (error) {
+            console.error("Close detached expiry tasks:", error?.message || error);
+        }
+    }
     return { completed };
 }
 

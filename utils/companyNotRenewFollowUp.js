@@ -1,4 +1,5 @@
 import DashboardAction from "../models/DashboardAction.js";
+import { finishTasksForRemovedExpiryActions } from "./finishVehicleExpiryTasks.js";
 import { resolveFrontendBaseUrl, emailFrontendUrl } from './resolveFrontendBaseUrl.js';
 import User from "../models/User.js";
 import EmployeeBasic from "../models/EmployeeBasic.js";
@@ -106,6 +107,10 @@ export const closeCreatorNotRenewFollowUpTasks = async (companyMongoId, targetFi
     }
     if (ids.length) {
         await DashboardAction.deleteMany({ _id: { $in: ids } });
+        await finishTasksForRemovedExpiryActions(
+            ids,
+            "The not-renew request is finished, so this task is closed.",
+        );
     }
 };
 
@@ -142,6 +147,10 @@ export const closeHrNotRenewDashboardAction = async (
     );
     if (status !== "Pending") {
         await DashboardAction.deleteMany({ _id: { $in: matchedIds } });
+        await finishTasksForRemovedExpiryActions(
+            matchedIds,
+            "The not-renew request is finished, so this task is closed.",
+        );
     }
 };
 

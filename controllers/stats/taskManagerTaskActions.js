@@ -1944,6 +1944,21 @@ export const getTaskManagerTask = async (req, res) => {
         await promoteDueTaskCompletions();
         let target = await loadTarget(req.params.taskKey);
         if (!target) return res.status(404).json({ message: "Task not found." });
+        if (
+            target.kind === "manual"
+            && /^Expiry follow-up required:/i.test(String(target.task?.taskName || ""))
+        ) {
+            try {
+                const { repairDetachedExpiryFollowUps } = await import("../../utils/repairDetachedExpiryTasks.js");
+                const closed = await repairDetachedExpiryFollowUps({ task: target.task });
+                if (closed) {
+                    const fresh = await loadTarget(req.params.taskKey);
+                    if (fresh) target = fresh;
+                }
+            } catch (repairError) {
+                console.error("Close detached expiry task:", repairError);
+            }
+        }
         if (target.action && /^(fine|group fine request)$/i.test(String(target.action.requestType || ""))) {
             const overlays = new Map();
             if (target.task) overlays.set(String(target.action._id), target.task);

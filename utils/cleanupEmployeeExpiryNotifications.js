@@ -1,4 +1,5 @@
 import DashboardAction from "../models/DashboardAction.js";
+import { finishTasksForRemovedExpiryActions } from "./finishVehicleExpiryTasks.js";
 
 const escapeRegExp = (value = "") => String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -41,12 +42,16 @@ export const cleanupEmployeeExpiryNotificationsByLabels = async ({
     const orClauses = labelMatchOrClauses(normalizedLabels);
     if (!orClauses.length) return;
 
-    await DashboardAction.deleteMany({
+    const rows = await DashboardAction.find({
         requestId: employeeObjectId,
         requestType: { $in: ["Employee Document Expiry Reminder", "Document Expiry Reminder"] },
         status: { $in: ["Pending", "On Hold"] },
         $or: orClauses,
-    });
+    }).select("_id").lean();
+    const ids = rows.map((row) => row._id);
+    if (!ids.length) return;
+    await DashboardAction.deleteMany({ _id: { $in: ids } });
+    await finishTasksForRemovedExpiryActions(ids);
 };
 
 /**
@@ -88,6 +93,10 @@ export const cleanupEmployeeNotRenewNotificationsByLabels = async ({
 
     if (idsToDelete.length) {
         await DashboardAction.deleteMany({ _id: { $in: idsToDelete } });
+        await finishTasksForRemovedExpiryActions(
+            idsToDelete,
+            "The not-renew request is finished, so this task is closed.",
+        );
     }
 };
 

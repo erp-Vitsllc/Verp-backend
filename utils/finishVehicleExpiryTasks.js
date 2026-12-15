@@ -1,6 +1,8 @@
 import DashboardAction from '../models/DashboardAction.js';
 import TaskManagerTask from '../models/TaskManagerTask.js';
 
+const FINISHED_DETAIL = 'The document was renewed or marked not renewed, so this expiry reminder is finished.';
+
 export function mongoIdList(values) {
     const out = [];
     const seen = new Set();
@@ -13,31 +15,22 @@ export function mongoIdList(values) {
     return out;
 }
 
-/**
- * A renewed or not-renewed document closes the expiry task and its notices.
- * The Vehicle pending bell reads those rows, so leaving the task open keeps the reminder.
- */
-export async function finishTasksForRemovedExpiryActions(actionIds = []) {
+async function completeTasksAndNotices(tasks, actionIds, detail) {
+    const rows = (tasks || []).filter((task) => task?._id);
     const ids = mongoIdList(actionIds);
-    if (!ids.length) return;
-
-    const tasks = await TaskManagerTask.find({
-        sourceDashboardActionId: { $in: ids },
-        status: { $nin: ['Completed', 'Cancelled'] },
-    })
-        .select('_id closeRequest.reassignmentNotices')
-        .lean();
+    if (!rows.length && !ids.length) return 0;
 
     const now = new Date();
-    if (tasks.length) {
+    const text = String(detail || '').trim() || FINISHED_DETAIL;
+    if (rows.length) {
         await TaskManagerTask.updateMany(
-            { _id: { $in: tasks.map((task) => task._id) } },
+            { _id: { $in: rows.map((task) => task._id) }, status: { $nin: ['Completed', 'Cancelled'] } },
             {
                 $set: { status: 'Completed' },
                 $push: {
                     history: {
                         event: 'Completed',
-                        detail: 'The document was renewed or marked not renewed, so this expiry reminder is finished.',
+                        detail: text,
                         actorName: 'System',
                         createdAt: now,
                     },
@@ -47,7 +40,7 @@ export async function finishTasksForRemovedExpiryActions(actionIds = []) {
     }
 
     const noticeRequestIds = mongoIdList(
-        tasks.flatMap((task) =>
+        rows.flatMap((task) =>
             (task?.closeRequest?.reassignmentNotices || []).map((notice) => notice?.requestId),
         ),
     );
@@ -59,9 +52,9 @@ export async function finishTasksForRemovedExpiryActions(actionIds = []) {
     }
 
     const needles = [
-        ...new Set([...ids, ...tasks.map((task) => String(task._id || '')).filter(Boolean)]),
+        ...new Set([...ids, ...rows.map((task) => String(task._id || '')).filter(Boolean)]),
     ];
-    if (!needles.length) return;
+    if (!needles.length) return rows.length;
     await DashboardAction.updateMany(
         {
             requestType: 'Task Manager',
@@ -70,4 +63,28 @@ export async function finishTasksForRemovedExpiryActions(actionIds = []) {
         },
         { $set: { status: 'Dismissed', actionedDate: now } },
     );
+    return rows.length;
+}
+
+/**
+ * A renewed or not-renewed document closes the expiry task and its notices.
+ * The pending bell reads those rows, so leaving the task open keeps the reminder.
+ */
+export async function finishTasksForRemovedExpiryActions(actionIds = [], detail = '') {
+    const ids = mongoIdList(actionIds);
+    if (!ids.length) return 0;
+
+    const tasks = await TaskManagerTask.find({
+        sourceDashboardActionId: { $in: ids },
+        status: { $nin: ['Completed', 'Cancelled'] },
+    })
+        .select('_id closeRequest.reassignmentNotices')
+        .lean();
+
+    return completeTasksAndNotices(tasks, ids, detail);
+}
+
+/** Close expiry tasks that no longer have a live notification. */
+export async function completeExpiryTasks(tasks, detail = '') {
+    return completeTasksAndNotices(tasks, [], detail);
 }
