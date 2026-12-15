@@ -25,7 +25,7 @@ import {
 } from '../../utils/salaryDmfNotify.js';
 import { syncSalaryDmfToZoho } from '../../utils/syncSalaryDmfToZoho.js';
 import { notifySalaryMonthApprovedEmployees } from '../../utils/notifySalaryMonthApprovedEmployees.js';
-import { monthPayrollIsClear } from './getSalaryRegister.js';
+import { pendingPayrollTaskNames } from './getSalaryRegister.js';
 
 function actor(req) {
     return {
@@ -283,6 +283,13 @@ export async function approveMonthSalaryDmf(req, res) {
         const ctx = await buildDmfViewerContext(req);
         if (!viewerCanActOnDmf(doc.dmfApproval, ctx)) {
             return res.status(403).json({ message: 'You are not the current DMF approver.' });
+        }
+
+        const pendingNames = await pendingPayrollTaskNames(monthKey);
+        if (pendingNames.length) {
+            return res.status(400).json({
+                message: `${pendingNames.join(', ')} are task pending`,
+            });
         }
 
         const who = actor(req);

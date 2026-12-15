@@ -1240,6 +1240,21 @@ export async function monthPayrollIsClear(monthKey) {
     return enrolled > 0 && pending.length === 0;
 }
 
+/** Employees who still have an open payroll task for this month, one name each. */
+export async function pendingPayrollTaskNames(monthKey) {
+    const overview = await buildEnrollmentOverview([], monthKey);
+    const pending = Array.isArray(overview?.pendingRequests) ? overview.pendingRequests : [];
+    const names = new Map();
+    for (const row of pending) {
+        const id = String(row?.employeeId || '').trim();
+        const name = String(row?.name || id).trim();
+        if (!name) continue;
+        const key = id || name.toLowerCase();
+        if (!names.has(key)) names.set(key, name);
+    }
+    return [...names.values()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+}
+
 function currentSalaryYearMonth() {
     const dubai = getZonedParts(new Date(), getScheduledEmailTimeZone());
     return `${dubai.year}-${pad2(dubai.month)}`;
