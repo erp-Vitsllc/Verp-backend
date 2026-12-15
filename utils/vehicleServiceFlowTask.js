@@ -10,6 +10,7 @@ import { vehicleServiceDetailsPath } from './vehicleServiceAdminOfficerNotificat
 import { vehicleServicePendingCopy, requesterNameFromService } from './vehicleServiceNotificationCopy.js';
 import { getWorkflowContextForService } from './vehicleServiceWorkflowResolve.js';
 import { serviceSkipsHrAccounts } from './vehicleServiceScheduleOrder.js';
+import { rejectionWorkUpdateText } from './taskManagerModule.js';
 
 const EMP_FIELDS = 'employeeId firstName lastName companyEmail workEmail personalEmail email';
 
@@ -322,42 +323,77 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
     });
 }
 
+function serviceIdFromDashboardExtra3(extra3) {
+    let value = extra3;
+    for (let i = 0; i < 2; i += 1) {
+        if (value && typeof value === 'object') return String(value.serviceRecordId || '').trim();
+        const raw = String(value || '').trim();
+        if (!raw) return '';
+        try {
+            value = JSON.parse(raw);
+        } catch {
+            const match = raw.match(/"serviceRecordId"\s*:\s*"([a-fA-F0-9]{24})"/);
+            return match ? match[1] : '';
+        }
+    }
+    if (value && typeof value === 'object') return String(value.serviceRecordId || '').trim();
+    return '';
+}
+
 /** Store the rejection reason on the Task Manager work update for this service. */
 export async function recordServiceRejectionWorkUpdate({ asset, service, actorName, reason }) {
     const text = String(reason || '').trim();
     if (!asset?._id || !service?._id || !text) return;
-    const extra3 = flowTaskExtra3(asset, service);
-    const action = await DashboardAction.findOne({
+    const serviceId = String(service._id);
+    const rows = await DashboardAction.find({
         requestId: asset._id,
         requestType: 'Vehicle Service Request',
-        extra3,
-    }).select('_id').lean();
-    if (!action?._id) return;
-    const task = await TaskManagerTask.findOne({ sourceDashboardActionId: action._id }).sort({ updatedAt: -1 });
-    if (!task) return;
-    const author = String(actorName || '').trim() || 'Employee';
-    task.updates = task.updates || [];
-    task.updates.push({
-        authorName: author,
-        authorRole: '',
-        kind: 'Work Update',
-        badge: 'Rejected',
-        text,
-        createdAt: new Date(),
-        assigneeName: task.assigneeName || '',
-        requesterName: task.requestedByName || '',
-    });
-    task.history = task.history || [];
-    task.history.push({
-        event: 'Work Update',
-        detail: text,
-        actorName: author,
-        createdAt: new Date(),
-    });
-    if (task.description) {
-        task.description = `${task.description}\nRejected: ${text}`.trim();
-    } else {
-        task.description = `Rejected: ${text}`;
+    }).select('_id extra3').lean();
+    const actionIds = rows
+        .filter((row) => serviceIdFromDashboardExtra3(row.extra3) === serviceId)
+        .map((row) => row._id);
+    if (!actionIds.length) {
+        console.error('[VehicleService] Rejection work update found no notification for', serviceId);
+        return;
     }
-    await task.save();
+    const tasks = await TaskManagerTask.find({
+        sourceDashboardActionId: { $in: actionIds },
+        status: { $nin: ['Cancelled'] },
+    });
+    const recentCutoff = Date.now() - 2 * 60 * 1000;
+    const targets = tasks.filter((task) => {
+        const status = String(task.status || '');
+        if (['Pending', 'In Progress'].includes(status)) return true;
+        return new Date(task.updatedAt || 0).getTime() >= recentCutoff;
+    });
+    if (!targets.length) {
+        console.error('[VehicleService] Rejection work update found no task for', serviceId);
+        return;
+    }
+    const author = String(actorName || '').trim() || 'Employee';
+    const note = rejectionWorkUpdateText({ reason: text });
+    const now = new Date();
+    for (const task of targets) {
+        task.updates = task.updates || [];
+        task.updates.push({
+            authorName: author,
+            authorRole: '',
+            kind: 'Rejected',
+            badge: 'Rejected',
+            text: note,
+            createdAt: now,
+            assigneeName: task.assigneeName || '',
+            requesterName: task.requestedByName || '',
+        });
+        task.history = task.history || [];
+        task.history.push({
+            event: 'Work Update',
+            detail: note,
+            actorName: author,
+            createdAt: now,
+        });
+        task.markModified('updates');
+        task.markModified('history');
+        await task.save();
+    }
 }

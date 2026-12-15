@@ -1979,6 +1979,20 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             persistWorkflowSnapshotToServiceSubdoc(asset);
             await asset.save();
             try {
+                const rejectedService = wf.serviceRecordId ? asset.services?.id?.(wf.serviceRecordId) : null;
+                if (rejectedService) {
+                    const { recordServiceRejectionWorkUpdate } = await import('../utils/vehicleServiceFlowTask.js');
+                    await recordServiceRejectionWorkUpdate({
+                        asset,
+                        service: rejectedService,
+                        actorName,
+                        reason: String(comment || '').trim(),
+                    });
+                }
+            } catch (taskErr) {
+                console.error('[VehicleServiceWorkflow] reject work update failed:', taskErr);
+            }
+            try {
                 await notifyVehicleServiceRejectionReturn(asset, {
                     actorName,
                     comment: comment || '',
@@ -3140,6 +3154,20 @@ export const respondVehicleServiceScheduledPeriod = async (req, res) => {
             });
             persistWorkflowSnapshotToServiceSubdoc(asset);
             await asset.save();
+            try {
+                const rejectedService = serviceRecordId ? asset.services?.id?.(serviceRecordId) : null;
+                if (rejectedService) {
+                    const { recordServiceRejectionWorkUpdate } = await import('../utils/vehicleServiceFlowTask.js');
+                    await recordServiceRejectionWorkUpdate({
+                        asset,
+                        service: rejectedService,
+                        actorName,
+                        reason: String(comment || '').trim(),
+                    });
+                }
+            } catch (taskErr) {
+                console.error('[VehicleServiceWorkflow] scheduled reject work update failed:', taskErr);
+            }
             try {
                 await notifyVehicleServiceRejectionReturn(asset, {
                     actorName,
