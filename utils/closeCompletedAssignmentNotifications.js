@@ -171,6 +171,11 @@ export async function filterAndCloseCompletedAssetDutyDashboardRows(pendingItems
             continue;
         }
 
+        const rowMeta = parseExtra3(row.extra3);
+        if (rowMeta?.handoverFineTask === true) {
+            kept.push(row);
+            continue;
+        }
         const asset = assetById.get(String(row.requestId || ''));
         if (!isAssignmentAcknowledgmentStillPending(asset)) {
             await closePendingDashboardAction(
@@ -250,7 +255,10 @@ export async function closeCompletedAssignmentNotificationsForAssets(assetIds = 
                 requestId: asset._id,
                 requestType: { $in: ['Asset Assignment', 'Asset'] },
                 status: 'Pending',
-                $nor: [{ extra3: { $regex: '"assignmentOutcome"\\s*:\\s*true', $options: 'i' } }],
+                $nor: [
+                    { extra3: { $regex: '"assignmentOutcome"\\s*:\\s*true', $options: 'i' } },
+                    { extra3: { $regex: '"handoverFineTask"\\s*:\\s*true', $options: 'i' } },
+                ],
             },
             { $set: closeSet },
         ).catch(() => null);

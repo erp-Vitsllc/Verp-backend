@@ -11,6 +11,21 @@ import { withFrontendPath } from './resolveFrontendBaseUrl.js';
 
 export const VEHICLE_EXCESS_KM_APPROVAL_TYPE = 'Vehicle Excess Km Approval';
 
+/** Kilometers page with the day's approval modal open. */
+export function excessKmApprovalPath(vehicleId, date) {
+    const day = String(date || '').trim();
+    const id = String(vehicleId || '').trim();
+    const monthKey = /^\d{4}-\d{2}-\d{2}$/.test(day) ? day.slice(0, 7) : '';
+    if (!id || !monthKey) return '/HRM/Asset/Vehicle?access=kilometers';
+    const params = new URLSearchParams({
+        access: 'kilometers',
+        monthKey,
+        excessVehicle: id,
+        excessDate: day,
+    });
+    return `/HRM/Asset/Vehicle?${params.toString()}`;
+}
+
 function personName(person) {
     return `${person?.firstName || ''} ${person?.lastName || ''}`.trim();
 }
@@ -27,6 +42,12 @@ export async function adminOfficerForUser(user) {
     const officer = await getDepartmentHOD('admincontroller');
     if (!sameEmployee(user, officer)) return null;
     return officer;
+}
+
+export async function hrForUser(user) {
+    const hr = await getDepartmentHOD('hr');
+    if (!sameEmployee(user, hr)) return null;
+    return hr;
 }
 
 function mailTransport() {
@@ -138,6 +159,7 @@ export async function openExcessKmHrReview({ officer, event, reason }) {
         excess: Number(event.excess) || 0,
         employeeName: event.employeeName || '',
         reason: text,
+        detailsPath: excessKmApprovalPath(event.vehicleId, event.date),
     };
     if (action) {
         action.status = 'Pending';
@@ -165,9 +187,8 @@ export async function openExcessKmHrReview({ officer, event, reason }) {
             extra3: JSON.stringify(extra3),
         });
     }
-    extra3.detailsPath = `/task-manager/${action._id}`;
-    action.extra3 = JSON.stringify(extra3);
-    await action.save();
+
+    const href = withFrontendPath(excessKmApprovalPath(event.vehicleId, event.date));
 
     const closeRequest = {
         reviewPending: true,
@@ -253,7 +274,6 @@ export async function openExcessKmHrReview({ officer, event, reason }) {
     review.taskId = task._id;
     await review.save();
 
-    const href = withFrontendPath(`/task-manager/${action._id}`);
     await mailHr(hr, event, text, href, submitCount).catch((error) => {
         console.warn('[excess km approval email]', error?.message || error);
     });
@@ -265,6 +285,92 @@ export async function openExcessKmHrReview({ officer, event, reason }) {
             date: review.date,
             status: review.status,
             reason: review.reason,
+        },
+    };
+}
+
+/**
+ * HR accepts or rejects the written reason.
+ * The kilometer review, the bell row, and the task manager task all move together.
+ */
+export async function decideExcessKmHrReview({ user, vehicleId, date, decision, note }) {
+    const hr = await hrForUser(user);
+    if (!hr) {
+        return { ok: false, status: 403, message: 'Only HR can accept or reject this reason.' };
+    }
+    const approved = decision === 'approve';
+    if (!approved && decision !== 'reject') {
+        return { ok: false, status: 400, message: 'Choose accept or reject.' };
+    }
+    const hrNote = String(note || '').trim();
+    if (!approved && !hrNote) {
+        return { ok: false, status: 400, message: 'Enter a reason to reject.' };
+    }
+    const review = await VehicleExcessKmReview.findOne({ vehicleId, date });
+    if (!review || review.status !== 'Pending') {
+        return { ok: false, status: 400, message: 'This day is not waiting for HR.' };
+    }
+
+    review.status = approved ? 'Approved' : 'Rejected';
+    review.hrNote = hrNote;
+    await review.save();
+
+    if (review.dashboardActionId && mongoose.Types.ObjectId.isValid(String(review.dashboardActionId))) {
+        await DashboardAction.updateOne(
+            { _id: review.dashboardActionId },
+            {
+                $set: {
+                    status: approved ? 'Approved' : 'Rejected',
+                    actionedDate: new Date(),
+                    comment: hrNote,
+                },
+            },
+        );
+    }
+
+    const taskQuery = [];
+    if (review.taskId && mongoose.Types.ObjectId.isValid(String(review.taskId))) {
+        taskQuery.push({ _id: review.taskId });
+    }
+    if (review.dashboardActionId && mongoose.Types.ObjectId.isValid(String(review.dashboardActionId))) {
+        taskQuery.push({ sourceDashboardActionId: review.dashboardActionId });
+    }
+    const tasks = taskQuery.length ? await TaskManagerTask.find({ $or: taskQuery }) : [];
+    const hrName = personName(hr) || 'HR';
+    for (const task of tasks) {
+        const saved = task.closeRequest?.toObject?.() || task.closeRequest || {};
+        task.status = approved ? 'Completed' : 'Rejected';
+        task.closeRequest = {
+            ...saved,
+            reviewPending: false,
+            reviewReturned: !approved,
+            reviewAccepted: approved,
+            reviewNote: hrNote,
+            closedAt: new Date(),
+            completionConfirmedAt: approved ? new Date() : saved.completionConfirmedAt || null,
+            closedByName: hrName,
+        };
+        task.markModified('closeRequest');
+        task.history = task.history || [];
+        task.history.push({
+            event: approved ? 'Approved' : 'Rejected',
+            detail: approved
+                ? `${hrName} accepted the excess fuel reason.`
+                : `${hrName} rejected the excess fuel reason. ${hrNote}`,
+            actorName: hrName,
+            createdAt: new Date(),
+        });
+        await task.save();
+    }
+
+    return {
+        ok: true,
+        review: {
+            vehicleId: String(review.vehicleId),
+            date: review.date,
+            status: review.status,
+            reason: review.reason,
+            hrNote: review.hrNote,
         },
     };
 }

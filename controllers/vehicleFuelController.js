@@ -42,7 +42,7 @@ import {
 import VehicleAccessFuelMonthlyLimitLog from '../models/VehicleAccessFuelMonthlyLimitLog.js';
 import VehicleDailyKmLimit from '../models/VehicleDailyKmLimit.js';
 import { hasActiveProjectCoordinator, syncVehicleExcessKmNotices } from '../utils/vehicleExcessKmNotice.js';
-import { adminOfficerForUser, openExcessKmHrReview } from '../utils/vehicleExcessKmReview.js';
+import { adminOfficerForUser, decideExcessKmHrReview, openExcessKmHrReview } from '../utils/vehicleExcessKmReview.js';
 import VehicleExcessKmReview from '../models/VehicleExcessKmReview.js';
 import VehicleOffDayKmUse from '../models/VehicleOffDayKmUse.js';
 import {
@@ -749,26 +749,29 @@ export async function listKilometerUpdates(req, res) {
                 });
             });
         }
-        const [projectCoordinatorSet, adminOfficer, excessReviews, offDayUses, viewerIsProjectCoordinator] = await Promise.all([
+        const [projectCoordinatorSet, adminOfficer, hrOfficer, excessReviews, offDayUses, viewerIsProjectCoordinator] = await Promise.all([
             hasActiveProjectCoordinator(),
             getDepartmentHOD('admincontroller'),
+            getDepartmentHOD('hr'),
             VehicleExcessKmReview.find({
                 vehicleId: { $in: vehicles.map((vehicle) => vehicle._id) },
-            }).select('vehicleId date status reason').lean(),
+            }).select('vehicleId date status reason hrNote').lean(),
             VehicleOffDayKmUse.find({
                 vehicleId: { $in: vehicles.map((vehicle) => vehicle._id) },
             }).select('vehicleId date useType personalKind siteName reason fineNumber fineConfirmed').lean(),
             viewerIsActiveProjectCoordinator(req.user),
         ]);
-        const viewerIsAdminOfficer = Boolean(
-            adminOfficer?._id && (
-                (req.user?.employeeObjectId && String(adminOfficer._id) === String(req.user.employeeObjectId))
+        const matchesOfficer = (officer) => Boolean(
+            officer?._id && (
+                (req.user?.employeeObjectId && String(officer._id) === String(req.user.employeeObjectId))
                 || (
                     req.user?.employeeId
-                    && String(adminOfficer.employeeId || '').trim().toLowerCase() === String(req.user.employeeId).trim().toLowerCase()
+                    && String(officer.employeeId || '').trim().toLowerCase() === String(req.user.employeeId).trim().toLowerCase()
                 )
             ),
         );
+        const viewerIsAdminOfficer = matchesOfficer(adminOfficer);
+        const viewerIsHr = matchesOfficer(hrOfficer);
         if (projectCoordinatorSet) {
             const now = new Date();
             const noticeMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -823,12 +826,14 @@ export async function listKilometerUpdates(req, res) {
         return res.json({
             projectCoordinatorSet,
             viewerIsAdminOfficer,
+            viewerIsHr,
             viewerIsProjectCoordinator,
             excessReviews: excessReviews.map((row) => ({
                 vehicleId: String(row.vehicleId),
                 date: row.date,
                 status: row.status,
                 reason: row.reason || '',
+                hrNote: row.hrNote || '',
             })),
             offDayUses: offDayUses.map((row) => ({
                 vehicleId: String(row.vehicleId),
@@ -951,6 +956,33 @@ export async function submitExcessKmReason(req, res) {
         return res.json(result.review);
     } catch (error) {
         return res.status(500).json({ message: error.message || 'Could not send the reason.' });
+    }
+}
+
+export async function decideExcessKmReason(req, res) {
+    try {
+        const vehicleId = String(req.body?.vehicleId || '').trim();
+        const date = String(req.body?.date || '').trim();
+        const decision = String(req.body?.decision || '').trim().toLowerCase();
+        if (!mongoose.Types.ObjectId.isValid(vehicleId)) {
+            return res.status(400).json({ message: 'Choose a vehicle.' });
+        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+            return res.status(400).json({ message: 'Choose a day.' });
+        }
+        const result = await decideExcessKmHrReview({
+            user: req.user,
+            vehicleId,
+            date,
+            decision,
+            note: req.body?.note,
+        });
+        if (!result.ok) {
+            return res.status(result.status || 400).json({ message: result.message });
+        }
+        return res.json(result.review);
+    } catch (error) {
+        return res.status(500).json({ message: error.message || 'Could not update this approval.' });
     }
 }
 

@@ -103,6 +103,18 @@ test("utility payment opens the review modal and a reminder opens add bill", () 
     assert.match(reminder, /billMonth=2026-08/);
 });
 
+test("excess fuel approval opens the kilometer day with the reason modal", () => {
+    const path = buildAssetListSectionPath({
+        requestType: "Vehicle Excess Km Approval",
+        requestId,
+        meta: { date: "2026-12-01", monthKey: "2026-12" },
+    });
+    assert.match(path, /access=kilometers/);
+    assert.match(path, /monthKey=2026-12/);
+    assert.match(path, new RegExp(`excessVehicle=${requestId}`));
+    assert.match(path, /excessDate=2026-12-01/);
+});
+
 test("asset list tasks open the bulk or owner-on-duty modal and highlight the row", () => {
     const bulk = buildAssetListSectionPath({
         requestType: "Asset Assignment",

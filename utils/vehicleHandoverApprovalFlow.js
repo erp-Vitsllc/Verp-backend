@@ -1016,6 +1016,9 @@ export async function restoreMissingFleetHandoverNotices() {
     await closeFinishedFleetHandoverNotices().catch((error) => {
         console.warn('[handover notice close]', error?.message || error);
     });
+    await restoreAwaitingAdminHandoverFineNotices().catch((error) => {
+        console.warn('[handover admin fine notice]', error?.message || error);
+    });
 
     const hr = await resolveHrEmployee();
     if (!hr?._id) return { restored: 0 };
@@ -1215,8 +1218,11 @@ export function historyAwaitsAdminHandoverFine(history) {
     return !String(details.handoverFineId || '').trim();
 }
 
-function dashboardRowIsHandoverFineTask(row) {
-    return /"handoverFineTask"\s*:\s*true/i.test(String(row?.extra3 || ''));
+export function dashboardRowIsHandoverFineTask(row) {
+    if (row?.handoverFineTask === true) return true;
+    const raw = row?.extra3;
+    if (raw && typeof raw === 'object') return raw.handoverFineTask === true;
+    return /"handoverFineTask"\s*:\s*true/i.test(String(raw || ''));
 }
 
 export async function closeFleetHandoverDashboardActions(requestId, status, actionedBy = null, comment = '', options = {}) {
@@ -1360,6 +1366,67 @@ export async function assignHandoverFineTaskToAdminOfficer({ asset, historyId, a
         }).catch(() => null);
     }
     return saved;
+}
+
+/**
+ * HR already approved the damage as a fine, but the Admin Officer bell was closed
+ * because the handover itself is finished. Put that bell back, and send the email once.
+ */
+export async function restoreAwaitingAdminHandoverFineNotices() {
+    const histories = await AssetHistory.find({
+        'details.handoverFineAwaitingAdminOfficer': true,
+    })
+        .select('_id assetId details.handoverFineAwaitingAdminOfficer details.handoverFineId details.vehicleHandoverAdminFineNotifiedAt')
+        .limit(40)
+        .lean();
+    const waiting = histories.filter((row) => historyAwaitsAdminHandoverFine(row));
+    if (!waiting.length) return { restored: 0 };
+
+    const adminOfficer = await resolveAdminOfficerEmployee();
+    if (!adminOfficer?._id) return { restored: 0, reason: 'no_admin' };
+
+    const { notifyAdminOfficerToAddHandoverFine } = await import('./sendVehicleHandoverLifecycleMessages.js');
+    let restored = 0;
+    for (const history of waiting) {
+        if (!history.assetId) continue;
+        const asset = await AssetItem.findById(history.assetId)
+            .select('assetId name plateNumber')
+            .lean();
+        if (!asset) continue;
+        const existing = await DashboardAction.findOne({
+            requestId: asset._id,
+            requestType: 'Asset Assignment',
+            status: 'Pending',
+            extra3: { $regex: '"handoverFineTask"\\s*:\\s*true', $options: 'i' },
+        })
+            .select('_id')
+            .lean();
+        if (!existing) {
+            await assignHandoverFineTaskToAdminOfficer({
+                asset,
+                historyId: history._id,
+                adminOfficer,
+            });
+            restored += 1;
+        }
+        if (history.details?.vehicleHandoverAdminFineNotifiedAt) continue;
+        const result = await notifyAdminOfficerToAddHandoverFine({
+            asset,
+            historyId: history._id,
+            adminOfficer,
+        }).catch((error) => {
+            console.error('[handover admin fine email]', error?.message || error);
+            return null;
+        });
+        const reason = String(result?.reason || '');
+        if (result?.sent || reason === 'duplicate') {
+            await AssetHistory.updateOne(
+                { _id: history._id },
+                { $set: { 'details.vehicleHandoverAdminFineNotifiedAt': new Date() } },
+            );
+        }
+    }
+    return { restored };
 }
 
 /** Admin Officer saved the vehicle damage fine, so the handover add-fine task is finished. */

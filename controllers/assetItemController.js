@@ -21397,6 +21397,10 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
                     itemsAfterCompletedFilter.push(row);
                     continue;
                 }
+                if (meta?.handoverFineTask === true) {
+                    itemsAfterCompletedFilter.push(row);
+                    continue;
+                }
                 const isFleetHandover = isFleetHandoverDashboardMeta(meta);
                 const viewerRole = String(meta?.handoverViewerRole || '').trim();
                 if (isFleetHandover && isFleetHandoverTrackingViewerRole(viewerRole)) {

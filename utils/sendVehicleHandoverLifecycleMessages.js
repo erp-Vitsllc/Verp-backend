@@ -496,7 +496,21 @@ export async function notifyVehicleHandoverAfterHrDecision({
 
 /** HR marked handover changes as a fine. Ask the Admin Officer to create the vehicle damage fine. */
 export async function notifyAdminOfficerToAddHandoverFine({ asset, historyId, adminOfficer }) {
-    const officer = await loadEmployee(adminOfficer);
+    let officer = await loadEmployee(adminOfficer);
+    const listedEmail = String(
+        officer?.companyEmail || officer?.workEmail || officer?.personalEmail || officer?.email || '',
+    ).trim();
+    if (!listedEmail && officer?._id) {
+        officer = await EmployeeBasic.findById(officer._id)
+            .select('firstName lastName employeeId companyEmail workEmail personalEmail email')
+            .lean();
+    }
+    const email = String(
+        officer?.companyEmail || officer?.workEmail || officer?.personalEmail || officer?.email || '',
+    ).trim();
+    if (officer && email && !String(officer.companyEmail || '').trim()) {
+        officer = { ...officer, companyEmail: email };
+    }
     const label = vehicleLabel(asset);
     const link = buildHandoverAssignDetailsUrl(asset?._id, historyId);
     const text = `HR approved handover changes on ${label} as a fine. Open the handover and use Add Fine. ${link}`;

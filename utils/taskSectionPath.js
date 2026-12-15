@@ -135,6 +135,21 @@ export function buildUtilitySectionPath({ meta = {}, requestId = "", requestType
 
 export function buildAssetListSectionPath({ meta = {}, requestId = "", requestType = "" } = {}) {
     const type = requestTypeOf(meta, requestType).toLowerCase();
+    if (type === "vehicle excess km approval") {
+        const day = dateKey(meta.date || meta.extra2);
+        const vehicleId = mongoId(meta.vehicleId) || mongoId(requestId);
+        const monthKey = /^\d{4}-\d{2}-\d{2}$/.test(day) ? day.slice(0, 7) : "";
+        if (vehicleId && monthKey) {
+            const params = new URLSearchParams({
+                access: "kilometers",
+                monthKey,
+                excessVehicle: vehicleId,
+                excessDate: day,
+            });
+            return `/HRM/Asset/Vehicle?${params.toString()}`;
+        }
+        return "/HRM/Asset/Vehicle?access=kilometers";
+    }
     if (type.includes("owner on duty")) {
         const id = clean(requestId);
         return id ? `/HRM/Asset?ownerOnDutyReview=${encodeURIComponent(id)}` : "/HRM/Asset";

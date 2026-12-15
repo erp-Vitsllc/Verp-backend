@@ -7,6 +7,7 @@ import {
     listKilometerUpdates,
     saveDailyKmLimit,
     submitExcessKmReason,
+    decideExcessKmReason,
     submitOffDayKmUse,
     createAccessFuelMonthlyLimits,
     listFuelGpsStats,
@@ -28,6 +29,7 @@ router.get('/access-list', protect, listAccessFuel);
 router.get('/kilometer-updates', protect, listKilometerUpdates);
 router.post('/daily-km-limits', protect, requireCanManageFuel, saveDailyKmLimit);
 router.post('/excess-reasons', protect, submitExcessKmReason);
+router.post('/excess-reasons/decision', protect, decideExcessKmReason);
 router.post('/off-day-uses', protect, submitOffDayKmUse);
 router.post('/monthly-limits', protect, requireCanManageFuel, createAccessFuelMonthlyLimits);
 router.get('/gps-stats', protect, listFuelGpsStats);
