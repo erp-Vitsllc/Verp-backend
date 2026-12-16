@@ -1107,9 +1107,7 @@ export async function maybeStartVehicleServiceWorkflow(asset, { serviceRecordId,
             startRemark.serviceFlow = 'sequential';
             startRemark.initiatedByAdminOfficer = Boolean(creatorIsAdminOfficer);
             startRemark.workflowStage = startStage;
-            startRemark.awaitingResend = false;
-            startRemark.awaitingResendStep = '';
-            startRemark.workflowReturnNote = '';
+            clearWorkflowReturnFlags(startRemark);
             serviceSub.remark = JSON.stringify(startRemark);
             asset.markModified('services');
         }
@@ -1311,6 +1309,33 @@ function clearAccountsApprovalStamps(remark) {
     delete remark.accountsApprovedByName;
 }
 
+/** Drop approvals that come after the stage a rejection returns to. */
+function clearLaterServiceApprovals(remark) {
+    clearHrApprovalStamps(remark);
+    clearAccountsApprovalStamps(remark);
+    delete remark.garageSubmittedAt;
+    delete remark.garageSubmittedByName;
+    delete remark.scheduleSubmitStatus;
+    delete remark.oilServiceScheduledAt;
+    remark.vehicleServiceCompleted = '';
+    delete remark.vehicleServiceCompletedAt;
+    delete remark.oilServiceEndedAt;
+    remark.billingStatus = '';
+    delete remark.whatsAppCompletedNotifiedAt;
+    delete remark.whatsAppCompletedMissingNumber;
+}
+
+function clearWorkflowReturnFlags(remark) {
+    if (!remark) return;
+    remark.awaitingResend = false;
+    remark.awaitingResendStep = '';
+    remark.workflowReturnNote = '';
+    delete remark.workflowRejectedStatus;
+    delete remark.workflowRejectedBy;
+    delete remark.workflowRejectedAt;
+    delete remark.workflowRejectedFrom;
+}
+
 /** Send a rejected step back to the previous person. The forward button there becomes Resend. */
 async function returnWorkflowToPreviousStep(asset, { fromStage, actorName, comment, rejectFrom = '' }) {
     const wf = asset.activeServiceWorkflow;
@@ -1354,6 +1379,8 @@ async function returnWorkflowToPreviousStep(asset, { fromStage, actorName, comme
         delete remark.vehicleServiceCompletedAt;
         delete remark.oilServiceEndedAt;
         remark.billingStatus = '';
+        delete remark.whatsAppCompletedNotifiedAt;
+        delete remark.whatsAppCompletedMissingNumber;
     } else if (from === 'complete' || from === 'pending_admin_return') {
         nextStage = 'scheduled_service';
         resendStep = 'schedule';
@@ -1383,14 +1410,10 @@ async function returnWorkflowToPreviousStep(asset, { fromStage, actorName, comme
         clearAccountsApprovalStamps(remark);
         clearHrApprovalStamps(remark);
     } else if (from === STAGE.HR || from === 'pending_hr' || from === 'hr') {
-        clearHrApprovalStamps(remark);
-        if (initiatorIsAdmin) backToInitiator();
-        else {
-            nextStage = 'pending_admin_officer';
-            resendStep = 'admin';
-            message = 'Rejected — returned to Admin Officer';
-        }
+        clearLaterServiceApprovals(remark);
+        backToInitiator();
     } else if (from === 'pending_admin_officer' || from === 'admin') {
+        clearLaterServiceApprovals(remark);
         backToInitiator();
     } else {
         return { handled: false };
@@ -1400,6 +1423,10 @@ async function returnWorkflowToPreviousStep(asset, { fromStage, actorName, comme
     remark.awaitingResend = true;
     remark.awaitingResendStep = resendStep;
     remark.workflowReturnNote = reason;
+    remark.workflowRejectedStatus = 'Rejected';
+    remark.workflowRejectedBy = String(actorName || '').trim();
+    remark.workflowRejectedAt = new Date().toISOString();
+    remark.workflowRejectedFrom = from;
     remark.workflowStage = nextStage;
     service.remark = JSON.stringify(remark);
     asset.markModified('services');
@@ -1616,9 +1643,7 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             if (gateIsSequential && !gateOtherParty) {
                 gateRemark.adminOfficerAcceptedAt = new Date().toISOString();
                 gateRemark.adminOfficerAcceptedByName = actorName;
-                gateRemark.awaitingResend = false;
-                gateRemark.awaitingResendStep = '';
-                gateRemark.workflowReturnNote = '';
+                clearWorkflowReturnFlags(gateRemark);
                 const { serviceSkipsHrAccounts } = await import('../utils/vehicleServiceScheduleOrder.js');
                 const skipNext = serviceSkipsHrAccounts(gateRemark);
                 const nextStage = skipNext ? 'scheduled_service' : STAGE.HR;
@@ -2011,9 +2036,7 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             if (approveService) {
                 const approveRemark = parseRemarkMeta(approveService.remark);
                 if (approveRemark.awaitingResend) {
-                    approveRemark.awaitingResend = false;
-                    approveRemark.awaitingResendStep = '';
-                    approveRemark.workflowReturnNote = '';
+                    clearWorkflowReturnFlags(approveRemark);
                     approveService.remark = JSON.stringify(approveRemark);
                     asset.markModified('services');
                 }

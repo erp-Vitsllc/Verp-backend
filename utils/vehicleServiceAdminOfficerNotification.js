@@ -397,9 +397,9 @@ async function loadAssetWithAssignee(asset) {
 }
 
 /**
- * Open (or refresh) Admin Officer inbox task when any vehicle service is created / initiated.
- * Stays Pending until closeAdminOfficerServiceTrackNotification on Complete Service —
- * Accounts Make Payment / Zoho billing is Accounts-only (Admin does not wait on Zoho).
+ * Open (or refresh) the Admin Officer notification for a vehicle service.
+ * It stays until Zoho payment is completed. Car Wash does not use this track.
+ * createTask is off for the moving workflow, so Admin keeps the bell without a second task.
  *
  * Email to Admin Officer: only when sendEmail is true (callers skip when the actor
  * is already the flowchart Admin Officer).
@@ -415,6 +415,7 @@ export async function notifyAdminOfficerOnVehicleServiceCreated({
     event = 'created',
     serviceReqNo = '',
     pendingStage = '',
+    createTask = true,
 }) {
     const adminOfficer = await getDepartmentHOD('admincontroller');
     if (!adminOfficer?._id || !asset?._id || !serviceRecordId) return;
@@ -478,7 +479,7 @@ export async function notifyAdminOfficerOnVehicleServiceCreated({
         },
         { upsert: true, new: true, setDefaultsOnInsert: true },
     );
-    await keepAdminOfficerWorkflowTask(savedTrack, adminOfficer);
+    if (createTask) await keepAdminOfficerWorkflowTask(savedTrack, adminOfficer);
 
     await closeDuplicateAdminVehicleServicePendingRows(asset._id, serviceRecordId);
 
@@ -522,9 +523,9 @@ export async function notifyAdminOfficerOnVehicleServiceCreated({
 }
 
 /**
- * Close Admin Officer inbox rows for one service (create-track + schedule/ready/on-service).
- * Call on Complete Service — Accounts Make Payment / Zoho billing stays Accounts-only.
- * Also safe to call again after Billed (idempotent).
+ * Close Admin Officer inbox rows for one service.
+ * Call when Zoho payment is completed, or when the service finishes with no Zoho payment.
+ * Also safe to call again (idempotent).
  */
 export async function closeAdminOfficerServiceTrackNotification({
     assetId,

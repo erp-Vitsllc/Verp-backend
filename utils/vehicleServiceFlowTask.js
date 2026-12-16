@@ -6,7 +6,11 @@ import { getDepartmentHOD } from './getDepartmentHOD.js';
 import { syncDashboardAction } from './syncDashboard.js';
 import { sendVehicleServiceWorkflowEmail } from './sendVehicleServiceWorkflowEmail.js';
 import { finishWorkflowTasksForActions } from './employeeWorkflowTask.js';
-import { vehicleServiceDetailsPath } from './vehicleServiceAdminOfficerNotification.js';
+import {
+    closeAdminOfficerServiceTrackNotification,
+    notifyAdminOfficerOnVehicleServiceCreated,
+    vehicleServiceDetailsPath,
+} from './vehicleServiceAdminOfficerNotification.js';
 import { vehicleServicePendingCopy, requesterNameFromService } from './vehicleServiceNotificationCopy.js';
 import { getWorkflowContextForService } from './vehicleServiceWorkflowResolve.js';
 import { serviceSkipsHrAccounts } from './vehicleServiceScheduleOrder.js';
@@ -201,6 +205,7 @@ async function closeSiblingServiceNotices(assetId, serviceId, keepExtra3) {
         requestType: 'Vehicle Service Request',
         status: 'Pending',
     }).select('_id extra3').lean();
+    const watchIds = [];
     const ids = rows
         .filter((row) => {
             if (String(row.extra3 || '') === String(keepExtra3 || '')) return false;
@@ -211,9 +216,22 @@ async function closeSiblingServiceNotices(assetId, serviceId, keepExtra3) {
                 meta = null;
             }
             if (meta?.serviceFlowTask) return false;
-            return String(meta?.serviceRecordId || '') === String(serviceId);
+            if (String(meta?.serviceRecordId || '') !== String(serviceId)) return false;
+            if (meta?.adminOfficerServiceTrack) {
+                watchIds.push(row._id);
+                return false;
+            }
+            return true;
         })
         .map((row) => row._id);
+    if (watchIds.length) {
+        await finishWorkflowTasksForActions(watchIds, {
+            taskStatus: 'Completed',
+            event: 'Completed',
+            detail: 'The workflow task stays with the current step. This notice remains with Admin Officer.',
+            actorName: 'Workflow',
+        });
+    }
     if (!ids.length) return;
     await DashboardAction.updateMany(
         { _id: { $in: ids } },
@@ -261,7 +279,7 @@ async function closeFlowTask(asset, service) {
 /**
  * One Task Manager workflow task per service.
  * Requester stays the employee who started it. Assignee moves with the step.
- * Admin Officer is copied on the email until Make Payment, without a second bell.
+ * Admin Officer keeps a notification until Zoho payment is completed. Car Wash is unchanged.
  */
 export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email = true } = {}) {
     if (!asset?._id || !serviceId) return;
@@ -271,7 +289,18 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
     if (!service) return;
     const holder = await resolveVehicleServiceFlowHolder(asset, service);
     if (!holder?.assignee?._id || holder.role === 'done') {
-        if (holder?.role === 'done') await closeFlowTask(asset, service);
+        if (holder?.role === 'done') {
+            await closeFlowTask(asset, service);
+            if (holder.serviceType !== 'Car Wash') {
+                await closeAdminOfficerServiceTrackNotification({
+                    assetId: asset._id,
+                    serviceRecordId: service._id,
+                    comment: 'Service workflow completed',
+                }).catch((error) => {
+                    console.error('[VehicleService] Admin notice close failed:', error?.message || error);
+                });
+            }
+        }
         return;
     }
 
@@ -297,30 +326,60 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
         extra3,
     });
     await closeSiblingServiceNotices(asset._id, service._id, extra3);
+    if (holder.serviceType !== 'Car Wash') {
+        await notifyAdminOfficerOnVehicleServiceCreated({
+            asset,
+            serviceRecordId: service._id,
+            serviceType: holder.serviceType,
+            requestedByName: requesterName,
+            sendEmail: false,
+            pendingStage: holder.stageLabel,
+            event: 'initiated',
+            serviceReqNo: service.serviceReqNo || '',
+            createTask: false,
+        }).catch((error) => {
+            console.error('[VehicleService] Admin notice failed:', error?.message || error);
+        });
+    }
 
     if (!email) return;
     const linkPath = vehicleServiceDetailsPath(asset._id, service._id, holder.serviceType);
-    const admin = holder.role === 'admin' || holder.role === 'initiate' || holder.serviceType === 'Car Wash'
-        ? null
-        : await getDepartmentHOD('admincontroller');
+    const detailRows = serviceEmailRows(holder, service);
+    const admin = holder.serviceType === 'Car Wash' ? null : await getDepartmentHOD('admincontroller');
     let cc = [];
-    if (admin?._id && String(admin._id) !== String(holder.assignee._id)) {
+    const adminIsAssignee = admin?._id && String(admin._id) === String(holder.assignee._id);
+    if (admin?._id && !adminIsAssignee) {
         const { resolveEmployeeEmailWithReporteeLoaded } = await import('./resolveEmployeeEmail.js');
         const resolved = await resolveEmployeeEmailWithReporteeLoaded(admin);
         if (resolved?.email) cc = [resolved.email];
     }
     await sendVehicleServiceWorkflowEmail({
-        recipient: holder.assignee,
-        asset,
-        stageLabel: copy.stageLabel,
-        actionLabel: copy.actionLabel,
-        detailLine: copy.detailLine,
-        linkPath,
-        serviceReqNo: service.serviceReqNo || '',
-        cc,
-    }).catch((error) => {
-        console.error('[VehicleService] Flow task email failed:', error?.message || error);
-    });
+            recipient: holder.assignee,
+            asset,
+            stageLabel: copy.stageLabel,
+            actionLabel: copy.actionLabel,
+            detailLine: copy.detailLine,
+            detailRows,
+            linkPath,
+            serviceReqNo: service.serviceReqNo || '',
+            cc,
+        }).catch((error) => {
+            console.error('[VehicleService] Flow task email failed:', error?.message || error);
+        });
+}
+
+function serviceEmailRows(holder, service) {
+    const remark = holder?.remark || {};
+    const rows = [
+        { label: 'Service type', value: holder?.serviceType || service?.serviceType || '' },
+        { label: 'Current status', value: holder?.stageLabel || '' },
+        { label: 'Next responsible person', value: personName(holder?.assignee) || '' },
+    ];
+    if (remark.awaitingResend && remark.workflowReturnNote) {
+        rows.push({ label: 'Rejected by', value: remark.workflowRejectedBy || '' });
+        rows.push({ label: 'Rejection reason', value: remark.workflowReturnNote || '' });
+    }
+    return rows.filter((row) => row.label && row.value);
 }
 
 function serviceIdFromDashboardExtra3(extra3) {

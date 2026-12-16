@@ -1070,6 +1070,12 @@ export async function routeShopServiceToBillingAfterComplete(
     asset.markModified('activeServiceWorkflow');
     asset.markModified('services');
     await asset.save();
+    try {
+        const { notifyAssignedVehicleServiceWhatsApp } = await import('./vehicleServiceAssigneeWhatsApp.js');
+        await notifyAssignedVehicleServiceWhatsApp(asset, asset.services.id(serviceId), 'completed');
+    } catch (whatsAppErr) {
+        console.error('[ShopService] Complete WhatsApp failed:', whatsAppErr?.message || whatsAppErr);
+    }
 
     const accounts = await getDepartmentHOD('accounts');
     if (!accounts?._id) {
@@ -1127,24 +1133,6 @@ export async function routeShopServiceToBillingAfterComplete(
     }).catch((err) => {
         console.error('[ShopService] Accounts Make Payment email failed:', err?.message || err);
     });
-
-    // Complete Service → clear Admin inbox; Zoho / Make Payment stays Accounts-only.
-    try {
-        const { closeAdminOfficerServiceTrackNotification } = await import(
-            './vehicleServiceAdminOfficerNotification.js'
-        );
-        await closeAdminOfficerServiceTrackNotification({
-            assetId: asset._id,
-            serviceRecordId: serviceId,
-            comment: `${serviceTypeLabel || 'Service'} complete — Accounts billing`,
-            requestedByName: actorName || '',
-        });
-    } catch (closeErr) {
-        console.error(
-            '[ShopService] Close Admin Officer on complete failed:',
-            closeErr?.message || closeErr,
-        );
-    }
 
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
     await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch(() => {});

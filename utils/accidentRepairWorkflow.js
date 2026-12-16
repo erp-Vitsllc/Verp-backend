@@ -767,6 +767,12 @@ async function completeAccidentRepairWithoutZohoBilling(
     asset.markModified('activeServiceWorkflow');
     asset.markModified('services');
     await asset.save();
+    try {
+        const { notifyAssignedVehicleServiceWhatsApp } = await import('./vehicleServiceAssigneeWhatsApp.js');
+        await notifyAssignedVehicleServiceWhatsApp(asset, asset.services.id(serviceId), 'completed');
+    } catch (whatsAppErr) {
+        console.error('[AccidentRepair] Complete WhatsApp failed:', whatsAppErr?.message || whatsAppErr);
+    }
 
     const populated = await AssetItem.findById(asset._id)
         .populate({

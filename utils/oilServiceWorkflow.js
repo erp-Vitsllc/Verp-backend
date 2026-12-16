@@ -578,6 +578,10 @@ async function openOilScheduleStage(asset, service, serviceId, remark, byName) {
     remark.awaitingResend = false;
     remark.awaitingResendStep = '';
     remark.workflowReturnNote = '';
+    delete remark.workflowRejectedStatus;
+    delete remark.workflowRejectedBy;
+    delete remark.workflowRejectedAt;
+    delete remark.workflowRejectedFrom;
     service.remark = JSON.stringify(remark);
     asset.activeServiceWorkflow = {
         serviceRecordId: service._id,
@@ -985,6 +989,10 @@ export async function approveOilAccountsQuote(asset, serviceId, reqUser, payment
     remark.awaitingResend = false;
     remark.awaitingResendStep = '';
     remark.workflowReturnNote = '';
+    delete remark.workflowRejectedStatus;
+    delete remark.workflowRejectedBy;
+    delete remark.workflowRejectedAt;
+    delete remark.workflowRejectedFrom;
     wf.stage = STAGE_SCHEDULED;
     remark.workflowStage = STAGE_SCHEDULED;
     service.remark = JSON.stringify(remark);
@@ -2314,6 +2322,12 @@ export async function submitOilServiceDetails(asset, serviceId, serviceUpdates, 
         commitWorkflowContext(asset, serviceId, { wf, bindActive });
         asset.markModified('services');
         await asset.save();
+        try {
+            const { notifyAssignedVehicleServiceWhatsApp } = await import('./vehicleServiceAssigneeWhatsApp.js');
+            await notifyAssignedVehicleServiceWhatsApp(asset, asset.services.id(serviceId), 'completed');
+        } catch (whatsAppErr) {
+            console.error('[OilService] Complete WhatsApp failed:', whatsAppErr?.message || whatsAppErr);
+        }
 
         const populated = await AssetItem.findById(asset._id)
             .populate({
@@ -2356,14 +2370,6 @@ export async function submitOilServiceDetails(asset, serviceId, serviceUpdates, 
             serviceTypeLabel: 'Oil Service',
         });
 
-        // Complete Service → clear Admin inbox; Make Payment / Zoho stays Accounts-only.
-        await closeAdminOfficerServiceTrackNotification({
-            assetId: asset._id,
-            serviceRecordId: serviceId,
-            actionedBy: req.user?.employeeObjectId || req.user?._id || null,
-            comment: 'Oil service complete — Accounts Make Payment',
-        });
-
         console.log(
             `[OilService] Accounts Make Payment notified -> ${accounts.firstName || ''} ${accounts.lastName || ''} (${accounts.employeeId || accounts._id})`,
         );
@@ -2386,6 +2392,12 @@ export async function submitOilServiceDetails(asset, serviceId, serviceUpdates, 
     commitWorkflowContext(asset, serviceId, { wf, bindActive });
     asset.markModified('services');
     await asset.save();
+    try {
+        const { notifyAssignedVehicleServiceWhatsApp } = await import('./vehicleServiceAssigneeWhatsApp.js');
+        await notifyAssignedVehicleServiceWhatsApp(asset, asset.services.id(serviceId), 'completed');
+    } catch (whatsAppErr) {
+        console.error('[OilService] Warranty complete WhatsApp failed:', whatsAppErr?.message || whatsAppErr);
+    }
 
     const populated = await AssetItem.findById(asset._id)
         .populate({

@@ -14753,6 +14753,14 @@ export const addAssetService = async (req, res) => {
                     console.error('[addAssetService] Initiator task failed:', draftTaskErr);
                 }
             }
+            if (!isDraft && !isCarWashCreate && lastServiceDoc?._id) {
+                try {
+                    const { notifyAssignedVehicleServiceWhatsApp } = await import('../utils/vehicleServiceAssigneeWhatsApp.js');
+                    await notifyAssignedVehicleServiceWhatsApp(asset, lastServiceDoc, 'created');
+                } catch (whatsAppErr) {
+                    console.error('[addAssetService] Assignee WhatsApp failed:', whatsAppErr?.message || whatsAppErr);
+                }
+            }
         }
 
         const skipWorkflowForOilPending =
@@ -15273,6 +15281,10 @@ export const updateAssetServiceDraft = async (req, res) => {
                                 liveRemark.awaitingResend = false;
                                 liveRemark.awaitingResendStep = '';
                                 liveRemark.workflowReturnNote = '';
+                                delete liveRemark.workflowRejectedStatus;
+                                delete liveRemark.workflowRejectedBy;
+                                delete liveRemark.workflowRejectedAt;
+                                delete liveRemark.workflowRejectedFrom;
                                 liveRemark.initiatedByAdminOfficer = creatorIsAdminOfficer;
                                 if (!liveRemark.requestedByEmployeeId && req.user?.employeeObjectId) {
                                     liveRemark.requestedByEmployeeId = req.user.employeeObjectId;
@@ -15286,6 +15298,12 @@ export const updateAssetServiceDraft = async (req, res) => {
                             });
                             const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
                             await syncVehicleServiceFlowFromAsset(freshForBootstrap, serviceId, { email: false });
+                            const { notifyAssignedVehicleServiceWhatsApp } = await import('../utils/vehicleServiceAssigneeWhatsApp.js');
+                            await notifyAssignedVehicleServiceWhatsApp(
+                                freshForBootstrap,
+                                freshForBootstrap.services.id(serviceId),
+                                'created',
+                            );
                             asset.activeServiceWorkflow = freshForBootstrap.activeServiceWorkflow;
                             asset.services = freshForBootstrap.services;
                         }
@@ -15357,6 +15375,10 @@ export const submitAssetServiceDraft = async (req, res) => {
         remarkObj.awaitingResend = false;
         remarkObj.awaitingResendStep = '';
         remarkObj.workflowReturnNote = '';
+        delete remarkObj.workflowRejectedStatus;
+        delete remarkObj.workflowRejectedBy;
+        delete remarkObj.workflowRejectedAt;
+        delete remarkObj.workflowRejectedFrom;
         if (String(service.serviceType || '').trim() === 'Car Wash') {
             remarkObj.carWashPaymentStatus = 'pending';
         }
@@ -15397,6 +15419,10 @@ export const submitAssetServiceDraft = async (req, res) => {
         try {
             const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
             await syncVehicleServiceFlowFromAsset(asset, service._id, { email: false });
+            if (String(service.serviceType || '').trim() !== 'Car Wash') {
+                const { notifyAssignedVehicleServiceWhatsApp } = await import('../utils/vehicleServiceAssigneeWhatsApp.js');
+                await notifyAssignedVehicleServiceWhatsApp(asset, service, 'created');
+            }
         } catch (flowErr) {
             console.error('[submitAssetServiceRequest] Flow task handoff failed:', flowErr);
         }
