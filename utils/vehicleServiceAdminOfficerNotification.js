@@ -1,6 +1,5 @@
 import DashboardAction from '../models/DashboardAction.js';
 import AssetItem from '../models/AssetItem.js';
-import TaskManagerTask from '../models/TaskManagerTask.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
 import { sendVehicleServiceWorkflowEmail } from './sendVehicleServiceWorkflowEmail.js';
 import {
@@ -595,17 +594,7 @@ export async function closeAdminOfficerServiceTrackNotification({
     });
 }
 
-async function keepAdminOfficerWorkflowTask(action) {
-    if (!action?._id) return;
-    try {
-        await TaskManagerTask.updateMany(
-            {
-                sourceDashboardActionId: action._id,
-                status: { $nin: ['Completed', 'Cancelled', 'Rejected'] },
-            },
-            { $set: { status: 'Cancelled' } },
-        );
-    } catch (error) {
-        console.error('[VehicleService] Admin workflow task failed:', error);
-    }
+async function keepAdminOfficerWorkflowTask() {
+    // The service already has one workflow task. The Admin Officer bell is not a second task,
+    // and it must not cancel the task that was just opened.
 }

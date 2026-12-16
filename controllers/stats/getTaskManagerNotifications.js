@@ -716,11 +716,10 @@ function vehicleServiceRowsWithoutTheirOwnTask(actions = []) {
         if (String(action?.requestType || "") !== "Vehicle Service Request") continue;
         const meta = vehicleServiceNoticeMeta(action.extra3);
         const serviceId = String(meta?.serviceRecordId || "").trim();
-        if (meta?.adminOfficerServiceTrack) {
-            skip.add(String(action._id));
+        if (!serviceId) {
+            if (meta?.adminOfficerServiceTrack) skip.add(String(action._id));
             continue;
         }
-        if (!serviceId) continue;
         const key = `${action.requestId}:${serviceId}`;
         const list = groups.get(key) || [];
         list.push(action);
@@ -728,7 +727,9 @@ function vehicleServiceRowsWithoutTheirOwnTask(actions = []) {
     }
     for (const list of groups.values()) {
         if (list.length < 2) continue;
-        const keeper = list.find((action) => vehicleServiceNoticeMeta(action.extra3)?.serviceFlowTask) || list[0];
+        const keeper = list.find((action) => vehicleServiceNoticeMeta(action.extra3)?.serviceFlowTask)
+            || list.find((action) => !vehicleServiceNoticeMeta(action.extra3)?.adminOfficerServiceTrack)
+            || list[0];
         for (const action of list) {
             if (String(action._id) !== String(keeper._id)) skip.add(String(action._id));
         }
@@ -780,16 +781,13 @@ async function ensureOpenNotificationTasks(actions = []) {
                 .filter((action) => !vehicleTaskSkip.has(String(action._id)) && serviceKey(action))
                 .map((action) => serviceKey(action)),
         );
-        const duplicateIds = pending
-            .filter((action) => vehicleTaskSkip.has(String(action._id)) && keeperIds.has(serviceKey(action)))
+        const keeperActionIds = pending
+            .filter((action) => !vehicleTaskSkip.has(String(action._id)) && keeperIds.has(serviceKey(action)))
             .map((action) => action._id);
-        if (duplicateIds.length) {
+        if (keeperActionIds.length) {
             await TaskManagerTask.updateMany(
-                {
-                    sourceDashboardActionId: { $in: duplicateIds },
-                    status: { $nin: ["Completed", "Cancelled", "Rejected"] },
-                },
-                { $set: { status: "Cancelled" } },
+                { sourceDashboardActionId: { $in: keeperActionIds }, status: "Cancelled" },
+                { $set: { status: "Pending" } },
             );
         }
     }
@@ -2056,6 +2054,8 @@ export const getTaskManagerNotifications = async (req, res) => {
             });
             const requestMonth = monthKeyFromDateKey(requestedKey);
             const completedMonth = monthKeyFromDateKey(dubaiDateKey(action.actionedDate || requestedAt));
+            const serviceStillOpen = String(action.requestType || "") === "Vehicle Service Request"
+                && ["Pending", "On Hold"].includes(String(action.status || ""));
             status = statusShownOnList({
                 dashboardStatus: action.status,
                 requestType: action.requestType,
@@ -2063,8 +2063,10 @@ export const getTaskManagerNotifications = async (req, res) => {
                 todayKey,
                 taskType: overlay?.taskType,
                 category,
-                closeRequest: overlay?.closeRequest,
-                storedStatus: overlay?.status,
+                closeRequest: serviceStillOpen ? null : overlay?.closeRequest,
+                storedStatus: serviceStillOpen && ["Cancelled", "Completed", "Closed"].includes(String(overlay?.status || ""))
+                    ? "Pending"
+                    : overlay?.status,
             });
             const listedRequester = requesterForTask(action.requestType, requesterName, requesterBase);
             const actionsLocked = status === "Closed" || status === "Rejected" || status === "Cancelled";
@@ -2221,7 +2223,8 @@ export const getTaskManagerNotifications = async (req, res) => {
             ...manualRows.filter((row) => {
                 if (hiddenOverlayIds.has(String(row._id))) return false;
                 const sourceId = String(row.sourceDashboardActionId || "");
-                if (sourceId && suppressedActionIds.has(sourceId)) return false;
+                if (sourceId && (suppressedActionIds.has(sourceId) || hiddenVehicleTaskIds.has(sourceId))) return false;
+                if (String(row.status || "") === "Cancelled" && actionById.get(sourceId)?.requestType === "Vehicle Service Request") return false;
                 const source = sourceId ? actionById.get(sourceId) : null;
                 if (noticeSkipsTaskManager(source?.requestType)) return false;
                 if (actionIsLeftUserProfileUpkeep(source, leftUserSets)) return false;
