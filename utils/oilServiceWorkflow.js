@@ -619,8 +619,7 @@ async function openOilScheduleStage(asset, service, serviceId, remark, byName) {
 
 /**
  * After Initiate Service.
- * Someone other than the Admin Officer waits for that officer first.
- * The Admin Officer goes straight to HR (cash) or Schedule (warranty).
+ * Whoever sends it, the task and the notification go to the Admin Officer first.
  */
 export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName = 'User', initiatorIsAdminOfficer = false } = {}) {
     const service = asset.services?.id?.(serviceId);
@@ -630,9 +629,6 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
     if (!String(remark.oilServiceInitiatedAt || '').trim()) return null;
     if (String(remark.hrScheduleApprovedAt || '').trim()) return null;
     if (!isOilServiceCashPayment(remark)) {
-        if (initiatorIsAdminOfficer) {
-            return openOilScheduleStage(asset, service, serviceId, remark, byName);
-        }
         return openOilAdminOfficerGate(asset, service, serviceId, remark, byName);
     }
 
@@ -647,7 +643,7 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
         return null;
     }
 
-    const startStage = initiatorIsAdminOfficer ? STAGE_PENDING_HR : 'pending_admin_officer';
+    const startStage = 'pending_admin_officer';
     remark.workflowStage = startStage;
     remark.serviceFlow = 'sequential';
     remark.initiatedByAdminOfficer = Boolean(initiatorIsAdminOfficer);
@@ -673,9 +669,7 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
         recordOilServiceActivity(asset, service, service._id, {
             type: 'service_updated',
             byName,
-            note: initiatorIsAdminOfficer
-                ? 'Oil service initiated by Admin Officer — HR Approval is open'
-                : 'Oil service initiated — waiting for Admin Officer review',
+            note: 'Oil service initiated — waiting for Admin Officer review',
         });
     } else if (!existingWf.oilScheduleHrNotifiedAt) {
         asset.activeServiceWorkflow.oilScheduleHrNotifiedAt = new Date();
@@ -693,9 +687,8 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
     const populated = await AssetItem.findById(asset._id)
         .populate('assignedTo', 'firstName lastName employeeId companyEmail workEmail personalEmail email')
         .lean();
-    const hr = await getDepartmentHOD('hr');
     const adminOfficer = await getDepartmentHOD('admincontroller');
-    const nextPerson = initiatorIsAdminOfficer ? hr : adminOfficer;
+    const nextPerson = adminOfficer;
     if (!nextPerson?._id) {
         console.warn('[OilService] No flowchart assignee for the next oil step — notification skipped.');
         return populated;
@@ -703,17 +696,15 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
 
     const plate = [populated?.plateEmirate, populated?.plateNumber].filter(Boolean).join(' ').trim();
     const vehicleLabel = `${populated?.assetId || ''}${plate ? ` (${plate})` : ''}`;
-    const detailLine = initiatorIsAdminOfficer
-        ? `${byName} initiated an oil service for ${vehicleLabel}. HR Approval is open.`
-        : `${byName} initiated an oil service for ${vehicleLabel}. Admin Officer must review it before HR.`;
+    const detailLine = `${byName} initiated an oil service for ${vehicleLabel}. Admin Officer must review it before HR.`;
 
     await notifyStakeholders({
         asset: populated,
         serviceRecordId: service._id,
         recipients: [nextPerson],
-        actionLabel: initiatorIsAdminOfficer ? 'Oil service — HR Approval' : 'Oil service — Admin Officer review',
+        actionLabel: 'Oil service — Admin Officer review',
         detailLine,
-        oilStage: initiatorIsAdminOfficer ? 'hr_approval' : 'admin_officer_review',
+        oilStage: 'admin_officer_review',
     });
 
     await notifyAdminOfficerOnVehicleServiceCreated({
@@ -724,7 +715,7 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
         sendEmail: false,
         event: 'initiated',
         serviceReqNo: service.serviceReqNo || '',
-        pendingStage: initiatorIsAdminOfficer ? 'HR Approval' : 'Admin Officer Approval',
+        pendingStage: 'Admin Officer Approval',
         createTask: false,
     }).catch((error) => {
         console.error('[OilService] Admin Officer bell failed:', error?.message || error);

@@ -21,7 +21,16 @@ test("a submitted service at HR approval is held by HR even when the remark stag
 
 test("each workflow stage maps to the employee who must act", () => {
     const submitted = { requestStatus: "submitted" };
-    assert.equal(decideVehicleServiceFlowRole({ requestStatus: "pending" }, {}), "initiate");
+    assert.equal(decideVehicleServiceFlowRole({ requestStatus: "pending" }, {}), "admin");
+    assert.equal(
+        decideVehicleServiceFlowRole(
+            { requestStatus: "pending", awaitingResend: true, awaitingResendStep: "initiate" },
+            {},
+        ),
+        "initiate",
+    );
+    assert.equal(decideVehicleServiceFlowRole(submitted, {}), "admin");
+    assert.equal(decideVehicleServiceFlowRole({ oilServiceInitiatedAt: "2026-12-16T00:00:00.000Z" }, {}), "admin");
     assert.equal(decideVehicleServiceFlowRole(submitted, { stage: "pending_admin_officer" }), "admin");
     assert.equal(decideVehicleServiceFlowRole(submitted, { stage: "pending_hr" }), "hr");
     assert.equal(decideVehicleServiceFlowRole(submitted, { stage: "pending_accounts" }), "accounts");

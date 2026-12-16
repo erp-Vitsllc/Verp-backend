@@ -1068,39 +1068,19 @@ export async function maybeStartVehicleServiceWorkflow(asset, { serviceRecordId,
             startRemark.hrApprovalNotRequired = true;
             startRemark.accountsApprovalNotRequired = true;
         }
-        const { serviceSkipsHrAccounts } = await import('../utils/vehicleServiceScheduleOrder.js');
-        const skipApprovals = accidentOtherParty || serviceSkipsHrAccounts(startRemark);
-
         const creatorIsAdminOfficer = req
             ? await userIsFlowchartAdminOfficerEmployeeOnly(req).catch(() => false)
             : false;
-        const hr = skipApprovals ? null : await resolveAssigneeForStage(STAGE.HR);
         const adminOfficer = await getDepartmentHOD('admincontroller');
-        const firstAssignee = skipApprovals
-            ? adminOfficer
-            : creatorIsAdminOfficer
-              ? hr
-              : adminOfficer;
+        const firstAssignee = adminOfficer;
         if (!firstAssignee?._id) {
             console.warn('[VehicleServiceWorkflow] No flowchart assignee for the first step — workflow not started');
             return;
         }
 
 
-        const startStage = skipApprovals
-            ? creatorIsAdminOfficer
-                ? 'scheduled_service'
-                : 'pending_admin_officer'
-            : creatorIsAdminOfficer
-              ? STAGE.HR
-              : 'pending_admin_officer';
-        const startNote = skipApprovals
-            ? creatorIsAdminOfficer
-                ? `Service logged: ${serviceType} — Schedule is open`
-                : `Service logged: ${serviceType} — waiting for Admin Officer review`
-            : creatorIsAdminOfficer
-              ? `Service logged: ${serviceType} — sent to HR Approval`
-              : `Service logged: ${serviceType} — waiting for Admin Officer review`;
+        const startStage = 'pending_admin_officer';
+        const startNote = `Service logged: ${serviceType} — waiting for Admin Officer review`;
         if (serviceSub) {
             startRemark.serviceFlow = 'sequential';
             startRemark.initiatedByAdminOfficer = Boolean(creatorIsAdminOfficer);

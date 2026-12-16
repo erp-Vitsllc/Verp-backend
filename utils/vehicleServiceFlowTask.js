@@ -87,7 +87,8 @@ function garageSubmitted(remark) {
 /**
  * Which step holds the one workflow task.
  * A live workflow stage wins over a stale remark. A resend target wins over both.
- * The person who started the service holds it only while it is still a draft.
+ * Initiate is held by the Admin Officer. The employee who started it stays the requester.
+ * A rejection sent back to initiate returns to that employee so they can correct it.
  */
 export function decideVehicleServiceFlowRole(remark = {}, wf = {}) {
     const remarkStage = String(remark.workflowStage || '').toLowerCase().trim();
@@ -117,8 +118,9 @@ export function decideVehicleServiceFlowRole(remark = {}, wf = {}) {
         const scheduleDone = garageSubmitted(remark) && resendStep !== 'schedule';
         return scheduleDone ? 'complete' : 'schedule';
     }
-    if (!initiated || resendStep === 'initiate' || !stage || stage === 'pending' || stage === 'draft') return 'initiate';
-    return 'initiate';
+    if (resendStep === 'initiate') return 'initiate';
+    if (!initiated || !stage || stage === 'pending' || stage === 'draft' || stage === 'initiate') return 'admin';
+    return 'admin';
 }
 
 /** The department of the current step, not the department of the person who created the service. */
@@ -163,7 +165,7 @@ async function employeeForFlowRole(role, service) {
 
 /**
  * Who holds the one workflow task for this service.
- * Draft: the person who started it. Later steps move that same task.
+ * Initiate: the Admin Officer. The requester stays the employee who started it.
  */
 export async function resolveVehicleServiceFlowHolder(asset, service) {
     const remark = parseRemark(service);
@@ -400,9 +402,8 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
         return { ok: holder?.role === 'done', role: holder?.role || '' };
     }
 
-    const requesterName = requesterNameFromService(service)
-        || personName(await creatorEmployeeFromService(service))
-        || personName(holder.assignee);
+    const creator = await creatorEmployeeFromService(service);
+    const requesterName = requesterNameFromService(service) || personName(creator);
     const extra3 = flowTaskExtra3(asset, service);
     const copy = vehicleServicePendingCopy(
         holder.serviceType,
@@ -429,7 +430,7 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
         status: 'Pending',
         subjectEmployeeId: subjectEmp?.employeeId || '',
         subjectName,
-        requestedByName: personRequesterName(keptFlow?.requestedByName) || requesterName,
+        requestedByName: requesterName || personRequesterName(keptFlow?.requestedByName),
         extra1: copy.extra1,
         extra2: copy.extra2,
         extra3,
@@ -482,7 +483,7 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
         task.taskType = 'Workflow Task';
         if (copy.extra1) task.taskName = copy.extra1;
         if (copy.extra2) task.description = copy.extra2;
-        if (!personRequesterName(task.requestedByName)) task.requestedByName = requesterName;
+        if (requesterName) task.requestedByName = requesterName;
         const carriedNumber = parseTaskNumber(task.taskNumber)
             ? String(task.taskNumber).trim()
             : savedNumber;
@@ -539,7 +540,8 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
         await dismissRows(earlyTrackIds, 'Tracking starts when the service is initiated');
     }
     if (admin?._id && started) {
-        if (holderIsAdmin) {
+        const adminIsDoingTheWork = holderIsAdmin && holder.role !== 'admin';
+        if (adminIsDoingTheWork) {
             const trackIds = actions
                 .filter((row) => readActionMeta(row.extra3).adminOfficerServiceTrack && ['Pending', 'On Hold'].includes(String(row.status || '')))
                 .map((row) => row._id);
@@ -552,7 +554,7 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                 requestedByName: requesterName,
                 sendEmail: false,
                 notifyAssignee: false,
-                pendingStage: holder.stageLabel,
+                pendingStage: holder.role === 'admin' ? 'Admin Officer Approval' : holder.stageLabel,
                 event: 'initiated',
                 serviceReqNo: service.serviceReqNo || '',
                 createTask: false,
@@ -860,7 +862,7 @@ export async function repairOpenVehicleServiceFlowTasks() {
                 && ['Pending', 'In Progress'].includes(String(primary.status || ''));
             const trackOk = carWash || (!started
                 ? trackRows.length === 0
-                : (holderIsAdmin ? trackRows.length === 0 : trackRows.length === 1));
+                : (holderIsAdmin && holder.role !== 'admin' ? trackRows.length === 0 : trackRows.length === 1));
             if (flowOk && taskOk && trackOk && otherRows.length === 0) continue;
             await syncVehicleServiceFlowFromAsset(asset, service._id, { email: false }).catch((error) => {
                 console.error('[VehicleService] Repair failed:', error?.message || error);
