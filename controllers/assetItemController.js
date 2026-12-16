@@ -14783,6 +14783,7 @@ export const addAssetService = async (req, res) => {
                     });
                 }
             } catch (wfErr) {
+                console.error('[addAssetService] Workflow start failed:', wfErr);
             }
         }
 
@@ -15415,6 +15416,7 @@ export const submitAssetServiceDraft = async (req, res) => {
                 });
             }
         } catch (wfErr) {
+            console.error('[submitAssetServiceRequest] Workflow start failed:', wfErr);
         }
 
         try {

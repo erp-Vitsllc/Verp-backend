@@ -334,7 +334,9 @@ export async function advanceCarWashBillingAfterAccountsApprove(asset, wf, actor
         validatedAmount: amount,
     });
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-    await syncVehicleServiceFlowFromAsset(asset, serviceRecordId, { email: false }).catch(() => {});
+    await syncVehicleServiceFlowFromAsset(asset, serviceRecordId, { email: false }).catch((error) => {
+        console.error('[CarWash] Flow task handoff failed:', error?.message || error);
+    });
 
     // Keep response shape compatible with older callers (zohoBill* aliases).
     return {

@@ -487,14 +487,18 @@ export async function submitTireChangeGarage(asset, serviceId, serviceUpdates, r
             }
         }
         const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch(() => {});
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+            console.error('[TireChange] Flow task handoff failed:', error?.message || error);
+        });
         return asset;
     }
 
     const { serviceSkipsHrAccounts } = await import('./vehicleServiceScheduleOrder.js');
     if (serviceSkipsHrAccounts(remark) || stage === 'scheduled_service' || stage === 'pending_admin_return') {
         const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch(() => {});
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+            console.error('[TireChange] Flow task handoff failed:', error?.message || error);
+        });
         return asset;
     }
 

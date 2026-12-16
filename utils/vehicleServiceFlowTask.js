@@ -3,16 +3,16 @@ import DashboardAction from '../models/DashboardAction.js';
 import EmployeeBasic from '../models/EmployeeBasic.js';
 import TaskManagerTask from '../models/TaskManagerTask.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
-import { syncDashboardAction } from './syncDashboard.js';
 import { sendVehicleServiceWorkflowEmail } from './sendVehicleServiceWorkflowEmail.js';
-import { finishWorkflowTasksForActions } from './employeeWorkflowTask.js';
+import { finishWorkflowTasksForActions, pushTaskHistory, createdHistoryEntry, pushHandoffHistory } from './employeeWorkflowTask.js';
 import {
     closeAdminOfficerServiceTrackNotification,
     notifyAdminOfficerOnVehicleServiceCreated,
     vehicleServiceDetailsPath,
 } from './vehicleServiceAdminOfficerNotification.js';
-import { vehicleServicePendingCopy, requesterNameFromService } from './vehicleServiceNotificationCopy.js';
+import { vehicleServicePendingCopy, requesterNameFromService, personRequesterName } from './vehicleServiceNotificationCopy.js';
 import { getWorkflowContextForService } from './vehicleServiceWorkflowResolve.js';
+import { canonicalTaskNumber, parseTaskNumber } from './taskNumber.js';
 import { serviceSkipsHrAccounts } from './vehicleServiceScheduleOrder.js';
 import { rejectionWorkUpdateText } from './taskManagerModule.js';
 
@@ -84,116 +84,76 @@ function garageSubmitted(remark) {
 }
 
 /**
+ * Which step holds the one workflow task.
+ * A live workflow stage wins over a stale remark. A resend target wins over both.
+ * The person who started the service holds it only while it is still a draft.
+ */
+export function decideVehicleServiceFlowRole(remark = {}, wf = {}) {
+    const remarkStage = String(remark.workflowStage || '').toLowerCase().trim();
+    const wfStage = String(wf?.stage || '').toLowerCase().trim();
+    const stage = wfStage || remarkStage;
+    const status = String(remark.requestStatus || '').toLowerCase();
+    const initiated = status === 'submitted'
+        || Boolean(String(remark.oilServiceInitiatedAt || remark.assignmentSubmittedAt || '').trim());
+    const resendStep = remark.awaitingResend ? String(remark.awaitingResendStep || '').trim() : '';
+    const step = resendStep || stage;
+
+    if ((stage === 'billed' || stage === 'complete' || stage === 'rejected') && !remark.awaitingResend) {
+        return 'done';
+    }
+    if (step === 'hr' || step === 'pending_hr') return 'hr';
+    if (step === 'admin' || step === 'pending_admin_officer') return 'admin';
+    if (step === 'payment' || step === 'pending_billing') return 'payment';
+    if (step === 'accounts' || (step === 'pending_accounts' && !workIsFinished(remark))) return 'accounts';
+    if (step === 'pending_accounts' && workIsFinished(remark)) return 'payment';
+    if (step === 'schedule' || (stage === 'scheduled_service' && !garageSubmitted(remark) && resendStep !== 'complete')) {
+        return 'schedule';
+    }
+    if (step === 'complete' || stage === 'pending_admin_return' || (stage === 'scheduled_service' && garageSubmitted(remark))) {
+        return 'complete';
+    }
+    if (initiated && serviceSkipsHrAccounts(remark) && ['', 'pending', 'scheduled_service', 'pending_admin_return'].includes(stage)) {
+        const scheduleDone = garageSubmitted(remark) && resendStep !== 'schedule';
+        return scheduleDone ? 'complete' : 'schedule';
+    }
+    if (!initiated || resendStep === 'initiate' || !stage || stage === 'pending' || stage === 'draft') return 'initiate';
+    return 'initiate';
+}
+
+const FLOW_ROLE_LABEL = {
+    initiate: 'Initiate Service',
+    admin: 'Admin Officer Approval',
+    hr: 'HR Approval',
+    accounts: 'Accounts Approve',
+    schedule: 'Schedule',
+    complete: 'Complete Service',
+    payment: 'Make Payment',
+    done: 'Complete',
+};
+
+async function employeeForFlowRole(role, service) {
+    if (role === 'done') return null;
+    if (role === 'initiate') return creatorEmployeeFromService(service);
+    if (role === 'hr') return getDepartmentHOD('hr');
+    if (role === 'accounts' || role === 'payment') return getDepartmentHOD('accounts');
+    if (role === 'admin' || role === 'schedule' || role === 'complete') return getDepartmentHOD('admincontroller');
+    return creatorEmployeeFromService(service);
+}
+
+/**
  * Who holds the one workflow task for this service.
  * Draft: the person who started it. Later steps move that same task.
  */
 export async function resolveVehicleServiceFlowHolder(asset, service) {
     const remark = parseRemark(service);
-    const ctx = service?._id ? getWorkflowContextForService(asset, service._id) : { wf: asset?.activeServiceWorkflow };
+    const ctx = service?._id ? getWorkflowContextForService(asset, service._id) : { wf: asset?.activeServiceWorkflow, bindActive: false };
     const wf = ctx?.wf || {};
-    const stage = String(remark.workflowStage || wf.stage || '').toLowerCase();
-    const status = String(remark.requestStatus || '').toLowerCase();
-    const initiated = status === 'submitted'
-        || Boolean(String(remark.oilServiceInitiatedAt || remark.assignmentSubmittedAt || '').trim());
-    const resendStep = remark.awaitingResend ? String(remark.awaitingResendStep || '').trim() : '';
     const serviceType = String(service?.serviceType || wf.serviceTypeLabel || 'Service').trim();
-    const finished = ['billed', 'complete', 'rejected'].includes(stage)
-        && !remark.awaitingResend
-        && (stage !== 'rejected');
-
-    if (stage === 'billed' || (stage === 'complete' && !remark.awaitingResend)) {
-        return { assignee: null, role: 'done', stageLabel: 'Complete', serviceType, remark };
-    }
-
-    if (!initiated || resendStep === 'initiate' || (!stage && (status === 'pending' || status === 'draft'))) {
-        return {
-            assignee: await creatorEmployeeFromService(service),
-            role: 'initiate',
-            stageLabel: 'Initiate Service',
-            serviceType,
-            remark,
-        };
-    }
-    if (resendStep === 'admin' || stage === 'pending_admin_officer') {
-        return {
-            assignee: await getDepartmentHOD('admincontroller'),
-            role: 'admin',
-            stageLabel: 'Admin Officer Approval',
-            serviceType,
-            remark,
-        };
-    }
-    if (resendStep === 'hr' || stage === 'pending_hr') {
-        return {
-            assignee: await getDepartmentHOD('hr'),
-            role: 'hr',
-            stageLabel: 'HR Approval',
-            serviceType,
-            remark,
-        };
-    }
-    if (resendStep === 'accounts' || ((stage === 'pending_accounts') && !workIsFinished(remark))) {
-        return {
-            assignee: await getDepartmentHOD('accounts'),
-            role: 'accounts',
-            stageLabel: 'Accounts Approve',
-            serviceType,
-            remark,
-        };
-    }
-    if (resendStep === 'schedule' || (stage === 'scheduled_service' && !garageSubmitted(remark) && resendStep !== 'complete')) {
-        return {
-            assignee: await getDepartmentHOD('admincontroller'),
-            role: 'schedule',
-            stageLabel: 'Schedule',
-            serviceType,
-            remark,
-        };
-    }
-    if (resendStep === 'complete' || stage === 'pending_admin_return' || stage === 'scheduled_service') {
-        return {
-            assignee: await getDepartmentHOD('admincontroller'),
-            role: 'complete',
-            stageLabel: 'Complete Service',
-            serviceType,
-            remark,
-        };
-    }
-    if (initiated && serviceSkipsHrAccounts(remark) && ['', 'pending', 'scheduled_service', 'pending_admin_return'].includes(stage)) {
-        const scheduleDone = garageSubmitted(remark) && resendStep !== 'schedule';
-        if (resendStep === 'schedule' || !scheduleDone) {
-            return {
-                assignee: await getDepartmentHOD('admincontroller'),
-                role: 'schedule',
-                stageLabel: 'Schedule',
-                serviceType,
-                remark,
-            };
-        }
-        return {
-            assignee: await getDepartmentHOD('admincontroller'),
-            role: 'complete',
-            stageLabel: 'Complete Service',
-            serviceType,
-            remark,
-        };
-    }
-    if (resendStep === 'payment' || stage === 'pending_billing' || (stage === 'pending_accounts' && workIsFinished(remark))) {
-        return {
-            assignee: await getDepartmentHOD('accounts'),
-            role: 'payment',
-            stageLabel: 'Make Payment',
-            serviceType,
-            remark,
-        };
-    }
-    if (finished) {
-        return { assignee: null, role: 'done', stageLabel: 'Complete', serviceType, remark };
-    }
+    const role = decideVehicleServiceFlowRole(remark, wf);
     return {
-        assignee: await creatorEmployeeFromService(service),
-        role: 'initiate',
-        stageLabel: 'Initiate Service',
+        assignee: await employeeForFlowRole(role, service),
+        role,
+        stageLabel: FLOW_ROLE_LABEL[role] || 'Initiate Service',
         serviceType,
         remark,
     };
@@ -318,21 +278,71 @@ async function closeFlowTask(asset, service) {
     });
 }
 
+function readActionMeta(extra3) {
+    if (!extra3) return {};
+    if (typeof extra3 === 'object') return extra3;
+    try {
+        const parsed = JSON.parse(String(extra3));
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+async function actionsForService(assetId, serviceId) {
+    const rows = await DashboardAction.find({
+        requestId: assetId,
+        requestType: 'Vehicle Service Request',
+    }).select('_id extra3 status assignedTo assignedToEmpId requestedByName updatedAt taskNumber').lean();
+    const serviceKey = String(serviceId);
+    return rows.filter((row) => serviceIdFromDashboardExtra3(row.extra3) === serviceKey);
+}
+
+function actionableRow(row) {
+    const meta = readActionMeta(row?.extra3);
+    if (meta.adminOfficerServiceTrack) return false;
+    return true;
+}
+
+async function dismissRows(ids, comment, extra = {}) {
+    const clean = (ids || []).filter(Boolean);
+    if (!clean.length) return;
+    await DashboardAction.updateMany(
+        { _id: { $in: clean } },
+        {
+            $set: {
+                status: 'Approved',
+                actionedDate: new Date(),
+                comment,
+                ...extra,
+            },
+        },
+    );
+}
+
 /**
  * One Task Manager workflow task per service.
- * Requester stays the employee who started it. Assignee moves with the step.
- * Admin Officer keeps a notification until Zoho payment is completed. Car Wash is unchanged.
+ * Requester and task number stay. The assignee, the actionable notification,
+ * and the work update move with the stage. Admin Officer keeps a separate
+ * tracking notification until completion, unless that same person is the assignee.
+ * Car Wash does not use the Admin Officer track.
  */
 export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email = true } = {}) {
-    if (!asset?._id || !serviceId) return;
+    if (!asset?._id || !serviceId) return { ok: false, reason: 'missing' };
     const service = asset.services?.id?.(serviceId) || (Array.isArray(asset.services)
         ? asset.services.find((row) => String(row?._id) === String(serviceId))
         : null);
-    if (!service) return;
+    if (!service) return { ok: false, reason: 'no-service' };
     const holder = await resolveVehicleServiceFlowHolder(asset, service);
+    const serviceKey = String(service._id);
+
     if (!holder?.assignee?._id || holder.role === 'done') {
         if (holder?.role === 'done') {
-            await closeFlowTask(asset, service);
+            const rows = await actionsForService(asset._id, serviceKey);
+            const openIds = rows
+                .filter((row) => ['Pending', 'On Hold'].includes(String(row.status || '')))
+                .map((row) => row._id);
+            await dismissRows(openIds, 'Service finished', { extra2: 'Completed' });
             if (holder.serviceType !== 'Car Wash') {
                 await closeAdminOfficerServiceTrackNotification({
                     assetId: asset._id,
@@ -342,8 +352,31 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                     console.error('[VehicleService] Admin notice close failed:', error?.message || error);
                 });
             }
+            const ids = rows.map((row) => row._id);
+            await finishWorkflowTasksForActions(ids, {
+                taskStatus: 'Completed',
+                event: 'Completed',
+                detail: 'The service workflow is finished.',
+                actorName: 'Workflow',
+            });
+            const finishedTasks = ids.length
+                ? await TaskManagerTask.find({ sourceDashboardActionId: { $in: ids } }).sort({ createdAt: 1 })
+                : [];
+            const primary = finishedTasks[0] || null;
+            if (primary && primary.status !== 'Completed') {
+                primary.status = 'Completed';
+                pushTaskHistory(primary, {
+                    event: 'Completed',
+                    detail: 'The service workflow is finished.',
+                    actorName: 'Workflow',
+                    createdAt: new Date(),
+                });
+                await primary.save();
+            }
+        } else {
+            console.warn(`[VehicleService] No employee for ${holder?.role || 'unknown'} on service ${serviceKey}`);
         }
-        return;
+        return { ok: holder?.role === 'done', role: holder?.role || '' };
     }
 
     const requesterName = requesterNameFromService(service)
@@ -359,48 +392,169 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
         copy.extra2 = 'Complete the service details and submit the request.';
         copy.detailLine = copy.extra2;
     }
-    await noteAssignmentChange(asset, service, holder, extra3);
+
     const subjectEmp = asset.assignedTo && typeof asset.assignedTo === 'object' ? asset.assignedTo : null;
-    await syncDashboardAction({
+    const subjectName = subjectEmp
+        ? `${subjectEmp.firstName || ''} ${subjectEmp.lastName || ''}`.trim()
+        : (asset.name || asset.assetId || '');
+    const actions = await actionsForService(asset._id, serviceKey);
+    const flowRows = actions.filter((row) => readActionMeta(row.extra3).serviceFlowTask);
+    const keptFlow = flowRows.find((row) => row.status === 'Pending') || flowRows[0] || null;
+    const updateDoc = {
+        assignedTo: holder.assignee._id,
+        assignedToEmpId: holder.assignee.employeeId || '',
         requestId: asset._id,
         requestType: 'Vehicle Service Request',
         status: 'Pending',
-        assignedTo: holder.assignee._id,
-        subjectEmployee: subjectEmp,
-        requestedByName: requesterName,
+        subjectEmployeeId: subjectEmp?.employeeId || '',
+        subjectName,
+        requestedByName: personRequesterName(keptFlow?.requestedByName) || requesterName,
         extra1: copy.extra1,
         extra2: copy.extra2,
         extra3,
-    });
-    await closeSiblingServiceNotices(asset._id, service._id, extra3);
-    if (holder.serviceType !== 'Car Wash') {
-        await notifyAdminOfficerOnVehicleServiceCreated({
-            asset,
-            serviceRecordId: service._id,
-            serviceType: holder.serviceType,
+    };
+    const savedNumber = canonicalTaskNumber(...actions.map((row) => row.taskNumber));
+    if (savedNumber) updateDoc.taskNumber = savedNumber;
+    let flow = keptFlow?._id
+        ? await DashboardAction.findByIdAndUpdate(keptFlow._id, { $set: updateDoc }, { new: true })
+        : await DashboardAction.create({ ...updateDoc, requestedDate: new Date() });
+    if (!flow?._id) return { ok: false, reason: 'no-notice' };
+
+    const duplicateFlowIds = flowRows
+        .filter((row) => String(row._id) !== String(flow._id) && ['Pending', 'On Hold'].includes(String(row.status || '')))
+        .map((row) => row._id);
+    await dismissRows(duplicateFlowIds, 'Closed: this activity already has one task');
+
+    const actionIds = actions.map((row) => row._id);
+    if (!actionIds.some((id) => String(id) === String(flow._id))) actionIds.push(flow._id);
+    const tasks = await TaskManagerTask.find({ sourceDashboardActionId: { $in: actionIds } }).sort({ createdAt: 1 });
+    const flowId = String(flow._id);
+    const keep = tasks[0] || null;
+    const assigneeName = personName(holder.assignee);
+    const previousName = String(keep?.assigneeName || '').trim();
+    const previousAssigneeId = String(keep?.assignee || keptFlow?.assignedTo || '');
+    const assigneeChanged = String(previousAssigneeId) !== String(holder.assignee._id);
+    const wasClosed = keep && ['Completed', 'Cancelled', 'Rejected'].includes(String(keep.status || ''));
+    let task = keep;
+    if (!task) {
+        task = await TaskManagerTask.create({
+            sourceDashboardActionId: flow._id,
+            taskType: 'Workflow Task',
+            priority: 'Medium',
+            taskName: copy.extra1 || 'Vehicle Service Request',
+            description: copy.extra2 || '',
+            assignee: holder.assignee._id,
+            assigneeEmpId: holder.assignee.employeeId || '',
+            assigneeName,
+            completionDate: new Date(),
             requestedByName: requesterName,
-            sendEmail: false,
-            pendingStage: holder.stageLabel,
-            event: 'initiated',
-            serviceReqNo: service.serviceReqNo || '',
-            createTask: false,
-        }).catch((error) => {
-            console.error('[VehicleService] Admin notice failed:', error?.message || error);
+            ...(savedNumber ? { taskNumber: savedNumber } : {}),
+            status: 'Pending',
+            history: [createdHistoryEntry(requesterName, assigneeName)],
         });
+    } else {
+        task.sourceDashboardActionId = flow._id;
+        task.assignee = holder.assignee._id;
+        task.assigneeEmpId = holder.assignee.employeeId || task.assigneeEmpId || '';
+        if (assigneeName) task.assigneeName = assigneeName;
+        task.status = 'Pending';
+        task.taskType = 'Workflow Task';
+        if (copy.extra1) task.taskName = copy.extra1;
+        if (copy.extra2) task.description = copy.extra2;
+        if (!personRequesterName(task.requestedByName)) task.requestedByName = requesterName;
+        const carriedNumber = parseTaskNumber(task.taskNumber)
+            ? String(task.taskNumber).trim()
+            : savedNumber;
+        if (carriedNumber && !parseTaskNumber(task.taskNumber)) task.taskNumber = carriedNumber;
+        if (carriedNumber && String(flow.taskNumber || '') !== carriedNumber) {
+            flow.taskNumber = carriedNumber;
+            await DashboardAction.updateOne({ _id: flow._id }, { $set: { taskNumber: carriedNumber } });
+        }
+        if (assigneeChanged || wasClosed) {
+            const moved = pushHandoffHistory(task, previousName, assigneeName || previousName);
+            if (moved || assigneeChanged) {
+                task.updates = task.updates || [];
+                task.updates.push({
+                    authorName: 'Workflow',
+                    authorRole: '',
+                    kind: 'Work Update',
+                    badge: holder.stageLabel || 'Assigned',
+                    text: `Task assigned to ${assigneeName || 'the next person'} for ${holder.stageLabel}.`,
+                    createdAt: new Date(),
+                    assigneeName: assigneeName || '',
+                    requesterName: task.requestedByName || '',
+                });
+                task.markModified('updates');
+            }
+        }
+        await task.save();
     }
 
-    if (!email) return;
-    const linkPath = vehicleServiceDetailsPath(asset._id, service._id, holder.serviceType);
-    const detailRows = serviceEmailRows(holder, service);
-    const admin = holder.serviceType === 'Car Wash' ? null : await getDepartmentHOD('admincontroller');
-    let cc = [];
-    const adminIsAssignee = admin?._id && String(admin._id) === String(holder.assignee._id);
-    if (admin?._id && !adminIsAssignee) {
-        const { resolveEmployeeEmailWithReporteeLoaded } = await import('./resolveEmployeeEmail.js');
-        const resolved = await resolveEmployeeEmailWithReporteeLoaded(admin);
-        if (resolved?.email) cc = [resolved.email];
+    const extraTaskIds = tasks
+        .filter((row) => String(row._id) !== String(task._id) && !['Completed', 'Cancelled', 'Rejected'].includes(String(row.status || '')))
+        .map((row) => row._id);
+    if (extraTaskIds.length) {
+        await TaskManagerTask.updateMany(
+            { _id: { $in: extraTaskIds } },
+            { $set: { status: 'Cancelled' } },
+        );
     }
-    await sendVehicleServiceWorkflowEmail({
+
+    const siblingIds = actions
+        .filter((row) => actionableRow(row) && String(row._id) !== flowId && ['Pending', 'On Hold'].includes(String(row.status || '')))
+        .map((row) => row._id);
+    await dismissRows(siblingIds, 'Moved to the next step');
+
+    const admin = holder.serviceType === 'Car Wash' ? null : await getDepartmentHOD('admincontroller');
+    const holderIsAdmin = Boolean(admin?._id && String(admin._id) === String(holder.assignee._id));
+    const started = holder.role !== 'initiate'
+        || Boolean(holder.remark?.awaitingResend)
+        || String(holder.remark?.requestStatus || '').toLowerCase() === 'submitted'
+        || Boolean(String(holder.remark?.oilServiceInitiatedAt || holder.remark?.assignmentSubmittedAt || '').trim());
+    if (admin?._id && !started) {
+        const earlyTrackIds = actions
+            .filter((row) => readActionMeta(row.extra3).adminOfficerServiceTrack && ['Pending', 'On Hold'].includes(String(row.status || '')))
+            .map((row) => row._id);
+        await dismissRows(earlyTrackIds, 'Tracking starts when the service is initiated');
+    }
+    if (admin?._id && started) {
+        if (holderIsAdmin) {
+            const trackIds = actions
+                .filter((row) => readActionMeta(row.extra3).adminOfficerServiceTrack && ['Pending', 'On Hold'].includes(String(row.status || '')))
+                .map((row) => row._id);
+            await dismissRows(trackIds, 'Shown on the workflow task while Admin Officer is the assignee');
+        } else {
+            await notifyAdminOfficerOnVehicleServiceCreated({
+                asset,
+                serviceRecordId: service._id,
+                serviceType: holder.serviceType,
+                requestedByName: requesterName,
+                sendEmail: false,
+                notifyAssignee: false,
+                pendingStage: holder.stageLabel,
+                event: 'initiated',
+                serviceReqNo: service.serviceReqNo || '',
+                createTask: false,
+            }).catch((error) => {
+                console.error('[VehicleService] Admin notice failed:', error?.message || error);
+            });
+            const tracks = (await actionsForService(asset._id, serviceKey))
+                .filter((row) => readActionMeta(row.extra3).adminOfficerServiceTrack && ['Pending', 'On Hold'].includes(String(row.status || '')))
+                .sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+            await dismissRows(tracks.slice(1).map((row) => row._id), 'One Admin Officer tracking notification');
+        }
+    }
+
+    if (email && (assigneeChanged || !keep)) {
+        const linkPath = vehicleServiceDetailsPath(asset._id, service._id, holder.serviceType);
+        const detailRows = serviceEmailRows(holder, service);
+        let cc = [];
+        if (admin?._id && !holderIsAdmin) {
+            const { resolveEmployeeEmailWithReporteeLoaded } = await import('./resolveEmployeeEmail.js');
+            const resolved = await resolveEmployeeEmailWithReporteeLoaded(admin);
+            if (resolved?.email) cc = [resolved.email];
+        }
+        await sendVehicleServiceWorkflowEmail({
             recipient: holder.assignee,
             asset,
             stageLabel: copy.stageLabel,
@@ -413,6 +567,88 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
         }).catch((error) => {
             console.error('[VehicleService] Flow task email failed:', error?.message || error);
         });
+    }
+
+    return {
+        ok: true,
+        role: holder.role,
+        taskId: task?._id || null,
+        taskNumber: task?.taskNumber || '',
+        assigneeId: String(holder.assignee._id),
+        assigneeName,
+        assigneeChanged: assigneeChanged || !keep,
+    };
+}
+
+function serviceStillNeedsAssignee(asset, service) {
+    const remark = parseRemark(service);
+    const ctx = service?._id ? getWorkflowContextForService(asset, service._id) : { wf: null };
+    const stage = String(ctx?.wf?.stage || remark.workflowStage || service?.workflowSnapshot?.stage || '').toLowerCase();
+    const billingStatus = String(remark.billingStatus || '').toLowerCase();
+    const paid = ['paid', 'billed'].includes(billingStatus)
+        || String(remark.zohoPaymentStatus || '').toLowerCase() === 'paid'
+        || String(remark.zohoBillStatus || '').toLowerCase() === 'paid';
+    if (paid || ['billed', 'complete', 'completed', 'rejected', 'cancelled', 'canceled'].includes(stage)) return false;
+    if (stage === 'pending_billing') return true;
+    return true;
+}
+
+/** Every open service, including Make Payment. No emails and no second task. */
+export async function repairOpenVehicleServiceFlowTasks() {
+    const AssetItem = (await import('../models/AssetItem.js')).default;
+    const { isPendingVehicleService } = await import('./vehicleServicePendingStatus.js');
+    const assets = await AssetItem.find({
+        plateNumber: { $exists: true, $nin: [null, ''] },
+        'services.0': { $exists: true },
+    });
+    const admin = await getDepartmentHOD('admincontroller');
+    let repaired = 0;
+    for (const asset of assets) {
+        for (const service of asset.services || []) {
+            if (!service?._id) continue;
+            const pending = isPendingVehicleService(asset, service);
+            const billingOpen = !pending && serviceStillNeedsAssignee(asset, service)
+                && String(getWorkflowContextForService(asset, service._id)?.wf?.stage || parseRemark(service).workflowStage || service?.workflowSnapshot?.stage || '').toLowerCase() === 'pending_billing';
+            if (!pending && !billingOpen) continue;
+            if (!serviceStillNeedsAssignee(asset, service) && !pending) continue;
+            const holder = await resolveVehicleServiceFlowHolder(asset, service);
+            if (!holder?.assignee?._id || holder.role === 'done') continue;
+            const actions = await actionsForService(asset._id, service._id);
+            const openRows = actions.filter((row) => ['Pending', 'On Hold'].includes(String(row.status || '')));
+            const flowRows = openRows.filter((row) => readActionMeta(row.extra3).serviceFlowTask);
+            const trackRows = openRows.filter((row) => readActionMeta(row.extra3).adminOfficerServiceTrack);
+            const otherRows = openRows.filter((row) => actionableRow(row) && !readActionMeta(row.extra3).serviceFlowTask);
+            const actionIds = actions.map((row) => row._id);
+            const tasks = actionIds.length
+                ? await TaskManagerTask.find({ sourceDashboardActionId: { $in: actionIds } }).select('status assignee sourceDashboardActionId createdAt').sort({ createdAt: 1 }).lean()
+                : [];
+            const openTasks = tasks.filter((task) => ['Pending', 'In Progress'].includes(String(task.status || '')));
+            const holderIsAdmin = Boolean(admin?._id && String(admin._id) === String(holder.assignee._id));
+            const carWash = holder.serviceType === 'Car Wash';
+            const started = holder.role !== 'initiate'
+                || Boolean(holder.remark?.awaitingResend)
+                || String(holder.remark?.requestStatus || '').toLowerCase() === 'submitted'
+                || Boolean(String(holder.remark?.oilServiceInitiatedAt || holder.remark?.assignmentSubmittedAt || '').trim());
+            const flow = flowRows[0] || null;
+            const primary = tasks[0] || null;
+            const flowOk = flowRows.length === 1 && String(flow?.assignedTo || '') === String(holder.assignee._id);
+            const taskOk = openTasks.length === 1
+                && primary
+                && String(primary._id) === String(openTasks[0]._id)
+                && String(primary.assignee || '') === String(holder.assignee._id)
+                && String(primary.sourceDashboardActionId || '') === String(flow?._id || '')
+                && ['Pending', 'In Progress'].includes(String(primary.status || ''));
+            const trackOk = carWash || (!started
+                ? trackRows.length === 0
+                : (holderIsAdmin ? trackRows.length === 0 : trackRows.length === 1));
+            if (flowOk && taskOk && trackOk && otherRows.length === 0) continue;
+            await syncVehicleServiceFlowFromAsset(asset, service._id, { email: false }).catch((error) => {
+                console.error('[VehicleService] Repair failed:', error?.message || error);
+            });
+            repaired += 1;
+        }
+    }
+    return repaired;
 }
 
 function serviceEmailRows(holder, service) {

@@ -528,7 +528,9 @@ export async function routeShopServiceToAccountsApproveAfterGarage(
     }
 
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-    await syncVehicleServiceFlowFromAsset(asset, serviceRecordId, { email: false }).catch(() => {});
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+        console.error('[ShopService] Flow task handoff failed:', error?.message || error);
+    });
     return asset;
 }
 
@@ -890,7 +892,9 @@ export async function advanceShopServiceToScheduledAfterAccountsApprove(
     });
 
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-    await syncVehicleServiceFlowFromAsset(asset, serviceRecordId, { email: false }).catch(() => {});
+    await syncVehicleServiceFlowFromAsset(asset, serviceRecordId, { email: false }).catch((error) => {
+        console.error('[ShopService] Flow task handoff failed:', error?.message || error);
+    });
     const { maybeNotifyVehicleServiceScheduledWhatsApp } = await import('./vehicleServiceAssigneeWhatsApp.js');
     await maybeNotifyVehicleServiceScheduledWhatsApp(asset, asset.services.id(serviceRecordId)).catch((error) => {
         console.error('[ShopService] Schedule WhatsApp failed:', error?.message || error);
@@ -1139,7 +1143,9 @@ export async function routeShopServiceToBillingAfterComplete(
     });
 
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch(() => {});
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+        console.error('[ShopService] Flow task handoff failed:', error?.message || error);
+    });
     return asset;
 }
 
@@ -1287,7 +1293,9 @@ export async function advanceShopBillingAfterAccountsApprove(
     }
 
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch(() => {});
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+        console.error('[ShopService] Flow task handoff failed:', error?.message || error);
+    });
     return { asset, zohoBillSync };
 }
 

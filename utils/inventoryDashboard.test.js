@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildInventoryDashboard, collectYears, parseDashboardScope } from './inventoryDashboard.js';
+import { buildInventoryDashboard, collectYears, parseDashboardScope, undeliveredBought, stockMovements } from './inventoryDashboard.js';
 
 const TODAY = '2026-11-21';
 
@@ -95,6 +95,8 @@ const MODEL = {
             id: 'd-2026',
             date: '2026-03-01',
             status: 'Confirmed',
+            customerId: 'cust-1',
+            customerName: 'Acme',
             lines: [{ itemId: 'cable', quantity: 4 }],
         },
     ],
@@ -111,16 +113,26 @@ test('year scope covers that calendar year and the previous year', () => {
     assert.equal(scope.label, '2026');
 });
 
-test('selected months ignore the months in between', () => {
-    const scope = parseDashboardScope({ mode: 'months', year: 2026, months: '3,1,1' }, TODAY);
-    assert.deepEqual(scope.months, [1, 3]);
+test('a month is one month of that year, and all is the default', () => {
+    const scope = parseDashboardScope({ mode: 'month', year: 2026, months: '3' }, TODAY);
+    assert.deepEqual(scope.months, [3]);
+    assert.equal(scope.start, '2026-03-01');
     assert.equal(scope.end, '2026-03-31');
-    assert.equal(scope.includes('2026-01-15'), true);
+    assert.equal(scope.includes('2026-03-15'), true);
     assert.equal(scope.includes('2026-02-01'), false);
-    assert.equal(scope.includes('2026-03-31'), true);
-    assert.equal(scope.previous.year, 2025);
-    assert.equal(scope.previous.includes('2025-02-01'), false);
-    assert.equal(scope.label, 'Jan, Mar 2026');
+    assert.equal(scope.label, 'Mar 2026');
+    assert.throws(
+        () => parseDashboardScope({ mode: 'month', year: 2026, months: '1,3' }, TODAY),
+        /one month/i,
+    );
+    const all = parseDashboardScope({}, TODAY);
+    assert.equal(all.mode, 'all');
+    assert.equal(all.label, 'All');
+    assert.equal(all.includes('2024-05-01'), true);
+    assert.equal(all.includes('2026-11-21'), true);
+    const result = buildInventoryDashboard(MODEL, all);
+    assert.equal(result.stats.purchasedValue, 77);
+    assert.equal(result.stats.totalItems, 3);
 });
 
 test('February uses the leap day', () => {
@@ -192,6 +204,7 @@ test('2026 totals follow purchases, deliveries, and stock still on hand at year 
     assert.equal(result.priceChanges[0].newPrice, 15);
     assert.equal(result.priceChanges[0].up, true);
     const cable = result.lists.items.find((row) => row.id === 'cable');
+    assert.equal(result.lists.items.some((row) => row.value <= 0), false);
     assert.equal(cable.quantity, 10);
     assert.equal(cable.value, 150);
     assert.equal(cable.category, 'Cabling');
@@ -202,6 +215,8 @@ test('2026 totals follow purchases, deliveries, and stock still on hand at year 
     assert.equal(result.lists.deliveryLines[0].value, 20);
     assert.equal(result.lists.deliveryLines[0].quantity, 4);
     assert.equal(result.lists.deliveries[0].value, 20);
+    assert.equal(result.lists.deliveries[0].customer, 'Acme');
+    assert.equal(result.lists.deliveries[0].customerId, 'cust-1');
     assert.deepEqual(result.lists.deadStock.map((row) => row.id), ['spare']);
     assert.deepEqual(result.lists.added.map((row) => row.id), ['new-cam']);
     assert.equal(result.lists.vendors[0].id, 'vendor-a');
@@ -224,7 +239,7 @@ test('a past year rolls stock back to the prices and quantities of that year', (
     assert.equal(cable.value, 28);
 });
 
-test('a single month keeps that month only, and a gap does not count as activity', () => {
+test('a single month keeps that month only', () => {
     const february = parseDashboardScope({ mode: 'months', year: 2026, months: '2' }, TODAY);
     const februaryResult = buildInventoryDashboard(MODEL, february);
     assert.equal(februaryResult.stats.purchasedValue, 30);
@@ -233,18 +248,11 @@ test('a single month keeps that month only, and a gap does not count as activity
     assert.equal(februaryResult.stats.itemsAdded, 0);
     assert.equal(februaryResult.stats.inventoryValue, 95);
     assert.equal(februaryResult.stats.deadStock, 1);
-
-    const gap = parseDashboardScope({ mode: 'months', year: 2026, months: '1,3' }, TODAY);
-    const gapResult = buildInventoryDashboard(MODEL, gap);
-    assert.equal(gapResult.stats.purchasedValue, 0);
-    assert.equal(gapResult.stats.deliveredValue, 20);
-    assert.equal(gapResult.stats.inventoryValue, 75);
-    assert.equal(gapResult.stats.deadStock, 1);
-    assert.equal(gapResult.monthly.map((row) => row.month).join(','), 'Jan,Mar');
+    assert.equal(februaryResult.monthly.map((row) => row.month).join(','), 'Feb');
 });
 
-test('an item created in a gap month is dead stock for the selected months', () => {
-    const scope = parseDashboardScope({ mode: 'months', year: 2026, months: '1,3' }, TODAY);
+test('an item created before the selected month stays on hand and is not counted as added', () => {
+    const scope = parseDashboardScope({ mode: 'month', year: 2026, months: '3' }, TODAY);
     const result = buildInventoryDashboard({
         items: [item({ id: 'gap', description: 'Gap Item', createdOn: '2026-02-15', available: 1, lastPrice: 1 })],
         purchases: [],
@@ -320,6 +328,36 @@ test('more than eight categories collapse the tail into Others', () => {
     assert.equal(result.categories[0].value, 9);
     const total = result.categories.reduce((sum, row) => sum + row.value, 0);
     assert.equal(total, result.stats.inventoryValue);
+});
+
+test('aging counts stock billed in the days back from today and not delivered', () => {
+    const model = {
+        items: [item({ id: 'cable', description: 'CAT6 Cable', modelNumber: 'C-1', unit: 'Box', categoryName: 'Cabling' })],
+        purchases: [
+            { id: 'in', date: '2026-12-14', status: 'Approved', lines: [{ itemId: 'cable', quantity: 10, unitPrice: 2, total: 20 }] },
+            { id: 'old', date: '2026-01-01', status: 'Approved', lines: [{ itemId: 'cable', quantity: 4, unitPrice: 2, total: 8 }] },
+            { id: 'pend', date: '2026-12-14', status: 'Pending', lines: [{ itemId: 'cable', quantity: 9, unitPrice: 2, total: 18 }] },
+        ],
+        deliveries: [
+            { id: 'd1', date: '2026-12-15', status: 'Confirmed', lines: [{ itemId: 'cable', quantity: 5 }] },
+            { id: 'before', date: '2026-12-01', status: 'Confirmed', lines: [{ itemId: 'cable', quantity: 4 }] },
+            { id: 'draft', date: '2026-12-15', status: 'Submitted', lines: [{ itemId: 'cable', quantity: 5 }] },
+        ],
+    };
+    const result = undeliveredBought(stockMovements(model), '2026-12-16', 5);
+    assert.equal(result.start, '2026-12-11');
+    assert.equal(result.end, '2026-12-16');
+    assert.equal(result.rows.length, 1);
+    assert.equal(result.rows[0].model, 'C-1');
+    assert.equal(result.rows[0].billed, 10);
+    assert.equal(result.rows[0].delivered, 5);
+    assert.equal(result.rows[0].quantity, 5);
+    assert.equal(result.rows[0].value, 10);
+    const cleared = undeliveredBought(stockMovements({
+        ...model,
+        deliveries: [{ id: 'd1', date: '2026-12-15', status: 'Confirmed', lines: [{ itemId: 'cable', quantity: 10 }] }],
+    }), '2026-12-16', 5);
+    assert.equal(cleared.rows.length, 0);
 });
 
 test('years come from the records that fall on the timeline', () => {

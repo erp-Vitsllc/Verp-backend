@@ -960,6 +960,15 @@ function persistWorkflowSnapshotToServiceSubdoc(asset) {
     asset.markModified('services');
 }
 
+function stampServiceWorkflowStage(asset, serviceId, stage) {
+    const sub = serviceId ? asset.services?.id?.(serviceId) : null;
+    if (!sub || !stage) return;
+    const remark = parseRemarkMeta(sub.remark);
+    remark.workflowStage = stage;
+    sub.remark = JSON.stringify(remark);
+    asset.markModified('services');
+}
+
 const STAGE_LABEL = {
     [STAGE.HR]: 'HR',
     [STAGE.ACCOUNTS]: 'Accounts',
@@ -1043,8 +1052,6 @@ export async function maybeStartVehicleServiceWorkflow(asset, { serviceRecordId,
             return;
         }
 
-        const requesterName = await getRequesterName(req.user);
-
         const cur = asset.activeServiceWorkflow;
         // Snapshot any in-progress (or finished) workflow onto its service row so a new
         // request can start while a previous same-type service is still ending.
@@ -1080,9 +1087,6 @@ export async function maybeStartVehicleServiceWorkflow(asset, { serviceRecordId,
         }
 
 
-        const populated = await AssetItem.findById(asset._id).populate('assignedTo', 'firstName lastName employeeId').lean();
-        const subjectEmp = populated?.assignedTo || null;
-
         const startStage = skipApprovals
             ? creatorIsAdminOfficer
                 ? 'scheduled_service'
@@ -1090,12 +1094,6 @@ export async function maybeStartVehicleServiceWorkflow(asset, { serviceRecordId,
             : creatorIsAdminOfficer
               ? STAGE.HR
               : 'pending_admin_officer';
-        const firstPendingStage =
-            startStage === 'scheduled_service'
-                ? 'Schedule'
-                : startStage === STAGE.HR
-                  ? 'HR Approval'
-                  : 'Admin Officer Approval';
         const startNote = skipApprovals
             ? creatorIsAdminOfficer
                 ? `Service logged: ${serviceType} — Schedule is open`
@@ -1138,41 +1136,11 @@ export async function maybeStartVehicleServiceWorkflow(asset, { serviceRecordId,
             serviceRecordId
         });
 
-        const detailsPath = vehicleServiceDetailsPath(asset._id, serviceRecordId, serviceType);
-
-        if (firstAssignee?._id) {
-            const firstCopy = await applyVehicleServiceNotificationCopy({
-                recipient: firstAssignee,
-                serviceType: serviceType || 'Service',
-                pendingStage: firstPendingStage,
-                completeTrack: creatorIsAdminOfficer ? undefined : false,
-            });
-            await syncDashboardAction({
-                requestId: asset._id,
-                requestType: 'Vehicle Service Request',
-                status: 'Pending',
-                assignedTo: firstAssignee._id,
-                subjectEmployee: subjectEmp,
-                subjectName: asset.name || asset.assetId || 'Vehicle',
-                requestedByName: requesterName,
-                extra1: firstCopy.extra1,
-                extra2: firstCopy.extra2,
-                extra3: vehicleServiceDashboardMeta(asset, serviceRecordId, serviceType),
-            });
-
-            await sendWorkflowEmailWithConsole({
-                recipient: firstAssignee,
-                asset,
-                stageLabel: firstCopy.stageLabel,
-                actionLabel: firstCopy.actionLabel,
-                detailLine: firstCopy.detailLine,
-                linkPath: detailsPath,
-            });
-        }
-
         persistWorkflowSnapshotToServiceSubdoc(asset);
         asset.markModified('activeServiceWorkflow');
         await asset.save();
+        const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+        await syncVehicleServiceFlowFromAsset(asset, serviceRecordId, { email: true });
     } catch (e) {
         console.error('[VehicleServiceWorkflow] start failed:', e);
     }
@@ -2006,8 +1974,15 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 hasServiceUpdates: false,
                 serviceRecordId: wf.serviceRecordId
             });
+            stampServiceWorkflowStage(asset, wf.serviceRecordId, STAGE.REJECTED);
             persistWorkflowSnapshotToServiceSubdoc(asset);
             await asset.save();
+            try {
+                const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+                await syncVehicleServiceFlowFromAsset(asset, wf.serviceRecordId, { email: false });
+            } catch (flowErr) {
+                console.error('[VehicleServiceWorkflow] Final reject handoff failed:', flowErr);
+            }
             try {
                 const rejectedService = wf.serviceRecordId ? asset.services?.id?.(wf.serviceRecordId) : null;
                 if (rejectedService) {
@@ -2153,6 +2128,7 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 const remarkComplete = parseRemarkMeta(serviceSubForOil.remark);
                 remarkComplete.vehicleServiceCompleted = 'live';
                 remarkComplete.vehicleServiceCompletedAt = new Date().toISOString();
+                remarkComplete.workflowStage = STAGE.COMPLETE;
                 serviceSubForOil.remark = JSON.stringify(remarkComplete);
             }
             asset.status = resolveStatusAfterService(asset, wf);
@@ -2171,6 +2147,10 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 actionedBy: performedBy,
                 comment: 'Oil service completed. Vehicle status restored.',
                 requestedByName: actorName,
+            });
+            const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+            await syncVehicleServiceFlowFromAsset(asset, wf.serviceRecordId, { email: false }).catch((error) => {
+                console.error('[VehicleServiceWorkflow] Oil complete handoff failed:', error?.message || error);
             });
             const oilFresh = await AssetItem.findById(asset._id).populate(
                 'assignedTo',
@@ -2445,6 +2425,7 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             asset.onServiceActive = true;
             asset.status = asset.assignedTo ? 'Assigned' : 'Unassigned';
             wf.stage = STAGE.SCHEDULED;
+            stampServiceWorkflowStage(asset, wf.serviceRecordId, STAGE.SCHEDULED);
             persistWorkflowSnapshotToServiceSubdoc(asset);
             await asset.save();
 
@@ -2501,6 +2482,11 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 console.error('[VehicleServiceWorkflow] admin scheduled notify failed:', notifyErr);
             }
 
+            const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+            await syncVehicleServiceFlowFromAsset(asset, wf.serviceRecordId, { email: false }).catch((error) => {
+                console.error('[VehicleServiceWorkflow] Schedule handoff failed:', error?.message || error);
+            });
+
             const fresh = await AssetItem.findById(asset._id).populate('assignedTo', 'firstName lastName employeeId');
             return res.json({
                 message:
@@ -2514,6 +2500,7 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
         if (nextStage === STAGE.COMPLETE) {
             asset.activeServiceWorkflow.stage = STAGE.COMPLETE;
             asset.status = resolveStatusAfterService(asset, wf);
+            stampServiceWorkflowStage(asset, wf.serviceRecordId, STAGE.COMPLETE);
             persistWorkflowSnapshotToServiceSubdoc(asset);
             await asset.save();
             await closeAdminOfficerServiceTrackNotification({
@@ -2523,6 +2510,10 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 comment: comment || 'Service workflow completed',
                 requestedByName: actorName,
             });
+            const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+            await syncVehicleServiceFlowFromAsset(asset, wf.serviceRecordId, { email: false }).catch((error) => {
+                console.error('[VehicleServiceWorkflow] Complete handoff failed:', error?.message || error);
+            });
             const doneFresh = await AssetItem.findById(asset._id).populate('assignedTo', 'firstName lastName employeeId');
             return res.json({ message: 'Service workflow completed', asset: doneFresh });
         }
@@ -2531,6 +2522,7 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
         // Admin approval moves the vehicle into a scheduled service window (not "On Service" until the service day).
 
         asset.activeServiceWorkflow.stage = nextStage;
+        stampServiceWorkflowStage(asset, wf.serviceRecordId, nextStage);
         persistWorkflowSnapshotToServiceSubdoc(asset);
         await asset.save();
 
@@ -2587,6 +2579,11 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 console.error('[VehicleServiceWorkflow] HR->Accounts notify stakeholders failed:', notifyErr);
             }
         }
+
+        const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+        await syncVehicleServiceFlowFromAsset(asset, wf.serviceRecordId, { email: false }).catch((error) => {
+            console.error('[VehicleServiceWorkflow] Step handoff failed:', error?.message || error);
+        });
 
         const fresh = await AssetItem.findById(asset._id).populate('assignedTo', 'firstName lastName employeeId');
         return res.json({ message: 'Step recorded', asset: fresh });

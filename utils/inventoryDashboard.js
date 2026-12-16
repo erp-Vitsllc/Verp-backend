@@ -83,6 +83,7 @@ function includesDate(scope, value) {
 }
 
 function scopeLabel(scope) {
+    if (scope.mode === 'all') return 'All';
     if (scope.mode === 'year') return String(scope.year);
     if (scope.mode === 'months') {
         const names = scope.months.map((month) => MONTHS[month - 1]).join(', ');
@@ -98,6 +99,26 @@ function yearScope(year) {
         months: [],
         start: dateKey(year, 1, 1),
         end: dateKey(year, 12, 31),
+    };
+}
+
+function allScope(todayYear) {
+    return {
+        mode: 'all',
+        year: todayYear,
+        months: [],
+        start: '2000-01-01',
+        end: '2100-12-31',
+    };
+}
+
+function noneScope() {
+    return {
+        mode: 'custom',
+        year: 1999,
+        months: [],
+        start: '1999-01-01',
+        end: '1999-12-31',
     };
 }
 
@@ -135,6 +156,7 @@ function withIncludes(scope, previous) {
 }
 
 function previousOf(scope) {
+    if (scope.mode === 'all') return noneScope();
     if (scope.mode === 'year') return yearScope(scope.year - 1);
     if (scope.mode === 'months') return monthsScope(scope.year - 1, scope.months);
     const days = spanDays(scope.start, scope.end);
@@ -146,9 +168,13 @@ function previousOf(scope) {
 export function parseDashboardScope(query, todayKey) {
     const today = dateParts(todayKey) ? todayKey : dateKey(new Date().getUTCFullYear(), 1, 1);
     const todayYear = dateParts(today).year;
-    const requested = String(query?.mode || 'year');
-    if (!['year', 'months', 'custom'].includes(requested)) {
-        throw new Error('Choose year, months, or a custom date range.');
+    const requested = String(query?.mode || 'all');
+    if (!['all', 'year', 'month', 'months', 'custom'].includes(requested)) {
+        throw new Error('Choose all, a year, a month, or a custom date range.');
+    }
+    if (requested === 'all') {
+        const scope = allScope(todayYear);
+        return withIncludes(scope, withIncludes(previousOf(scope)));
     }
     if (requested === 'custom') {
         const start = String(query?.start || '');
@@ -160,9 +186,9 @@ export function parseDashboardScope(query, todayKey) {
     }
     const year = Number(query?.year || todayYear);
     if (!Number.isInteger(year) || year < 2000 || year > 2100) throw new Error('Choose a year from 2000 to 2100.');
-    if (requested === 'months') {
+    if (requested === 'months' || requested === 'month') {
         const months = monthList(query?.months);
-        if (!months.length) throw new Error('Choose at least one month.');
+        if (months.length !== 1) throw new Error('Choose one month.');
         const scope = monthsScope(year, months);
         return withIncludes(scope, withIncludes(previousOf(scope)));
     }
@@ -183,6 +209,93 @@ function lineAmount(line) {
     const total = Number(line?.total);
     if (Number.isFinite(total) && total > 0) return roundMoney(total);
     return roundMoney(quantity * price);
+}
+
+export function stockMovements(model) {
+    const items = new Map((model?.items || []).map((item) => [item.id, item]));
+    const bought = [];
+    const delivered = [];
+    (model?.purchases || []).forEach((purchase) => {
+        if (purchase.status !== 'Approved' || !purchase.date) return;
+        (purchase.lines || []).forEach((line) => {
+            const quantity = Number(line.quantity) || 0;
+            if (!quantity || !line.itemId) return;
+            const item = items.get(line.itemId);
+            bought.push({
+                itemId: line.itemId,
+                date: purchase.date,
+                quantity,
+                amount: lineAmount(line),
+                model: item?.modelNumber || item?.itemCode || '',
+                item: itemLabel(item || {}),
+                category: item?.categoryName || 'Uncategorized',
+                uom: item?.unit || '',
+            });
+        });
+    });
+    (model?.deliveries || []).forEach((delivery) => {
+        if (delivery.status !== 'Confirmed' || !delivery.date) return;
+        (delivery.lines || []).forEach((line) => {
+            const quantity = Number(line.quantity) || 0;
+            if (!quantity || !line.itemId) return;
+            delivered.push({
+                itemId: line.itemId,
+                date: delivery.date,
+                quantity,
+            });
+        });
+    });
+    return { bought, delivered };
+}
+
+/** Bought quantity still not delivered, counted only inside the days back from today. */
+export function undeliveredBought(movements, today, days) {
+    const count = Number(days);
+    const end = dateParts(today) ? today : '';
+    const start = end && Number.isInteger(count) && count >= 0 ? addDays(end, -count) : '';
+    const rows = [];
+    if (!start) return { days: count, start, end, rows };
+    const inWindow = (day) => day >= start && day <= end;
+    const totals = new Map();
+    (movements?.bought || []).forEach((line) => {
+        if (!inWindow(line.date)) return;
+        const current = totals.get(line.itemId) || {
+            id: line.itemId,
+            model: line.model || '',
+            item: line.item || 'Item',
+            category: line.category || 'Uncategorized',
+            uom: line.uom || '',
+            billed: 0,
+            delivered: 0,
+            billedValue: 0,
+        };
+        current.billed += Number(line.quantity) || 0;
+        current.billedValue = roundMoney(current.billedValue + (Number(line.amount) || 0));
+        totals.set(line.itemId, current);
+    });
+    (movements?.delivered || []).forEach((line) => {
+        if (!inWindow(line.date)) return;
+        const current = totals.get(line.itemId);
+        if (!current) return;
+        current.delivered += Number(line.quantity) || 0;
+    });
+    totals.forEach((row) => {
+        const quantity = row.billed - row.delivered;
+        if (quantity <= 0) return;
+        rows.push({
+            id: row.id,
+            model: row.model,
+            item: row.item,
+            category: row.category,
+            uom: row.uom,
+            billed: row.billed,
+            delivered: row.delivered,
+            quantity,
+            value: row.billed > 0 ? roundMoney(row.billedValue * quantity / row.billed) : 0,
+        });
+    });
+    rows.sort((left, right) => right.quantity - left.quantity || left.item.localeCompare(right.item) || String(left.id).localeCompare(String(right.id)));
+    return { days: count, start, end, rows };
 }
 
 function priceOn(prices, day) {
@@ -242,6 +355,13 @@ function addedIn(item, scope) {
 
 function chartBuckets(scope) {
     const months = [];
+    if (scope.mode === 'all') {
+        return [{
+            key: 'all',
+            month: 'All',
+            match: (day) => Boolean(dateParts(day)),
+        }];
+    }
     if (scope.mode === 'year') {
         for (let month = 1; month <= 12; month += 1) {
             months.push({ year: scope.year, month });
@@ -481,6 +601,8 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
             const order = deliveryOrders.get(delivery.id) || {
                 id: delivery.id,
                 deliveryNo: delivery.deliveryNo || 'Delivery',
+                customer: delivery.customerName || '',
+                customerId: delivery.customerId || '',
                 date: day,
                 quantity: 0,
                 value: 0,
@@ -549,7 +671,7 @@ export function buildInventoryDashboard(model, scope, asOfInput) {
             createdOn: item.createdOn || '',
             status,
         };
-        itemRows.push(row);
+        if (value > 0) itemRows.push(row);
         if (untouched) deadRows.push(row);
         if (addedIn(item, scope)) addedRows.push(row);
     });

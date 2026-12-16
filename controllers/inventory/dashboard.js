@@ -5,7 +5,7 @@ import InventoryVendor from '../../models/inventory/InventoryVendor.js';
 import InventoryStockEntry from '../../models/inventory/InventoryStockEntry.js';
 import DeliveryOrder from '../../models/inventory/DeliveryOrder.js';
 import { dubaiDateKey } from '../../utils/workOrderNumber.js';
-import { buildInventoryDashboard, collectYears, parseDashboardScope } from '../../utils/inventoryDashboard.js';
+import { buildInventoryDashboard, collectYears, parseDashboardScope, stockMovements } from '../../utils/inventoryDashboard.js';
 import { httpError, sendError } from './http.js';
 
 function dateKey(value) {
@@ -49,7 +49,7 @@ async function loadModel() {
             .select('status purchaseSource vendorId purchaseDate postedAt createdAt billNo lines.itemId lines.quantity lines.unitPrice lines.total')
             .lean(),
         DeliveryOrder.find({ status: 'Confirmed' })
-            .select('status deliveryNo doDate createdAt lines.inventoryItemId lines.quantity')
+            .select('status deliveryNo doDate createdAt customerId customerName lines.inventoryItemId lines.quantity')
             .lean(),
     ]);
     const categoryNames = new Map(categories.map((row) => [String(row._id), row.name || '']));
@@ -86,6 +86,8 @@ async function loadModel() {
         deliveries: deliveries.map((row) => ({
             id: String(row._id),
             deliveryNo: row.deliveryNo || '',
+            customerId: row.customerId || '',
+            customerName: row.customerName || '',
             date: (/^\d{4}-\d{2}-\d{2}$/.test(row.doDate || '') ? row.doDate : '') || dateKey(row.createdAt),
             status: 'Confirmed',
             lines: (row.lines || []).map((line) => ({
@@ -108,7 +110,9 @@ export async function getInventoryDashboard(req, res) {
         const model = await loadModel();
         const asOf = (window) => (today < window.end ? today : window.end);
         const current = buildInventoryDashboard(model, scope, asOf(scope));
-        const previous = buildInventoryDashboard(model, scope.previous, asOf(scope.previous));
+        const previous = scope.mode === 'all'
+            ? { stats: {} }
+            : buildInventoryDashboard(model, scope.previous, asOf(scope.previous));
         res.json({
             range: {
                 mode: scope.mode,
@@ -118,6 +122,7 @@ export async function getInventoryDashboard(req, res) {
                 year: scope.year,
                 months: scope.months,
             },
+            today,
             years: collectYears(model, [Number(today.slice(0, 4)), scope.year]),
             stats: current.stats,
             previous: previous.stats,
@@ -135,6 +140,7 @@ export async function getInventoryDashboard(req, res) {
             stockStatus: current.stockStatus,
             billStatus: current.billStatus,
             lists: current.lists,
+            movements: stockMovements(model),
         });
     } catch (error) {
         sendError(res, error);

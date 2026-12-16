@@ -558,14 +558,18 @@ export async function submitAccidentRepairGarage(asset, serviceId, serviceUpdate
             }
         }
         const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch(() => {});
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+            console.error('[AccidentRepair] Flow task handoff failed:', error?.message || error);
+        });
         return asset;
     }
 
     const { serviceSkipsHrAccounts } = await import('./vehicleServiceScheduleOrder.js');
     if (serviceSkipsHrAccounts(remark) || stage === 'scheduled_service' || stage === 'pending_admin_return') {
         const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch(() => {});
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+            console.error('[AccidentRepair] Flow task handoff failed:', error?.message || error);
+        });
         return asset;
     }
 

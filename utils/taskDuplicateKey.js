@@ -106,7 +106,10 @@ export function activityLane(requestType, extra3) {
         if (handoverRole || historyId) return `handover:${handoverRole}:${historyId}`;
     }
     if (type === "Vehicle Service Request") {
-        if (meta?.adminOfficerServiceTrack) return "admin-track";
+        if (meta?.adminOfficerServiceTrack) {
+            const trackedServiceId = String(meta?.serviceRecordId || "").trim();
+            return trackedServiceId ? `admin-track:${trackedServiceId}` : "admin-track";
+        }
         const serviceId = String(meta?.serviceRecordId || "").trim();
         if (meta?.serviceRejectionReturn && serviceId) return `service:${serviceId}:return`;
         if (serviceId) return `service:${serviceId}`;
