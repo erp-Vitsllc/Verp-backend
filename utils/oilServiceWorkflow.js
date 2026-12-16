@@ -716,6 +716,20 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
         oilStage: initiatorIsAdminOfficer ? 'hr_approval' : 'admin_officer_review',
     });
 
+    await notifyAdminOfficerOnVehicleServiceCreated({
+        asset: populated,
+        serviceRecordId: service._id,
+        serviceType: 'Oil Service',
+        requestedByName: byName,
+        sendEmail: false,
+        event: 'initiated',
+        serviceReqNo: service.serviceReqNo || '',
+        pendingStage: initiatorIsAdminOfficer ? 'HR Approval' : 'Admin Officer Approval',
+        createTask: false,
+    }).catch((error) => {
+        console.error('[OilService] Admin Officer bell failed:', error?.message || error);
+    });
+
     return populated;
 }
 
@@ -1080,6 +1094,10 @@ export async function approveOilAccountsQuote(asset, serviceId, reqUser, payment
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
     await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
         console.error('[OilService] Flow task handoff failed:', error?.message || error);
+    });
+    const { maybeNotifyVehicleServiceScheduledWhatsApp } = await import('./vehicleServiceAssigneeWhatsApp.js');
+    await maybeNotifyVehicleServiceScheduledWhatsApp(asset, asset.services.id(serviceId)).catch((error) => {
+        console.error('[OilService] Schedule WhatsApp failed:', error?.message || error);
     });
 
     return asset;
@@ -1914,7 +1932,8 @@ export async function submitOilServiceAssignment(asset, serviceId, req) {
     remark.requestStatus = 'submitted';
     remark.assignmentSubmittedAt = new Date().toISOString();
     remark.oilServiceScheduledAt = remark.assignmentSubmittedAt;
-    remark.requestedByName = requesterName;
+    if (!String(remark.requestedByName || '').trim()) remark.requestedByName = requesterName;
+    if (!String(remark.createdByName || '').trim()) remark.createdByName = requesterName;
     {
         const { applyScheduleSubmitStatus } = await import('./vehicleServiceScheduleSubmitStatus.js');
         applyScheduleSubmitStatus(remark, {
@@ -2999,6 +3018,23 @@ export async function updateOilServiceDates(
         service.remark = JSON.stringify(remark);
     }
 
+    if (isOilScheduleFieldsComplete(remark)) {
+        const { scheduleBeforeApprovalMessage } = await import('./vehicleServiceScheduleOrder.js');
+        if (!scheduleBeforeApprovalMessage(remark)) {
+            if (!String(remark.serviceScheduleCompletedAt || '').trim()) {
+                remark.serviceScheduleCompletedAt = new Date().toISOString();
+            }
+            if (!String(remark.garageSubmittedByName || '').trim()) {
+                remark.garageSubmittedByName = actorName;
+            }
+            if (!['submitted', 'resubmitted'].includes(String(remark.scheduleSubmitStatus || '').toLowerCase())) {
+                const { applyScheduleSubmitStatus } = await import('./vehicleServiceScheduleSubmitStatus.js');
+                applyScheduleSubmitStatus(remark, { alreadySubmitted: false, actorName });
+            }
+            service.remark = JSON.stringify(remark);
+        }
+    }
+
     if (hasOilWorkflow) {
         commitWorkflowContext(asset, serviceId, { wf, bindActive });
     }
@@ -3014,7 +3050,7 @@ export async function updateOilServiceDates(
     }
 
     // Reschedule: formal scheduled letter when Admin updates Schedule after first Done.
-    if (scheduleAlreadySubmitted && isOilScheduleFieldsComplete(remark)) {
+    if (isOilScheduleFieldsComplete(remark) && (scheduleAlreadySubmitted || remark.serviceScheduleCompletedAt)) {
         const populatedForMail = await AssetItem.findById(asset._id)
             .populate({
                 path: 'assignedTo',
@@ -3033,6 +3069,15 @@ export async function updateOilServiceDates(
             serviceTypeLabel: 'Oil Service',
         });
     }
+
+    const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+        console.error('[OilService] Schedule handoff failed:', error?.message || error);
+    });
+    const { maybeNotifyVehicleServiceScheduledWhatsApp } = await import('./vehicleServiceAssigneeWhatsApp.js');
+    await maybeNotifyVehicleServiceScheduledWhatsApp(asset, asset.services.id(serviceId)).catch((error) => {
+        console.error('[OilService] Schedule WhatsApp failed:', error?.message || error);
+    });
 
     return asset;
 }

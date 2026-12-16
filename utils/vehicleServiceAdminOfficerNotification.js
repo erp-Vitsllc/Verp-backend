@@ -327,7 +327,41 @@ export async function restoreMissingAdminOfficerServiceTracks() {
                 notifyAssignee: false,
                 event: initiated ? 'initiated' : 'created',
                 serviceReqNo: service.serviceReqNo || '',
+                createTask: false,
             });
+        }
+    }
+
+    const openFlow = await DashboardAction.find({
+        requestType: 'Vehicle Service Request',
+        status: 'Pending',
+        extra3: { $regex: '"serviceFlowTask"\\s*:\\s*true', $options: 'i' },
+    }).select('requestId extra3').lean();
+    const flowKeys = new Set();
+    openFlow.forEach((row) => {
+        const meta = parseDashboardMeta(row.extra3);
+        const serviceId = String(meta?.serviceRecordId || '').trim();
+        const requestId = String(row.requestId || '').trim();
+        if (serviceId && requestId) flowKeys.add(`${requestId}:${serviceId}`);
+    });
+    let repaired = 0;
+    const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+    for (const asset of assets) {
+        if (repaired >= 25) break;
+        for (const service of asset.services || []) {
+            if (repaired >= 25) break;
+            const serviceType = String(service?.serviceType || '').trim();
+            if (!serviceType || serviceType === 'Car Wash' || !service?._id) continue;
+            if (!isPendingVehicleService(asset, service)) continue;
+            const key = `${asset._id}:${service._id}`;
+            if (flowKeys.has(key)) continue;
+            const doc = await AssetItem.findById(asset._id);
+            if (!doc) continue;
+            await syncVehicleServiceFlowFromAsset(doc, service._id, { email: false }).catch((error) => {
+                console.error('[VehicleService] Open-service repair failed:', error?.message || error);
+            });
+            flowKeys.add(key);
+            repaired += 1;
         }
     }
 }

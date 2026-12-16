@@ -891,6 +891,10 @@ export async function advanceShopServiceToScheduledAfterAccountsApprove(
 
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
     await syncVehicleServiceFlowFromAsset(asset, serviceRecordId, { email: false }).catch(() => {});
+    const { maybeNotifyVehicleServiceScheduledWhatsApp } = await import('./vehicleServiceAssigneeWhatsApp.js');
+    await maybeNotifyVehicleServiceScheduledWhatsApp(asset, asset.services.id(serviceRecordId)).catch((error) => {
+        console.error('[ShopService] Schedule WhatsApp failed:', error?.message || error);
+    });
     return { asset, zohoBillSync: { ok: true, skipped: true, message: 'Zoho deferred until after End Service.' } };
 }
 

@@ -328,6 +328,13 @@ export async function createEmployeeVehicleServiceRequest(req, res) {
         }
 
         try {
+            const { syncVehicleServiceFlowFromAsset } = await import('../../utils/vehicleServiceFlowTask.js');
+            await syncVehicleServiceFlowFromAsset(asset, saved._id, { email: true });
+        } catch (taskErr) {
+            console.error('[vehicle-service-request] Initiator task failed:', taskErr?.message || taskErr);
+        }
+
+        try {
             await AssetHistory.create({
                 assetId: asset._id,
                 action: 'Service',

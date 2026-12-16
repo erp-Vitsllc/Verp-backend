@@ -249,6 +249,48 @@ async function closeSiblingServiceNotices(assetId, serviceId, keepExtra3) {
     });
 }
 
+async function noteAssignmentChange(asset, service, holder, extra3) {
+    const action = await DashboardAction.findOne({
+        requestId: asset._id,
+        requestType: 'Vehicle Service Request',
+        status: 'Pending',
+        extra3,
+    }).select('_id').lean();
+    if (!action?._id) return;
+    const task = await TaskManagerTask.findOne({
+        sourceDashboardActionId: action._id,
+        status: { $in: ['Pending', 'In Progress'] },
+    });
+    if (!task) return;
+    const nextId = String(holder?.assignee?._id || '');
+    const prevId = String(task.assignee || '');
+    if (!prevId || prevId === nextId) return;
+    const nextName = personName(holder.assignee) || 'the next person';
+    const text = `Task assigned to ${nextName} for ${holder.stageLabel}.`;
+    const now = new Date();
+    task.updates = task.updates || [];
+    task.updates.push({
+        authorName: 'Workflow',
+        authorRole: '',
+        kind: 'Update',
+        badge: holder.stageLabel || 'Assigned',
+        text,
+        createdAt: now,
+        assigneeName: nextName,
+        requesterName: task.requestedByName || '',
+    });
+    task.history = task.history || [];
+    task.history.push({
+        event: 'Assignee changed',
+        detail: text,
+        actorName: 'Workflow',
+        createdAt: now,
+    });
+    task.markModified('updates');
+    task.markModified('history');
+    await task.save();
+}
+
 async function closeFlowTask(asset, service) {
     const extra3 = flowTaskExtra3(asset, service);
     const rows = await DashboardAction.find({
@@ -313,6 +355,11 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
         personName(holder.assignee) || 'you',
         holder.stageLabel,
     );
+    if (holder.role === 'initiate') {
+        copy.extra2 = 'Complete the service details and submit the request.';
+        copy.detailLine = copy.extra2;
+    }
+    await noteAssignmentChange(asset, service, holder, extra3);
     const subjectEmp = asset.assignedTo && typeof asset.assignedTo === 'object' ? asset.assignedTo : null;
     await syncDashboardAction({
         requestId: asset._id,
@@ -373,7 +420,9 @@ function serviceEmailRows(holder, service) {
     const rows = [
         { label: 'Service type', value: holder?.serviceType || service?.serviceType || '' },
         { label: 'Current status', value: holder?.stageLabel || '' },
-        { label: 'Next responsible person', value: personName(holder?.assignee) || '' },
+        { label: 'Requester name', value: requesterNameFromService(service) },
+        { label: 'Current responsible employee', value: personName(holder?.assignee) || '' },
+        { label: 'Required action', value: holder?.stageLabel || '' },
     ];
     if (remark.awaitingResend && remark.workflowReturnNote) {
         rows.push({ label: 'Rejected by', value: remark.workflowRejectedBy || '' });

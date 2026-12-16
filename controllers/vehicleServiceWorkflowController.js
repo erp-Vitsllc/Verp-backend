@@ -1323,6 +1323,8 @@ function clearLaterServiceApprovals(remark) {
     remark.billingStatus = '';
     delete remark.whatsAppCompletedNotifiedAt;
     delete remark.whatsAppCompletedMissingNumber;
+    delete remark.whatsAppScheduleNotifiedAt;
+    delete remark.whatsAppScheduleMissingNumber;
 }
 
 function clearWorkflowReturnFlags(remark) {
@@ -1389,6 +1391,9 @@ async function returnWorkflowToPreviousStep(asset, { fromStage, actorName, comme
         delete remark.garageSubmittedByName;
         delete remark.scheduleSubmitStatus;
         delete remark.oilServiceScheduledAt;
+        delete remark.serviceScheduleCompletedAt;
+        delete remark.whatsAppScheduleNotifiedAt;
+        delete remark.whatsAppScheduleMissingNumber;
     } else if (from === 'schedule' || from === STAGE.SCHEDULED || from === 'scheduled' || from === 'scheduled_service') {
         if (skipApprovals) {
             if (initiatorIsAdmin) backToInitiator();

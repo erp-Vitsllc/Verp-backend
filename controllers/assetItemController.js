@@ -14753,14 +14753,6 @@ export const addAssetService = async (req, res) => {
                     console.error('[addAssetService] Initiator task failed:', draftTaskErr);
                 }
             }
-            if (!isDraft && !isCarWashCreate && lastServiceDoc?._id) {
-                try {
-                    const { notifyAssignedVehicleServiceWhatsApp } = await import('../utils/vehicleServiceAssigneeWhatsApp.js');
-                    await notifyAssignedVehicleServiceWhatsApp(asset, lastServiceDoc, 'created');
-                } catch (whatsAppErr) {
-                    console.error('[addAssetService] Assignee WhatsApp failed:', whatsAppErr?.message || whatsAppErr);
-                }
-            }
         }
 
         const skipWorkflowForOilPending =
@@ -15286,6 +15278,14 @@ export const updateAssetServiceDraft = async (req, res) => {
                                 delete liveRemark.workflowRejectedAt;
                                 delete liveRemark.workflowRejectedFrom;
                                 liveRemark.initiatedByAdminOfficer = creatorIsAdminOfficer;
+                                if (!String(liveRemark.createdByName || '').trim()) {
+                                    liveRemark.createdByName = creatorName;
+                                }
+                                liveRemark.submittedByName = creatorName;
+                                liveRemark.submittedByIsAdminOfficer = creatorIsAdminOfficer;
+                                if (!String(liveRemark.requestedByName || '').trim()) {
+                                    liveRemark.requestedByName = liveRemark.createdByName;
+                                }
                                 if (!liveRemark.requestedByEmployeeId && req.user?.employeeObjectId) {
                                     liveRemark.requestedByEmployeeId = req.user.employeeObjectId;
                                 }
@@ -15298,12 +15298,6 @@ export const updateAssetServiceDraft = async (req, res) => {
                             });
                             const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
                             await syncVehicleServiceFlowFromAsset(freshForBootstrap, serviceId, { email: false });
-                            const { notifyAssignedVehicleServiceWhatsApp } = await import('../utils/vehicleServiceAssigneeWhatsApp.js');
-                            await notifyAssignedVehicleServiceWhatsApp(
-                                freshForBootstrap,
-                                freshForBootstrap.services.id(serviceId),
-                                'created',
-                            );
                             asset.activeServiceWorkflow = freshForBootstrap.activeServiceWorkflow;
                             asset.services = freshForBootstrap.services;
                         }
@@ -15385,7 +15379,14 @@ export const submitAssetServiceDraft = async (req, res) => {
         // Every service type records who initiated it, so the tracker shows that person
         // instead of falling back to the flowchart Admin Officer.
         const requesterName = await getRequesterName(req.user);
-        remarkObj.requestedByName = requesterName;
+        if (!String(remarkObj.createdByName || '').trim()) {
+            remarkObj.createdByName = remarkObj.requestedByName || requesterName;
+        }
+        remarkObj.submittedByName = requesterName;
+        remarkObj.submittedByIsAdminOfficer = await userIsFlowchartAdminOfficerEmployeeOnly(req).catch(() => false);
+        if (!String(remarkObj.requestedByName || '').trim()) {
+            remarkObj.requestedByName = remarkObj.createdByName;
+        }
         if (!remarkObj.requestedByEmployeeId && req.user?.employeeObjectId) {
             remarkObj.requestedByEmployeeId = req.user.employeeObjectId;
         }
@@ -15419,10 +15420,6 @@ export const submitAssetServiceDraft = async (req, res) => {
         try {
             const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
             await syncVehicleServiceFlowFromAsset(asset, service._id, { email: false });
-            if (String(service.serviceType || '').trim() !== 'Car Wash') {
-                const { notifyAssignedVehicleServiceWhatsApp } = await import('../utils/vehicleServiceAssigneeWhatsApp.js');
-                await notifyAssignedVehicleServiceWhatsApp(asset, service, 'created');
-            }
         } catch (flowErr) {
             console.error('[submitAssetServiceRequest] Flow task handoff failed:', flowErr);
         }
@@ -20776,6 +20773,9 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
                 /* keep flowchart-only detection */
             }
         }
+        const seesOpenVehicleServices =
+            isAdminOfficerHolder ||
+            (await isUserCompanyAssetCoordinator(roleUser).catch(() => false));
         if (scope === 'vehicle' && isAdminOfficerHolder) {
             await scheduleInboxMaintenance(() => healDuplicateAdminVehicleServiceInboxRows());
         }
@@ -20839,6 +20839,16 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
                 extra3: { $regex: '"adminOfficerServiceTrack"\\s*:\\s*true', $options: 'i' },
             });
             assigneeClauses.push({ requestType: 'Vehicle Access Fuel Reminder' });
+        }
+        if (seesOpenVehicleServices && scope !== 'tools') {
+            assigneeClauses.push({
+                requestType: 'Vehicle Service Request',
+                extra3: { $regex: '"serviceFlowTask"\\s*:\\s*true', $options: 'i' },
+            });
+            assigneeClauses.push({
+                requestType: 'Vehicle Service Request',
+                extra3: { $regex: '"serviceRecordId"', $options: 'i' },
+            });
         }
         if (isAccountsRoleHolder) {
             // Cash oil Make Payment / quote — keep visible for flowchart Accounts even if
@@ -20932,7 +20942,7 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
         }
         // Admin Officer bell: one notice per service the fleet list still shows as Pending,
         // from create/initiate until that service is completed.
-        if (isAdminOfficerHolder && scope !== 'tools') {
+        if (seesOpenVehicleServices && scope !== 'tools') {
             await restoreMissingAdminOfficerServiceTracks();
         }
         // Accounts bell (including skipSync sidebar loads): put Make Payment tasks back
@@ -20967,6 +20977,20 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
         }
 
         let dashboardPendingItems = await DashboardAction.find(match).sort({ requestedDate: -1 }).limit(200).lean();
+        if (seesOpenVehicleServices && scope === 'vehicle') {
+            const ownIds = new Set((relevantIds || []).map((id) => String(id || '')));
+            dashboardPendingItems = dashboardPendingItems.filter((row) => {
+                if (row.requestType !== 'Vehicle Service Request') return true;
+                let meta = null;
+                try {
+                    meta = row.extra3 ? JSON.parse(String(row.extra3)) : null;
+                } catch {
+                    meta = null;
+                }
+                if (String(meta?.serviceType || '').trim() !== 'Car Wash') return true;
+                return ownIds.has(String(row.assignedTo || ''));
+            });
+        }
         if (scope === 'vehicle' && dashboardPendingItems.length) {
             import('../utils/ensureOpenNoticeTasks.js')
                 .then(({ ensureOpenNoticeTasks }) => ensureOpenNoticeTasks(dashboardPendingItems))

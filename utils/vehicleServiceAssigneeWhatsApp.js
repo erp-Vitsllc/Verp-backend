@@ -43,19 +43,24 @@ async function whatsAppPhone(employee) {
     return isValidWhatsAppPhone(phone) ? phone : '';
 }
 
-async function deliver(kind, employee, phone, label, serviceType) {
+function completionLine(remark, serviceType) {
+    const date = String(remark?.vehicleServiceCompletedAt || remark?.oilServiceEndedAt || '').slice(0, 10);
+    const detail = String(
+        remark?.serviceIssue || remark?.description || remark?.scheduleDescription || '',
+    ).trim().slice(0, 120);
+    return [serviceType, date ? `completed ${date}` : 'completed', detail].filter(Boolean).join(' · ');
+}
+
+async function deliver(kind, employee, phone, bodyParams) {
     const templateName = kind === 'completed'
         ? AUTOMATED_WHATSAPP.vehicleHrResult
         : AUTOMATED_WHATSAPP.vehicleReview;
-    const bodyParams = kind === 'completed'
-        ? [label, `${serviceType} completed`]
-        : [label];
     try {
         const result = await sendAutomatedWhatsApp({
             phone,
             templateName,
             bodyParams,
-            extras: { source: 'vehicle-service', kind },
+            extras: { source: 'vehicle-service', kind, employeeId: employee?.employeeId || '' },
         });
         const ok = result?.success === true;
         console.log(
@@ -74,13 +79,16 @@ async function deliver(kind, employee, phone, label, serviceType) {
 }
 
 /**
- * WhatsApp the employee assigned to the vehicle when the request is created
- * and again when Complete Service is saved. Car Wash is not included.
- * A stamp on the service stops a second message for the same event.
+ * WhatsApp the employee assigned to the vehicle.
+ * scheduled: Schedule is done and Complete Service is now open (verp_vehicle_review).
+ * completed: Complete Service was saved (verp_vehicle_hr_result).
+ * Car Wash is not included. A stamp stops a second message for the same event.
+ * The approved templates keep their existing placeholder counts; extra detail is fitted to that count.
  */
 export async function notifyAssignedVehicleServiceWhatsApp(asset, service, event) {
     if (!asset || !service || typeof asset.save !== 'function') return;
-    if (event !== 'created' && event !== 'completed') return;
+    if (event === 'created') return;
+    if (event !== 'scheduled' && event !== 'completed') return;
     if (String(service?.serviceType || '').trim() === 'Car Wash') return;
 
     const remark = parseRemark(service);
@@ -88,9 +96,11 @@ export async function notifyAssignedVehicleServiceWhatsApp(asset, service, event
     const phone = employee ? await whatsAppPhone(employee) : '';
     const label = vehicleLabel(asset);
     const serviceType = String(service.serviceType || 'Service').trim() || 'Service';
+    const completedOn = String(remark.vehicleServiceCompletedAt || remark.oilServiceEndedAt || '').slice(0, 10);
+    const detail = String(remark.serviceIssue || remark.description || remark.scheduleDescription || '').trim();
     let changed = false;
 
-    const sendKind = async (kind, stampKey, missingKey) => {
+    const sendKind = async (kind, stampKey, missingKey, bodyParams) => {
         if (remark[stampKey]) return;
         if (!employee || !phone) {
             if (remark[missingKey]) return;
@@ -98,28 +108,50 @@ export async function notifyAssignedVehicleServiceWhatsApp(asset, service, event
             remember(remark, {
                 kind,
                 at: remark[missingKey],
+                employeeId: employee?.employeeId || '',
+                employeeName: [employee?.firstName, employee?.lastName].filter(Boolean).join(' '),
+                phone: '',
                 ok: false,
+                status: 'skipped',
                 error: employee ? 'no_whatsapp_number' : 'no_assigned_employee',
             });
             console.error(`[VehicleServiceWhatsApp] ${kind} skipped: ${employee ? 'no WhatsApp number' : 'no assigned employee'}`);
             changed = true;
             return;
         }
-        const result = await deliver(kind, employee, phone, label, serviceType);
+        const result = await deliver(kind, employee, phone, bodyParams);
         remember(remark, {
             kind,
             at: new Date().toISOString(),
+            employeeId: employee?.employeeId || '',
+            employeeName: [employee?.firstName, employee?.lastName].filter(Boolean).join(' '),
+            phone,
             template: result.template,
             messageId: result.messageId,
             ok: result.ok,
+            status: result.ok ? 'sent' : 'failed',
             error: result.error,
         });
         if (result.ok) remark[stampKey] = new Date().toISOString();
         changed = true;
     };
 
-    if (event === 'created') await sendKind('created', 'whatsAppRequestNotifiedAt', 'whatsAppRequestMissingNumber');
-    if (event === 'completed') await sendKind('completed', 'whatsAppCompletedNotifiedAt', 'whatsAppCompletedMissingNumber');
+    if (event === 'scheduled') {
+        await sendKind(
+            'scheduled',
+            'whatsAppScheduleNotifiedAt',
+            'whatsAppScheduleMissingNumber',
+            [label, `${serviceType} service started`],
+        );
+    }
+    if (event === 'completed') {
+        await sendKind(
+            'completed',
+            'whatsAppCompletedNotifiedAt',
+            'whatsAppCompletedMissingNumber',
+            [label, completionLine(remark, serviceType), completedOn || serviceType, detail || serviceType],
+        );
+    }
 
     if (!changed) return;
     service.remark = JSON.stringify(remark);
@@ -127,4 +159,24 @@ export async function notifyAssignedVehicleServiceWhatsApp(asset, service, event
     await asset.save().catch((error) => {
         console.error('[VehicleServiceWhatsApp] Could not store delivery log:', error?.message || error);
     });
+}
+
+/**
+ * Send the schedule WhatsApp once Complete Service is open.
+ * Paying services wait until HR and Accounts have both approved.
+ * A service that is already marked complete is left alone so old requests are not messaged.
+ */
+export async function maybeNotifyVehicleServiceScheduledWhatsApp(asset, service) {
+    if (!asset || !service || typeof asset.save !== 'function') return;
+    if (String(service?.serviceType || '').trim() === 'Car Wash') return;
+    const remark = parseRemark(service);
+    if (remark.whatsAppScheduleNotifiedAt) return;
+    const finished = String(remark.vehicleServiceCompleted || '').toLowerCase() === 'live'
+        || Boolean(String(remark.vehicleServiceCompletedAt || remark.oilServiceEndedAt || '').trim());
+    if (finished) return;
+    const scheduled = Boolean(String(remark.serviceScheduleCompletedAt || remark.garageSubmittedByName || '').trim());
+    if (!scheduled) return;
+    const { scheduleBeforeApprovalMessage } = await import('./vehicleServiceScheduleOrder.js');
+    if (scheduleBeforeApprovalMessage(remark)) return;
+    await notifyAssignedVehicleServiceWhatsApp(asset, service, 'scheduled');
 }
