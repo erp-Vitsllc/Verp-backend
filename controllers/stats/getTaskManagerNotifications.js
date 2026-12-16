@@ -694,10 +694,53 @@ function tracksNotificationAssignee(requestType) {
     return /^(fine|group fine request)$/i.test(type) || type === "Vehicle Service Request";
 }
 
+function vehicleServiceNoticeMeta(extra3) {
+    if (!extra3) return null;
+    if (typeof extra3 === "object") return extra3;
+    try {
+        const parsed = JSON.parse(String(extra3));
+        return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
 /**
- * Fine and vehicle service notifications (Make Payment and the Admin track) stay one open task.
+ * The Admin Officer bell and a second stage notice are not a second task.
+ * One service keeps the workflow task. The others are closed.
+ */
+function vehicleServiceRowsWithoutTheirOwnTask(actions = []) {
+    const skip = new Set();
+    const groups = new Map();
+    for (const action of actions) {
+        if (String(action?.requestType || "") !== "Vehicle Service Request") continue;
+        const meta = vehicleServiceNoticeMeta(action.extra3);
+        const serviceId = String(meta?.serviceRecordId || "").trim();
+        if (meta?.adminOfficerServiceTrack) {
+            skip.add(String(action._id));
+            continue;
+        }
+        if (!serviceId) continue;
+        const key = `${action.requestId}:${serviceId}`;
+        const list = groups.get(key) || [];
+        list.push(action);
+        groups.set(key, list);
+    }
+    for (const list of groups.values()) {
+        if (list.length < 2) continue;
+        const keeper = list.find((action) => vehicleServiceNoticeMeta(action.extra3)?.serviceFlowTask) || list[0];
+        for (const action of list) {
+            if (String(action._id) !== String(keeper._id)) skip.add(String(action._id));
+        }
+    }
+    return skip;
+}
+
+/**
+ * Fine and vehicle service notifications stay one open task.
  * Requester is the person who created the fine or the service.
  * Assignee is the person the notification is with now.
+ * A vehicle service does not get a second task for the Admin Officer bell.
  */
 async function ensureOpenNotificationTasks(actions = []) {
     const pending = (actions || []).filter((action) => {
@@ -706,6 +749,7 @@ async function ensureOpenNotificationTasks(actions = []) {
         if (isModuleBarShare(action)) return false;
         return tracksNotificationAssignee(action.requestType);
     });
+    const vehicleTaskSkip = vehicleServiceRowsWithoutTheirOwnTask(pending);
     if (!pending.length) return;
 
     const ids = pending.map((action) => action._id);
@@ -725,7 +769,33 @@ async function ensureOpenNotificationTasks(actions = []) {
         byAction.set(key, list);
     }
 
+    if (vehicleTaskSkip.size) {
+        const serviceKey = (action) => {
+            const meta = vehicleServiceNoticeMeta(action?.extra3);
+            const serviceId = String(meta?.serviceRecordId || "").trim();
+            return serviceId ? `${action.requestId}:${serviceId}` : "";
+        };
+        const keeperIds = new Set(
+            pending
+                .filter((action) => !vehicleTaskSkip.has(String(action._id)) && serviceKey(action))
+                .map((action) => serviceKey(action)),
+        );
+        const duplicateIds = pending
+            .filter((action) => vehicleTaskSkip.has(String(action._id)) && keeperIds.has(serviceKey(action)))
+            .map((action) => action._id);
+        if (duplicateIds.length) {
+            await TaskManagerTask.updateMany(
+                {
+                    sourceDashboardActionId: { $in: duplicateIds },
+                    status: { $nin: ["Completed", "Cancelled", "Rejected"] },
+                },
+                { $set: { status: "Cancelled" } },
+            );
+        }
+    }
+
     for (const action of pending) {
+        if (vehicleTaskSkip.has(String(action._id))) continue;
         const employee = employees.get(String(action.assignedTo || ""));
         if (!employee) continue;
         const creator = creatorNameForAction(action, creators);
@@ -1814,8 +1884,12 @@ export const getTaskManagerNotifications = async (req, res) => {
                 .map((action) => String(action._id)),
         );
         const listedTaskKeys = new Set();
+        const hiddenVehicleTaskIds = vehicleServiceRowsWithoutTheirOwnTask(
+            (actions || []).filter((action) => ["Pending", "On Hold"].includes(String(action.status || ""))),
+        );
         const uniqueActions = dedupeOpenActions(collapsedTasks.rows).filter((action) => {
             if (suppressedActionIds.has(String(action._id))) return false;
+            if (hiddenVehicleTaskIds.has(String(action._id))) return false;
             if (actionIsLeftUserProfileUpkeep(action, leftUserSets)) return false;
             const overlay = overlayByAction.get(String(action._id));
             const noticeOpen = ["Pending", "On Hold"].includes(String(action.status || ""));

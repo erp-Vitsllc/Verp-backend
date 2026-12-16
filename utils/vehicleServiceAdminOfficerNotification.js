@@ -1,5 +1,6 @@
 import DashboardAction from '../models/DashboardAction.js';
 import AssetItem from '../models/AssetItem.js';
+import TaskManagerTask from '../models/TaskManagerTask.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
 import { sendVehicleServiceWorkflowEmail } from './sendVehicleServiceWorkflowEmail.js';
 import {
@@ -9,7 +10,6 @@ import {
     requesterNameFromService,
 } from './vehicleServiceNotificationCopy.js';
 import {
-    ensureEmployeeWorkflowTask,
     finishWorkflowTasksForActions,
 } from './employeeWorkflowTask.js';
 import { isPendingVehicleService } from './vehicleServicePendingStatus.js';
@@ -421,7 +421,7 @@ export async function notifyAdminOfficerOnVehicleServiceCreated({
     event = 'created',
     serviceReqNo = '',
     pendingStage = '',
-    createTask = true,
+    createTask = false,
 }) {
     const adminOfficer = await getDepartmentHOD('admincontroller');
     if (!adminOfficer?._id || !asset?._id || !serviceRecordId) return;
@@ -595,13 +595,16 @@ export async function closeAdminOfficerServiceTrackNotification({
     });
 }
 
-async function keepAdminOfficerWorkflowTask(action, adminOfficer) {
-    if (!action?._id || !adminOfficer?._id) return;
+async function keepAdminOfficerWorkflowTask(action) {
+    if (!action?._id) return;
     try {
-        await ensureEmployeeWorkflowTask(action, adminOfficer, action.requestedByName, {
-            forceWorkflow: true,
-            lockRequester: Boolean(personRequesterName(action.requestedByName)),
-        });
+        await TaskManagerTask.updateMany(
+            {
+                sourceDashboardActionId: action._id,
+                status: { $nin: ['Completed', 'Cancelled', 'Rejected'] },
+            },
+            { $set: { status: 'Cancelled' } },
+        );
     } catch (error) {
         console.error('[VehicleService] Admin workflow task failed:', error);
     }
