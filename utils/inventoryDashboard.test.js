@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildInventoryDashboard, collectYears, parseDashboardScope, undeliveredBought, stockMovements } from './inventoryDashboard.js';
+import { buildInventoryDashboard, collectYears, parseDashboardScope, undeliveredBought, stockMovements, vendorsBilled } from './inventoryDashboard.js';
 
 const TODAY = '2026-11-21';
 
@@ -358,6 +358,23 @@ test('aging counts stock billed in the days back from today and not delivered', 
         deliveries: [{ id: 'd1', date: '2026-12-15', status: 'Confirmed', lines: [{ itemId: 'cable', quantity: 10 }] }],
     }), '2026-12-16', 5);
     assert.equal(cleared.rows.length, 0);
+});
+
+test('vendor aging lists only vendors billed in the days back from today', () => {
+    const model = {
+        items: [item({ id: 'cable' })],
+        purchases: [
+            { id: 'in', date: '2026-12-14', status: 'Approved', vendorId: 'vendor-a', vendorName: 'Vendor A', lines: [{ itemId: 'cable', quantity: 2, unitPrice: 5, total: 10 }] },
+            { id: 'again', date: '2026-12-16', status: 'Approved', vendorId: 'vendor-a', vendorName: 'Vendor A', lines: [{ itemId: 'cable', quantity: 1, unitPrice: 4, total: 4 }] },
+            { id: 'old', date: '2026-01-01', status: 'Approved', vendorId: 'vendor-b', vendorName: 'Vendor B', lines: [{ itemId: 'cable', quantity: 1, unitPrice: 9, total: 9 }] },
+            { id: 'pend', date: '2026-12-15', status: 'Pending', vendorId: 'vendor-c', vendorName: 'Vendor C', lines: [{ itemId: 'cable', quantity: 1, unitPrice: 3, total: 3 }] },
+            { id: 'manual', date: '2026-12-15', status: 'Approved', vendorId: '', vendorName: 'Manual', lines: [{ itemId: 'cable', quantity: 1, unitPrice: 8, total: 8 }] },
+        ],
+        deliveries: [],
+    };
+    const result = vendorsBilled(stockMovements(model), '2026-12-16', 5);
+    assert.equal(result.start, '2026-12-11');
+    assert.deepEqual(result.rows, [{ id: 'vendor-a', name: 'Vendor A', value: 14 }]);
 });
 
 test('years come from the records that fall on the timeline', () => {

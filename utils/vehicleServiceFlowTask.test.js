@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decideVehicleServiceFlowRole } from "./vehicleServiceFlowTask.js";
+import { decideVehicleServiceFlowRole, vehicleServiceStepDepartment } from "./vehicleServiceFlowTask.js";
+
+test("the department follows the current step", () => {
+    assert.equal(vehicleServiceStepDepartment("pending_hr"), "HR");
+    assert.equal(vehicleServiceStepDepartment("pending_accounts"), "Accounts");
+    assert.equal(vehicleServiceStepDepartment("pending_billing"), "Accounts");
+    assert.equal(vehicleServiceStepDepartment("pending_admin_officer"), "Admin");
+    assert.equal(vehicleServiceStepDepartment("scheduled_service"), "Admin");
+    assert.equal(vehicleServiceStepDepartment(""), "");
+});
 
 test("a submitted service at HR approval is held by HR even when the remark stage is stale", () => {
     const role = decideVehicleServiceFlowRole(

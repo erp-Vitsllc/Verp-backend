@@ -172,6 +172,25 @@ export function activityExtra3Lock(requestType, extra3) {
 }
 
 /**
+ * The dashboard row that already holds this service's task.
+ * A later HR or Accounts notice must move that row. The Admin Officer track stays beside it.
+ */
+export function pickVehicleServiceHandoffRow(rows = [], serviceId = "") {
+    const id = String(serviceId || "").trim();
+    if (!id) return null;
+    const mine = (Array.isArray(rows) ? rows : []).filter((row) => {
+        const meta = parsedMeta(row?.extra3);
+        if (!meta || String(meta.serviceRecordId || "") !== id) return false;
+        if (meta.adminOfficerServiceTrack || meta.serviceRejectionReturn) return false;
+        return true;
+    });
+    if (!mine.length) return null;
+    return mine.find((row) => parsedMeta(row.extra3)?.serviceFlowTask)
+        || mine.find((row) => row.status === "Pending" || row.status === "On Hold")
+        || mine[0];
+}
+
+/**
  * One activity, one task.
  * HR, Accounts, and Management approvals of the same fine, loan, or advance share this key.
  * A different request, document, or parallel job does not.
@@ -198,6 +217,15 @@ export function activityTaskKey(action, { system = false } = {}) {
     }
     if (requestId) {
         const lane = activityLane(type, action?.extra3);
+        if (type === "Vehicle Service Request") {
+            if (lane) return `activity|${type}|${requestId}|${lane}`;
+            const rowId = String(action?._id || "").trim();
+            if (rowId) return `activity|${type}|${requestId}|row:${rowId}`;
+            const label = documentTaskLabel(action?.extra1);
+            return label
+                ? `activity|${type}|${requestId}|label:${label}`
+                : `activity|${type}|${requestId}|open`;
+        }
         return lane ? `activity|${type}|${requestId}|${lane}` : `activity|${type}|${requestId}`;
     }
     const subject = String(action?.subjectName || action?.requestedByName || "").trim().toLowerCase();

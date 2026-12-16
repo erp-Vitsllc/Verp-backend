@@ -407,6 +407,10 @@ export async function routeShopServiceToAccountsApproveAfterGarage(
         stageNow === SHOP_SERVICE_PENDING_BILLING ||
         stageNow === SHOP_SERVICE_BILLED
     ) {
+        const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+            console.error('[ShopService] Flow task handoff failed:', error?.message || error);
+        });
         return asset;
     }
 

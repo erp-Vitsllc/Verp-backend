@@ -7,7 +7,7 @@ import {
 } from "./employeeProfileNotificationMessages.js";
 import { foldIntoAdminOfficerServiceTrackIfOpen } from "./vehicleServiceAdminOfficerNotification.js";
 import { noticeAlreadyDeleted } from "./deletedTaskNotice.js";
-import { activityExtra3Lock, pickActivityRow } from "./taskDuplicateKey.js";
+import { activityExtra3Lock, pickActivityRow, pickVehicleServiceHandoffRow } from "./taskDuplicateKey.js";
 import {
     completeOwnRequestTasks,
     ensureOwnRequestTask,
@@ -50,6 +50,71 @@ function purchaserWorkflow(requestType) {
     return requestType === "Purchase Approval"
         || requestType === "Stock Approval"
         || requestType === "Delivery Approval";
+}
+
+/**
+ * HR and Accounts already have one task for this service, opened while it was with Admin.
+ * Write the next person onto that same task. A new notice with different extra3 must not leave the task behind.
+ */
+async function handVehicleServiceToAssignee({
+    requestId,
+    serviceRecordId,
+    assignee,
+    assigneeId,
+    extra1,
+    extra2,
+}) {
+    const rows = await DashboardAction.find({
+        requestId,
+        requestType: "Vehicle Service Request",
+    }).select("_id extra3 status assignedTo assignedToEmpId").lean();
+    const kept = pickVehicleServiceHandoffRow(rows, serviceRecordId);
+    if (!kept?._id) return false;
+    const previousAssigneeId = String(kept.assignedTo || "");
+    const assigneeChanged = previousAssigneeId !== String(assigneeId);
+    await DashboardAction.findByIdAndUpdate(kept._id, {
+        $set: {
+            assignedTo: assigneeId,
+            assignedToEmpId: assignee?.employeeId || "",
+            status: "Pending",
+            ...(extra1 ? { extra1 } : {}),
+            ...(extra2 ? { extra2 } : {}),
+            comment: "",
+        },
+        $unset: { actionedDate: "" },
+    });
+    await followActivityAssignee(kept._id, assignee, assigneeId, {
+        reopen: true,
+        requestType: "Vehicle Service Request",
+        previousAssigneeId: assigneeChanged ? previousAssigneeId : "",
+    });
+    if (extra1 || extra2) {
+        await TaskManagerTask.updateMany(
+            { sourceDashboardActionId: kept._id, status: { $nin: ["Completed", "Cancelled", "Rejected"] } },
+            {
+                $set: {
+                    ...(extra1 ? { taskName: extra1 } : {}),
+                    ...(extra2 ? { description: extra2 } : {}),
+                },
+            },
+        );
+    }
+    const extraIds = rows
+        .filter((row) => {
+            if (String(row._id) === String(kept._id)) return false;
+            if (!["Pending", "On Hold"].includes(String(row.status || ""))) return false;
+            const meta = rowMeta(row.extra3);
+            if (!meta || meta.adminOfficerServiceTrack || meta.serviceRejectionReturn) return false;
+            return String(meta.serviceRecordId || "") === String(serviceRecordId);
+        })
+        .map((row) => row._id);
+    if (extraIds.length) {
+        await DashboardAction.updateMany(
+            { _id: { $in: extraIds } },
+            { $set: { status: "Approved", actionedDate: new Date(), comment: "Moved to the next step" } },
+        );
+    }
+    return true;
 }
 
 /** The next approval stays on the task already open for this activity. */
@@ -492,6 +557,23 @@ export const syncDashboardAction = async (data) => {
         }
 
         if (requestType === 'Vehicle Service Request' && status === 'Pending') {
+            const incomingMeta = rowMeta(extra3);
+            const serviceRecordId = String(incomingMeta?.serviceRecordId || "").trim();
+            if (
+                serviceRecordId
+                && !incomingMeta?.adminOfficerServiceTrack
+                && !incomingMeta?.serviceRejectionReturn
+            ) {
+                const moved = await handVehicleServiceToAssignee({
+                    requestId,
+                    serviceRecordId,
+                    assignee,
+                    assigneeId: actualAssignedTo,
+                    extra1,
+                    extra2,
+                });
+                if (moved) return;
+            }
             const folded = await foldIntoAdminOfficerServiceTrackIfOpen({
                 requestId,
                 assignedTo: actualAssignedTo,

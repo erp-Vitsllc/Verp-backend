@@ -68,6 +68,7 @@ import { ensureNotificationTasks, flowchartHrOwnsTask, loadFlowchartHr } from ".
 import { actionIsLeftUserProfileUpkeep, taskTextIsLeftUserProfileUpkeep } from "../../utils/leftUserProfileUpkeep.js";
 import { viewerOwnsSharedBell } from "../../utils/sharedBellTask.js";
 import { getDepartmentHOD } from "../../utils/getDepartmentHOD.js";
+import { realignMismatchedVehicleServiceTasks, restoreVehicleServicesClosedAsDuplicates } from "../../utils/vehicleServiceFlowTask.js";
 import { getManagementHOD } from "../../utils/getManagementHOD.js";
 import {
     fineNeedsAccountsPaymentInbox,
@@ -1445,7 +1446,12 @@ export async function collapseDuplicateDashboardTasks(actions = [], overlays = n
             const loserOverlay = overlayByAction.get(id);
             if (!loserOverlay) continue;
             if (!overlayByAction.has(keptId)) {
-                moves.push({ overlayId: loserOverlay._id, winnerId: kept._id });
+                moves.push({
+                    overlayId: loserOverlay._id,
+                    winnerId: kept._id,
+                    assigneeId: kept.assignedTo || null,
+                    assigneeEmpId: kept.assignedToEmpId || "",
+                });
                 overlayByAction.set(keptId, loserOverlay);
                 if (overlayWasCopied(loserOverlay)) reassignedActionIds.add(keptId);
             } else {
@@ -1473,7 +1479,12 @@ export async function collapseDuplicateDashboardTasks(actions = [], overlays = n
     for (const move of moves) {
         writes.push(TaskManagerTask.updateOne(
             { _id: move.overlayId },
-            { $set: { sourceDashboardActionId: move.winnerId } },
+            {
+                $set: {
+                    sourceDashboardActionId: move.winnerId,
+                    ...(move.assigneeId ? { assignee: move.assigneeId, assigneeEmpId: move.assigneeEmpId || "", assigneeName: "" } : {}),
+                },
+            },
         ));
         hiddenOverlayIds.add(String(move.overlayId));
     }
@@ -1509,7 +1520,7 @@ export async function collapseOpenDuplicatesOf(action) {
         requestType: action.requestType,
         status: { $in: ["Pending", "On Hold"] },
     })
-        .select("requestId requestType status subjectName requestedByName assignedTo assignedToEmpId extra1 extra2 requestedDate createdAt comment")
+        .select("requestId requestType status subjectName requestedByName assignedTo assignedToEmpId extra1 extra2 extra3 requestedDate createdAt comment")
         .lean();
     if (siblings.length < 2) return;
     await collapseDuplicateDashboardTasks(siblings, null, { preferId: String(action._id) });
@@ -1644,6 +1655,12 @@ export const getTaskManagerNotifications = async (req, res) => {
         }
 
         await reopenAutoCancelledMomRows();
+        try {
+            await restoreVehicleServicesClosedAsDuplicates();
+            await realignMismatchedVehicleServiceTasks();
+        } catch (error) {
+            console.error("Restore vehicle service tasks:", error?.message || error);
+        }
 
         const [actions, people] = await Promise.all([
             DashboardAction.find({})
@@ -3057,6 +3074,12 @@ const OPEN_MANUAL_STATUSES = new Set(["Pending", "In Progress"]);
 
 /** Open tasks assigned to the logged-in user. This is the Task Manager sidebar badge. */
 export async function countOpenTasksForAssignee(viewer) {
+    try {
+        await restoreVehicleServicesClosedAsDuplicates();
+        await realignMismatchedVehicleServiceTasks();
+    } catch (error) {
+        console.error("Restore vehicle service tasks:", error?.message || error);
+    }
     const ids = [viewer?.employeeObjectId, viewer?.userId].map((value) => String(value || "")).filter(isObjectId);
     const code = String(viewer?.employeeId || "").trim();
     const assigneeOr = [];
@@ -3069,7 +3092,7 @@ export async function countOpenTasksForAssignee(viewer) {
             requestType: { $ne: "Task Manager" },
             $or: assigneeOr,
         })
-            .select("requestId requestType status subjectName requestedByName assignedTo assignedToEmpId extra1 requestedDate createdAt comment")
+            .select("requestId requestType status subjectName requestedByName assignedTo assignedToEmpId extra1 extra3 requestedDate createdAt comment")
             .lean()
             .maxTimeMS(8000)
         : [];
@@ -3083,7 +3106,7 @@ export async function countOpenTasksForAssignee(viewer) {
             status: { $in: ["Pending", "On Hold"] },
             requestType: { $ne: "Task Manager" },
         })
-            .select("requestId requestType status subjectName requestedByName assignedTo assignedToEmpId extra1 extra2 requestedDate createdAt comment")
+            .select("requestId requestType status subjectName requestedByName assignedTo assignedToEmpId extra1 extra2 extra3 requestedDate createdAt comment")
             .lean()
         : [];
     const collapsedOpen = await collapseDuplicateDashboardTasks(siblings.length ? siblings : collapsedFines.rows);

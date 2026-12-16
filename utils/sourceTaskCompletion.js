@@ -25,6 +25,7 @@ import { documentTaskLabel } from "./taskDuplicateKey.js";
 import {
     OLD_EXPIRY_STILL_SAME_MESSAGE,
     SOURCE_STILL_PENDING_MESSAGE,
+    VEHICLE_SERVICE_STILL_OPEN_MESSAGE,
     attendanceChangeSourceStatus,
     attendanceLeaveSourceStatus,
     combineSourceStatus,
@@ -323,13 +324,18 @@ export async function evaluateSourceTaskCompletion(target, { category = "", acti
         const status = await resolveStatus(source, task);
         const pending = status === "Pending";
         const documentExpiry = isDocumentExpiryRequest(source.requestType, reminderText(source, task));
+        const vehicleService = pendingVehicleServiceNotice(source);
         return {
             applies: true,
             pending,
             status,
             link,
             message: pending
-                ? (documentExpiry ? OLD_EXPIRY_STILL_SAME_MESSAGE : SOURCE_STILL_PENDING_MESSAGE)
+                ? (documentExpiry
+                    ? OLD_EXPIRY_STILL_SAME_MESSAGE
+                    : vehicleService
+                        ? VEHICLE_SERVICE_STILL_OPEN_MESSAGE
+                        : SOURCE_STILL_PENDING_MESSAGE)
                 : "",
         };
     } catch (error) {

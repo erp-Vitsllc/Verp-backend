@@ -215,8 +215,18 @@ export function stockMovements(model) {
     const items = new Map((model?.items || []).map((item) => [item.id, item]));
     const bought = [];
     const delivered = [];
+    const bills = [];
     (model?.purchases || []).forEach((purchase) => {
         if (purchase.status !== 'Approved' || !purchase.date) return;
+        if (purchase.vendorId) {
+            const amount = roundMoney((purchase.lines || []).reduce((sum, line) => sum + lineAmount(line), 0));
+            bills.push({
+                id: purchase.vendorId,
+                name: purchase.vendorName || 'Vendor',
+                date: purchase.date,
+                amount,
+            });
+        }
         (purchase.lines || []).forEach((line) => {
             const quantity = Number(line.quantity) || 0;
             if (!quantity || !line.itemId) return;
@@ -245,7 +255,26 @@ export function stockMovements(model) {
             });
         });
     });
-    return { bought, delivered };
+    return { bought, delivered, bills };
+}
+
+/** Vendors with an approved bill inside the days back from today. */
+export function vendorsBilled(movements, today, days) {
+    const count = Number(days);
+    const end = dateParts(today) ? today : '';
+    const start = end && Number.isInteger(count) && count >= 0 ? addDays(end, -count) : '';
+    const rows = [];
+    if (!start) return { days: count, start, end, rows };
+    const totals = new Map();
+    (movements?.bills || []).forEach((bill) => {
+        if (!bill.id || bill.date < start || bill.date > end) return;
+        const current = totals.get(bill.id) || { id: bill.id, name: bill.name || 'Vendor', value: 0 };
+        current.value = roundMoney(current.value + (Number(bill.amount) || 0));
+        totals.set(bill.id, current);
+    });
+    totals.forEach((row) => rows.push(row));
+    rows.sort((left, right) => right.value - left.value || left.name.localeCompare(right.name) || String(left.id).localeCompare(String(right.id)));
+    return { days: count, start, end, rows };
 }
 
 /** Bought quantity still not delivered, counted only inside the days back from today. */

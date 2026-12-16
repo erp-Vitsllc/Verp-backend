@@ -15,6 +15,7 @@ import { getWorkflowContextForService } from './vehicleServiceWorkflowResolve.js
 import { canonicalTaskNumber, parseTaskNumber } from './taskNumber.js';
 import { serviceSkipsHrAccounts } from './vehicleServiceScheduleOrder.js';
 import { rejectionWorkUpdateText } from './taskManagerModule.js';
+import { activityLane } from './taskDuplicateKey.js';
 
 const EMP_FIELDS = 'employeeId firstName lastName companyEmail workEmail personalEmail email';
 
@@ -118,6 +119,26 @@ export function decideVehicleServiceFlowRole(remark = {}, wf = {}) {
     }
     if (!initiated || resendStep === 'initiate' || !stage || stage === 'pending' || stage === 'draft') return 'initiate';
     return 'initiate';
+}
+
+/** The department of the current step, not the department of the person who created the service. */
+export function vehicleServiceStepDepartment(stage) {
+    const value = String(stage || '').toLowerCase().trim();
+    if (value === 'pending_hr' || value === 'hr') return 'HR';
+    if (value === 'pending_accounts' || value === 'accounts' || value === 'pending_billing' || value === 'payment') {
+        return 'Accounts';
+    }
+    if (
+        value === 'pending_admin_officer'
+        || value === 'scheduled_service'
+        || value === 'pending_admin_return'
+        || value === 'admin'
+        || value === 'schedule'
+        || value === 'complete'
+    ) {
+        return 'Admin';
+    }
+    return '';
 }
 
 const FLOW_ROLE_LABEL = {
@@ -591,6 +612,205 @@ function serviceStillNeedsAssignee(asset, service) {
     if (paid || ['billed', 'complete', 'completed', 'rejected', 'cancelled', 'canceled'].includes(stage)) return false;
     if (stage === 'pending_billing') return true;
     return true;
+}
+
+const DUPLICATE_CLOSE_COMMENTS = [
+    'Closed: duplicate task',
+    'Closed: this activity already has one task',
+];
+
+function serviceIdFromLane(lane) {
+    const value = String(lane || '');
+    if (value.startsWith('admin-track:')) return value.slice('admin-track:'.length);
+    if (value.startsWith('service:')) return value.slice('service:'.length).replace(/:return$/, '');
+    return '';
+}
+
+/**
+ * The task list used to treat every service on one vehicle as the same activity.
+ * The newest stayed open and the others were cancelled. Put each still-open service back.
+ * No email and no new task.
+ */
+export async function restoreVehicleServicesClosedAsDuplicates() {
+    const dismissed = await DashboardAction.find({
+        requestType: 'Vehicle Service Request',
+        status: 'Dismissed',
+        comment: { $in: DUPLICATE_CLOSE_COMMENTS },
+    }).select('_id requestId extra3 requestedDate createdAt updatedAt').lean();
+    if (!dismissed.length) return 0;
+
+    const grouped = new Map();
+    for (const row of dismissed) {
+        const lane = activityLane('Vehicle Service Request', row.extra3);
+        const assetId = String(row.requestId || '').trim();
+        const serviceId = serviceIdFromLane(lane);
+        if (!assetId || !serviceId || !mongoose.Types.ObjectId.isValid(serviceId)) continue;
+        const key = `${assetId}|${lane}`;
+        const list = grouped.get(key) || [];
+        list.push(row);
+        grouped.set(key, list);
+    }
+    if (!grouped.size) return 0;
+
+    const assetIds = [...new Set([...grouped.keys()].map((key) => key.split('|')[0]))];
+    const pending = await DashboardAction.find({
+        requestId: { $in: assetIds },
+        requestType: 'Vehicle Service Request',
+        status: { $in: ['Pending', 'On Hold'] },
+    }).select('_id requestId extra3').lean();
+    const liveLanes = new Set();
+    for (const row of pending) {
+        const lane = activityLane('Vehicle Service Request', row.extra3);
+        if (!lane || !row.requestId) continue;
+        liveLanes.add(`${row.requestId}|${lane}`);
+    }
+
+    const AssetItem = (await import('../models/AssetItem.js')).default;
+    const { isPendingVehicleService } = await import('./vehicleServicePendingStatus.js');
+    const assets = await AssetItem.find({ _id: { $in: assetIds } })
+        .select('services activeServiceWorkflow')
+        .lean();
+    const assetById = new Map(assets.map((asset) => [String(asset._id), asset]));
+
+    let restored = 0;
+    for (const [key, rows] of grouped) {
+        if (liveLanes.has(key)) continue;
+        const splitAt = key.indexOf('|');
+        const assetId = key.slice(0, splitAt);
+        const lane = key.slice(splitAt + 1);
+        if (lane.startsWith('admin-track:')) {
+            const flowLane = `service:${lane.slice('admin-track:'.length)}`;
+            if (liveLanes.has(`${assetId}|${flowLane}`) || grouped.has(`${assetId}|${flowLane}`)) continue;
+        }
+        const asset = assetById.get(assetId);
+        const serviceId = serviceIdFromLane(lane);
+        const service = (asset?.services || []).find((row) => String(row?._id) === serviceId);
+        if (!service) continue;
+        const remark = parseRemark(service);
+        const stage = String(
+            getWorkflowContextForService(asset, service._id)?.wf?.stage
+            || remark.workflowStage
+            || service?.workflowSnapshot?.stage
+            || '',
+        ).toLowerCase();
+        const stillOpen = isPendingVehicleService(asset, service) || stage === 'pending_billing';
+        if (!stillOpen) continue;
+
+        rows.sort((a, b) => {
+            const time = new Date(b.updatedAt || b.requestedDate || b.createdAt || 0).getTime()
+                - new Date(a.updatedAt || a.requestedDate || a.createdAt || 0).getTime();
+            if (time) return time;
+            return String(b._id).localeCompare(String(a._id));
+        });
+        const chosen = rows.find((row) => readActionMeta(row.extra3).serviceFlowTask) || rows[0];
+        const reopened = await DashboardAction.updateOne(
+            { _id: chosen._id, status: 'Dismissed', comment: { $in: DUPLICATE_CLOSE_COMMENTS } },
+            { $set: { status: 'Pending', comment: '' }, $unset: { actionedDate: '' } },
+        );
+        if (!reopened.modifiedCount) continue;
+
+        const tasks = await TaskManagerTask.find({
+            sourceDashboardActionId: { $in: rows.map((row) => row._id) },
+            status: 'Cancelled',
+        }).sort({ createdAt: 1 }).select('_id').lean();
+        if (tasks[0]?._id) {
+            await TaskManagerTask.updateOne(
+                { _id: tasks[0]._id, status: 'Cancelled' },
+                {
+                    $set: { status: 'Pending', sourceDashboardActionId: chosen._id },
+                    $push: {
+                        history: {
+                            event: 'Reopened',
+                            detail: 'This service keeps its own task. It had been closed as a duplicate of another service on the same vehicle.',
+                            actorName: 'System',
+                            createdAt: new Date(),
+                        },
+                    },
+                },
+            );
+        }
+        liveLanes.add(key);
+        restored += 1;
+    }
+    return restored;
+}
+
+/**
+ * The service moved to the next step, but this task was left with the previous person.
+ * Move that same task. No email.
+ */
+export async function realignVehicleServiceTask(action) {
+    const serviceId = serviceIdFromDashboardExtra3(action?.extra3);
+    const assetId = action?.requestId;
+    if (String(action?.requestType || '') !== 'Vehicle Service Request' || !serviceId || !assetId) return false;
+    const AssetItem = (await import('../models/AssetItem.js')).default;
+    const asset = await AssetItem.findById(assetId);
+    const service = asset?.services?.id?.(serviceId) || null;
+    if (!service) return false;
+    const holder = await resolveVehicleServiceFlowHolder(asset, service);
+    if (!holder?.assignee?._id || holder.role === 'done') return false;
+    const tasks = await TaskManagerTask.find({ sourceDashboardActionId: action._id })
+        .select('assignee status')
+        .lean();
+    const open = tasks.find((row) => ['Pending', 'In Progress'].includes(String(row.status || ''))) || null;
+    const assigned = String(open?.assignee || action.assignedTo || '');
+    const holderId = String(holder.assignee._id);
+    const noticeOpen = ['Pending', 'On Hold'].includes(String(action.status || ''));
+    if (assigned === holderId && String(action.assignedTo || '') === holderId && noticeOpen) return false;
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false });
+    return true;
+}
+
+let realignAt = 0;
+let realignRun = null;
+
+/** Open vehicle-service tasks whose assignee is not the person who has the current step. No emails. */
+export async function realignMismatchedVehicleServiceTasks() {
+    const now = Date.now();
+    if (realignRun) return realignRun;
+    if (now - realignAt < 60 * 1000) return 0;
+    realignAt = now;
+    realignRun = realignMismatchedVehicleServiceTasksNow()
+        .catch((error) => {
+            realignAt = 0;
+            throw error;
+        })
+        .finally(() => {
+            realignRun = null;
+        });
+    return realignRun;
+}
+
+async function realignMismatchedVehicleServiceTasksNow() {
+    const rows = await DashboardAction.find({
+        requestType: 'Vehicle Service Request',
+        status: { $in: ['Pending', 'On Hold'] },
+    }).select('_id requestId extra3 assignedTo status').lean();
+    const pending = rows.filter((row) => serviceIdFromDashboardExtra3(row.extra3));
+    if (!pending.length) return 0;
+    const AssetItem = (await import('../models/AssetItem.js')).default;
+    const assetIds = [...new Set(pending.map((row) => String(row.requestId || '')).filter(Boolean))];
+    const assets = await AssetItem.find({ _id: { $in: assetIds } });
+    const assetById = new Map(assets.map((asset) => [String(asset._id), asset]));
+    let moved = 0;
+    const seen = new Set();
+    for (const row of pending) {
+        const asset = assetById.get(String(row.requestId || ''));
+        const serviceId = serviceIdFromDashboardExtra3(row.extra3);
+        const key = `${row.requestId}:${serviceId}`;
+        if (seen.has(key)) continue;
+        const service = asset?.services?.id?.(serviceId) || null;
+        if (!service) continue;
+        const holder = await resolveVehicleServiceFlowHolder(asset, service);
+        if (!holder?.assignee?._id || holder.role === 'done') continue;
+        if (String(row.assignedTo || '') === String(holder.assignee._id)) continue;
+        seen.add(key);
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+            console.error('[VehicleService] Assignee realign failed:', error?.message || error);
+        });
+        moved += 1;
+    }
+    return moved;
 }
 
 /** Every open service, including Make Payment. No emails and no second task. */

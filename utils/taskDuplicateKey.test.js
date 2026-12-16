@@ -8,6 +8,7 @@ import {
     duplicateOverlayShouldClose,
     keepActivityCopy,
     pickActivityRow,
+    pickVehicleServiceHandoffRow,
 } from "./taskDuplicateKey.js";
 
 test("fuel limit and fuel close stay two tasks for the same admin officer", () => {
@@ -271,6 +272,25 @@ test("a second service or the admin track is its own task", () => {
     assert.notEqual(activityTaskKey(hr), activityTaskKey(returned));
 });
 
+test("vehicle services stay separate when the service id was not loaded", () => {
+    const row = (id, label) => ({
+        _id: id,
+        requestType: "Vehicle Service Request",
+        requestId: "vehicle-1",
+        extra1: label,
+        extra3: "",
+        status: "Pending",
+    });
+    assert.notEqual(
+        activityTaskKey(row("oil", "Oil Service pending with Raseel Muhammad — Initiate Service")),
+        activityTaskKey(row("tire", "Tire Change pending with Raseel Muhammad — Initiate Service")),
+    );
+    assert.notEqual(
+        activityTaskKey(row("oil", "Oil Service pending with Raseel Muhammad — Initiate Service")),
+        activityTaskKey(row("accident", "Accident Repair pending with Raseel Muhammad — Initiate Service")),
+    );
+});
+
 test("a later approver stays when an older step was reassigned", () => {
     const hr = { _id: "hr", assignedTo: "hr-user", requestedDate: "2026-10-01T00:00:00.000Z" };
     const accounts = { _id: "accounts", assignedTo: "accounts-user", requestedDate: "2026-10-20T00:00:00.000Z" };
@@ -348,4 +368,29 @@ test("a second expiry row for the same vehicle is closed and the other vehicle s
         liveKeys: new Set(["system|expiry|asset-fortuner|mulkia (registration)"]),
         liveActions: [fortuner, corolla],
     }), true);
+});
+
+test("HR and Accounts move the service task that is still with Admin", () => {
+    const serviceId = "svc-body";
+    const flow = {
+        _id: "flow",
+        status: "Pending",
+        assignedTo: "admin",
+        extra3: JSON.stringify({ serviceRecordId: serviceId, serviceFlowTask: true }),
+    };
+    const accountsBell = {
+        _id: "bell",
+        status: "Pending",
+        assignedTo: "accounts",
+        extra3: JSON.stringify({ serviceRecordId: serviceId, serviceType: "Body Work" }),
+    };
+    const track = {
+        _id: "track",
+        status: "Pending",
+        assignedTo: "admin",
+        extra3: JSON.stringify({ serviceRecordId: serviceId, adminOfficerServiceTrack: true }),
+    };
+    const kept = pickVehicleServiceHandoffRow([track, accountsBell, flow], serviceId);
+    assert.equal(kept._id, "flow");
+    assert.equal(pickVehicleServiceHandoffRow([track], serviceId), null);
 });

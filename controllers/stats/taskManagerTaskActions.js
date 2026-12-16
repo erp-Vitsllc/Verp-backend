@@ -32,6 +32,7 @@ import { releaseCompletedTaskFromNotificationBars } from "../../utils/completeFi
 import { alignDecidedGeneralHubTasks, applyHubDecisionToTask } from "../../utils/alignDecidedGeneralHubTasks.js";
 import { withdrawPendingSalaryEnrollment } from "../../utils/salaryEnrollmentApprovalNotify.js";
 import { getDepartmentHOD } from "../../utils/getDepartmentHOD.js";
+import { realignVehicleServiceTask, vehicleServiceStepDepartment } from "../../utils/vehicleServiceFlowTask.js";
 import { getSignedFileUrl, uploadDocumentToS3 } from "../../utils/s3Upload.js";
 import { emailFrontendUrl } from "../../utils/resolveFrontendBaseUrl.js";
 import { AUTOMATED_WHATSAPP, sendAutomatedWhatsApp } from "../../utils/whatsappAutomation.js";
@@ -1353,19 +1354,21 @@ async function loadTaskSourceFacts(action) {
         if (type === "Vehicle Service Request") {
             const meta = readMeta(action.extra3);
             const asset = await AssetItem.findById(id)
-                .select("assetId name plateEmirate plateNumber services._id services.serviceReqNo services.serviceType services.description services.currentKm services.paidBy services.value services.workflowSnapshot.stage")
+                .select("assetId name plateEmirate plateNumber activeServiceWorkflow.stage activeServiceWorkflow.serviceRecordId services._id services.serviceReqNo services.serviceType services.description services.currentKm services.paidBy services.value services.workflowSnapshot.stage")
                 .lean();
             if (!asset) return {};
             const serviceId = String(meta.serviceRecordId || "");
             const service = (asset.services || []).find((row) => String(row?._id || "") === serviceId);
             const plate = [asset.plateEmirate, asset.plateNumber].filter(Boolean).join(" ").trim();
+            const active = asset.activeServiceWorkflow || {};
+            const liveStage = String(active.serviceRecordId || "") === serviceId ? active.stage : "";
             return {
                 assetNo: asset.assetId || "",
                 assetName: asset.name || "",
                 vehicleNo: plate || "",
                 serviceNo: service?.serviceReqNo || "",
                 serviceType: service?.serviceType || meta.serviceType || "",
-                stage: service?.workflowSnapshot?.stage || "",
+                stage: liveStage || service?.workflowSnapshot?.stage || "",
                 currentKm: service?.currentKm ?? "",
                 reason: service?.description || "",
                 status: service?.paidBy ? `Paid by ${service.paidBy}` : "",
@@ -1416,6 +1419,21 @@ async function alignTaskWithAttendanceRequest(target) {
 }
 
 async function buildDetail(target, viewer) {
+    if (target?.action?.requestType === "Vehicle Service Request" && target.action?._id) {
+        try {
+            const moved = await realignVehicleServiceTask(target.action);
+            if (moved) {
+                const [freshTask, freshAction] = await Promise.all([
+                    target.task?._id ? TaskManagerTask.findById(target.task._id) : null,
+                    DashboardAction.findById(target.action._id).lean(),
+                ]);
+                if (freshTask) target.task = freshTask;
+                if (freshAction) target.action = freshAction;
+            }
+        } catch (error) {
+            console.error("Vehicle service task handoff:", error?.message || error);
+        }
+    }
     await alignTaskWithAttendanceRequest(target);
     if (target?.task) {
         try {
@@ -1829,7 +1847,12 @@ async function buildDetail(target, viewer) {
             workUpdate: task?.notifications?.workUpdate !== false,
             comment: task?.notifications?.comment !== false,
         },
-        department: requester?.department || assigneeEmp?.department || "",
+        department: (action?.requestType === "Vehicle Service Request"
+            ? vehicleServiceStepDepartment(source.stage || String(action?.extra2 || "").match(/Current stage:\s*([^.\n]+)/i)?.[1])
+            : "")
+            || assigneeEmp?.department
+            || requester?.department
+            || "",
         relatedTo: relatedLabel(destination.module, destination.label),
         lastUpdatedBy: [...(task?.history || [])].reverse().find((item) => item?.actorName)?.actorName || cardAssignee.name || "",
         handoff: await handoffPeople(task?.history, cardAssignee.name),

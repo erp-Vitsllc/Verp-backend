@@ -4,6 +4,9 @@ import { isGeneralHubRequestType } from "./employeeHubRequestTypes.js";
 export const SOURCE_STILL_PENDING_MESSAGE =
     "This task is already on Pending. You can go to the task. It can be completed only when that status is Completed or Closed.";
 
+export const VEHICLE_SERVICE_STILL_OPEN_MESSAGE =
+    "This service is still open. Finish the current step on the service page. This task closes when the service is completed.";
+
 export const OLD_EXPIRY_STILL_SAME_MESSAGE =
     "The old document still has the same expiry date. Renew it, then confirm. This task can be completed only after that expiry date changes. You can go to the task.";
 
