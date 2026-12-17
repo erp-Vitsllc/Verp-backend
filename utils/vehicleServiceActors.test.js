@@ -40,6 +40,20 @@ test('an admin who initiates and enters the details has no second approval', () 
     assert.deepEqual(serviceStartLines(remark), ['Initiated and created by NESMI']);
 });
 
+test('an admin send keeps the employee who clicked Initiate', () => {
+    const remark = {
+        initiatedByName: 'NESMI SHAMSUDEEN',
+        requestedByName: 'NESMI SHAMSUDEEN',
+        createdByName: 'NESMI SHAMSUDEEN',
+        detailsEnteredByName: 'NESMI SHAMSUDEEN',
+        detailsEnteredByIsAdminOfficer: true,
+        oilActivityLog: [{ type: 'service_created', byName: 'SHAMEEM ABDUL KAREEM' }],
+    };
+    assert.deepEqual(serviceStartLines(remark), [
+        'Initiated by SHAMEEM ABDUL KAREEM',
+        'Created and approved by NESMI SHAMSUDEEN',
+    ]);
+});
 test('a rejection returns the service to admin review', () => {
     const remark = {
         initiatedByName: 'NESMI',

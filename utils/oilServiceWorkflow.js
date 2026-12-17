@@ -678,7 +678,9 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
             type: 'service_updated',
             byName,
             note: skipAdmin
-                ? `Initiated and created by ${byName}`
+                ? (String(remark.initiatedByName || remark.requestedByName || '').trim().toLowerCase() === String(byName || '').trim().toLowerCase()
+                    ? `Initiated and created by ${byName}`
+                    : `Created and approved by ${byName}`)
                 : 'Oil service initiated — waiting for Admin Officer review',
         });
     } else if (!existingWf.oilScheduleHrNotifiedAt) {

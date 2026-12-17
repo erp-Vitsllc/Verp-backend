@@ -14663,6 +14663,7 @@ export const addAssetService = async (req, res) => {
             remarkObj.requestedByName = creatorName;
             remarkObj.createdByName = creatorName;
             remarkObj.initiatedByName = creatorName;
+            remarkObj.initiatedAt = new Date().toISOString();
             remarkObj.initiatedByIsAdminOfficer = creatorIsAdmin;
             newService.remark = JSON.stringify(remarkObj);
             appendOilServiceActivity(newService, {
@@ -14685,6 +14686,7 @@ export const addAssetService = async (req, res) => {
             remarkObj.requestedByName = creatorName;
             remarkObj.createdByName = creatorName;
             remarkObj.initiatedByName = creatorName;
+            remarkObj.initiatedAt = new Date().toISOString();
             remarkObj.initiatedByIsAdminOfficer = creatorIsAdmin;
             newService.remark = JSON.stringify(remarkObj);
             appendOilServiceActivity(newService, {
@@ -15305,9 +15307,22 @@ export const updateAssetServiceDraft = async (req, res) => {
                                 liveRemark.detailsEnteredByIsAdminOfficer = creatorIsAdminOfficer;
                                 liveRemark.submittedByName = creatorName;
                                 liveRemark.submittedByIsAdminOfficer = creatorIsAdminOfficer;
+                                const { serviceInitiatorName } = await import('../utils/vehicleServiceActors.js');
+                                const initiatorName = serviceInitiatorName(liveRemark);
+                                if (initiatorName && initiatorName !== 'Employee') {
+                                    liveRemark.initiatedByName = initiatorName;
+                                    const requested = String(liveRemark.requestedByName || '').trim();
+                                    if (
+                                        initiatorName.toLowerCase() !== String(creatorName || '').trim().toLowerCase() &&
+                                        (!requested || requested.toLowerCase() === String(creatorName || '').trim().toLowerCase())
+                                    ) {
+                                        liveRemark.requestedByName = initiatorName;
+                                    }
+                                }
                                 liveRemark.createdByName = creatorName;
-                                const initiatorName = String(liveRemark.initiatedByName || creatorName).trim();
-                                liveRemark.initiatedByAdminOfficer = creatorIsAdminOfficer && initiatorName.toLowerCase() === creatorName.toLowerCase();
+                                liveRemark.initiatedByAdminOfficer =
+                                    creatorIsAdminOfficer &&
+                                    String(liveRemark.initiatedByName || '').trim().toLowerCase() === String(creatorName || '').trim().toLowerCase();
                                 if (!liveRemark.requestedByEmployeeId && req.user?.employeeObjectId) {
                                     liveRemark.requestedByEmployeeId = req.user.employeeObjectId;
                                 }

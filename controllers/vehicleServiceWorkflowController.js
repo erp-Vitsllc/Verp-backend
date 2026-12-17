@@ -528,6 +528,17 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
             if (incoming && typeof incoming === 'object') {
                 const incomingRemark = { ...incoming };
                 const firstRecordedAt = {};
+                const frozenIdentity = {};
+                [
+                    'initiatedByName',
+                    'initiatedAt',
+                    'requestedByName',
+                    'requestedByEmployeeId',
+                    'requestedByUserId',
+                    'initiatedByEmployeeId',
+                ].forEach((key) => {
+                    if (String(remarkMeta[key] || '').trim()) frozenIdentity[key] = remarkMeta[key];
+                });
                 [
                     'oilServiceInitiatedAt',
                     'adminOfficerAcceptedAt',
@@ -565,7 +576,7 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
                 ) {
                     incomingClearedReturnOtherDocs = true;
                 }
-                remarkMeta = { ...remarkMeta, ...incomingRemark, ...firstRecordedAt };
+                remarkMeta = { ...remarkMeta, ...incomingRemark, ...firstRecordedAt, ...frozenIdentity };
             }
         } catch {
             /* keep parsed remarkMeta */

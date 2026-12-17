@@ -2,6 +2,29 @@ function text(value) {
     return String(value || '').trim();
 }
 
+function clickerFromActivity(remark = {}) {
+    const logs = [
+        ...(Array.isArray(remark.oilActivityLog) ? remark.oilActivityLog : []),
+        ...(Array.isArray(remark.tireActivityLog) ? remark.tireActivityLog : []),
+    ];
+    const created = logs.find((row) => String(row?.type || row?.action || '').toLowerCase() === 'service_created');
+    return text(created?.byName);
+}
+
+/** The person who clicked Initiate. A later admin send must not replace this name. */
+export function serviceInitiatorName(remark = {}) {
+    const clicker = clickerFromActivity(remark);
+    const stored = text(remark.initiatedByName);
+    const requested = text(remark.requestedByName);
+    const sender = text(remark.detailsEnteredByName || remark.submittedByName);
+    const ordered = [stored, clicker, requested].filter(Boolean);
+    if (sender) {
+        const other = ordered.find((name) => name.toLowerCase() !== sender.toLowerCase());
+        if (other) return other;
+    }
+    return ordered[0] || text(remark.createdByName) || 'Employee';
+}
+
 /**
  * Initiated = the person who clicked Initiate.
  * Created = the person who entered the details on the initiate page and sent.
@@ -17,7 +40,7 @@ export function adminEnteredTheServiceDetails(remark = {}) {
 }
 
 export function serviceStartLines(remark = {}) {
-    const initiator = text(remark.initiatedByName || remark.requestedByName || remark.createdByName) || 'Employee';
+    const initiator = serviceInitiatorName(remark);
     const creator = text(remark.detailsEnteredByName || remark.submittedByName || remark.createdByName) || initiator;
     const same = initiator.toLowerCase() === creator.toLowerCase();
     const adminCreated = adminEnteredTheServiceDetails({ ...remark, awaitingResend: false });
