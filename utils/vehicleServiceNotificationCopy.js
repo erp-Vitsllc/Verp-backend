@@ -1,4 +1,5 @@
 import { getDepartmentHOD } from './getDepartmentHOD.js';
+import { serviceInitiatorName } from './vehicleServiceActors.js';
 
 export function vehicleServiceActorName(emp) {
     const name = `${emp?.firstName || ''} ${emp?.lastName || ''}`.trim();
@@ -31,9 +32,11 @@ function remarkObject(service) {
     }
 }
 
-/** The employee who created or submitted this service, when that name was stored. */
+/** The employee who clicked Initiate. The admin who later entered the details is not the requester. */
 export function requesterNameFromService(service) {
     const remark = remarkObject(service);
+    const initiator = personRequesterName(remark.initiatedByName) || personRequesterName(serviceInitiatorName(remark));
+    if (initiator && initiator !== 'Employee') return initiator;
     const fromRemark = personRequesterName(remark.requestedByName) || personRequesterName(remark.createdByName);
     if (fromRemark) return fromRemark;
     const requestedBy = service?.requestedBy;

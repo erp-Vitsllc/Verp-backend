@@ -15311,19 +15311,15 @@ export const updateAssetServiceDraft = async (req, res) => {
                                 const initiatorName = serviceInitiatorName(liveRemark);
                                 if (initiatorName && initiatorName !== 'Employee') {
                                     liveRemark.initiatedByName = initiatorName;
-                                    const requested = String(liveRemark.requestedByName || '').trim();
-                                    if (
-                                        initiatorName.toLowerCase() !== String(creatorName || '').trim().toLowerCase() &&
-                                        (!requested || requested.toLowerCase() === String(creatorName || '').trim().toLowerCase())
-                                    ) {
-                                        liveRemark.requestedByName = initiatorName;
-                                    }
+                                    liveRemark.requestedByName = initiatorName;
                                 }
                                 liveRemark.createdByName = creatorName;
                                 liveRemark.initiatedByAdminOfficer =
                                     creatorIsAdminOfficer &&
                                     String(liveRemark.initiatedByName || '').trim().toLowerCase() === String(creatorName || '').trim().toLowerCase();
-                                if (!liveRemark.requestedByEmployeeId && req.user?.employeeObjectId) {
+                                const senderIsInitiator =
+                                    String(initiatorName || '').trim().toLowerCase() === String(creatorName || '').trim().toLowerCase();
+                                if (!liveRemark.requestedByEmployeeId && senderIsInitiator && req.user?.employeeObjectId) {
                                     liveRemark.requestedByEmployeeId = req.user.employeeObjectId;
                                 }
                                 live.remark = JSON.stringify(liveRemark);
