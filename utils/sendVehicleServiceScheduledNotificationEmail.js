@@ -216,7 +216,7 @@ export async function sendVehicleServiceScheduledNotificationEmail({
             employeeName: toRecipient.greetingName || 'Employee',
             serviceType,
             garageName: remark.garageName || remark.vendorName || '',
-            garageLocation: remark.garageLocation || '',
+            garageLocation: [remark.garageLocation, remark.garageMapLink && remark.garageMapLink !== remark.garageLocation ? remark.garageMapLink : ''].filter(Boolean).join(' '),
             garageContact: remark.garageContact || '',
             serviceStartDate: start,
             serviceEndDate: end,

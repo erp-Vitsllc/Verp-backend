@@ -99,6 +99,7 @@ import { canDecideDateChange, dateChangeActorRole, dateChangeMailTargets } from 
 import { purgePendingCopiesOf } from "../../utils/deletedTaskNotice.js";
 import { attachHoldSteps } from "../../utils/taskWaitingSteps.js";
 import { buildActionTracks, markReassignmentEmails, parseReassignment, reassignmentWorkText } from "../../utils/taskActionTracks.js";
+import { serviceIdFromExtra3, vehicleServiceAssignmentEvents, vehicleServiceHistorySources } from "../../utils/vehicleServiceTaskHistory.js";
 
 const DUBAI_DATE = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Dubai",
@@ -4734,13 +4735,30 @@ async function buildTaskWorkflow(target, viewer) {
     else if (stage === "pending_hr" && changeRequest?.hrName) holderName = personBaseName(changeRequest.hrName);
     else if (stage === "pending_requester" && requester.personName) holderName = personBaseName(requester.personName);
 
+    let workflowHistory = task?.history || [];
+    if (!manual && action?.requestType === "Vehicle Service Request") {
+        const serviceId = serviceIdFromExtra3(action?.extra3);
+        if (serviceId && action?.requestId) {
+            const asset = await AssetItem.findById(action.requestId).select("services activeServiceWorkflow").lean();
+            const service = (asset?.services || []).find((row) => String(row._id) === serviceId);
+            if (service) {
+                const sources = vehicleServiceHistorySources(asset, service);
+                const events = vehicleServiceAssignmentEvents({
+                    ...sources,
+                    currentAssignee: holderName,
+                });
+                if (events.length) workflowHistory = events;
+            }
+        }
+    }
+
     const tracks = buildActionTracks({
         requesterName: requester.personName || requesterName,
         assigneeName: holderName,
         originalAssigneeName: task?.closeRequest?.originalAssigneeName || "",
         requestDate,
         status: raw,
-        history: task?.history || [],
+        history: workflowHistory,
         change: changeRequest,
     });
     const people = new Map();

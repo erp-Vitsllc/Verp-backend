@@ -14,6 +14,13 @@ function parseRemark(service) {
     }
 }
 
+function scheduleLocationText(remark) {
+    const place = String(remark?.garageLocation || '').trim();
+    const link = String(remark?.garageMapLink || '').trim();
+    if (place && link && link !== place) return `${place} ${link}`;
+    return place || link;
+}
+
 function vehicleLabel(asset) {
     const plate = [asset?.plateEmirate, asset?.plateNumber].filter(Boolean).join(' ').trim();
     const name = String(asset?.name || asset?.assetId || 'Vehicle').trim();
@@ -146,7 +153,7 @@ export async function notifyAssignedVehicleServiceWhatsApp(asset, service, event
         `Vehicle: ${label}`,
         `Service: ${serviceType} ${serviceNo}`,
         `Garage: ${remark.garageName || ''}`,
-        `Location: ${remark.garageLocation || remark.garageMapLink || ''}`,
+        `Location: ${scheduleLocationText(remark)}`,
         `Contact: ${remark.garageContactPerson || ''} ${remark.garageContact || ''}`,
         `Start: ${start}`,
         `Expected completion: ${end}`,
@@ -159,6 +166,7 @@ export async function notifyAssignedVehicleServiceWhatsApp(asset, service, event
         remark.serviceEndTime,
         remark.garageName,
         remark.garageLocation,
+        remark.garageMapLink,
         remark.garageContactPerson,
         remark.garageContact,
     ].map((value) => String(value || '').trim()).join('|');
@@ -215,6 +223,7 @@ export async function maybeNotifyVehicleServiceScheduledWhatsApp(asset, service)
         remark.serviceEndTime,
         remark.garageName,
         remark.garageLocation,
+        remark.garageMapLink,
         remark.garageContactPerson,
         remark.garageContact,
     ].map((value) => String(value || '').trim()).join('|');
