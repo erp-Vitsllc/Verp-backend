@@ -6414,6 +6414,9 @@ export const getAssetItemDetail = async (req, res) => {
                         if (Array.isArray(remarkObj.photos)) {
                             remarkObj.photos = await signRemarkImages(remarkObj.photos);
                         }
+                        if (Array.isArray(remarkObj.supportingFiles)) {
+                            remarkObj.supportingFiles = await signRemarkImages(remarkObj.supportingFiles);
+                        }
                         service.remark = JSON.stringify(remarkObj);
                     }
                 } catch (_e) {
@@ -14339,7 +14342,7 @@ export const deleteAssetDocument = async (req, res) => {
 export const addAssetService = async (req, res) => {
     try {
         const { id } = req.params;
-        const { serviceType, date, expiryDate, currentKm, description, paidBy, value, remark, invoice, attachment, quotation2, quotation3, tireCondition, bodyWorkImages, accidentImages, serviceRequestSource, isDraft } = req.body;
+        const { serviceType, date, expiryDate, currentKm, description, paidBy, value, remark, invoice, attachment, quotation2, quotation3, tireCondition, bodyWorkImages, accidentImages, supportingFiles, serviceRequestSource, isDraft } = req.body;
 
         const asset = await AssetItem.findById(id).populate('typeId', 'name');
         if (!asset) {
@@ -14556,6 +14559,25 @@ export const addAssetService = async (req, res) => {
                 }
             }
         }
+        const supportingFileUrls = [];
+        if (Array.isArray(supportingFiles) && supportingFiles.length) {
+            for (const file of supportingFiles) {
+                if (!file?.data) continue;
+                try {
+                    const uploadResult = await uploadDocumentToS3(
+                        file.data,
+                        'asset-service-attachments',
+                        file.name || `service-supporting-${Date.now()}`
+                    );
+                    supportingFileUrls.push({
+                        url: uploadResult.publicId,
+                        name: file.name || 'Supporting file',
+                    });
+                } catch (error) {
+                    return res.status(500).json({ message: 'Failed to upload supporting files' });
+                }
+            }
+        }
         const accidentImageUrls = [];
         if (Array.isArray(accidentImages) && accidentImages.length) {
             for (const img of accidentImages) {
@@ -14609,6 +14631,9 @@ export const addAssetService = async (req, res) => {
         }
         if (accidentImageUrls.length) {
             remarkObj.accidentImages = accidentImageUrls;
+        }
+        if (supportingFileUrls.length) {
+            remarkObj.supportingFiles = supportingFileUrls;
         }
         remarkObj.requestStatus =
             isVehicleAssetForServiceGate() &&
@@ -14696,20 +14721,27 @@ export const addAssetService = async (req, res) => {
             });
         }
 
-        const isTireChangePendingCreate =
+        const isShopServicePendingCreate =
             isVehicleAssetForServiceGate() &&
-            isTireChangeServiceType(serviceType) &&
+            isVehicleServiceTabRequestType(serviceType) &&
             isDraft &&
             remarkObj.requestStatus === 'pending';
-        if (isTireChangePendingCreate) {
+        if (isShopServicePendingCreate) {
             const creatorName = await getRequesterName(req.user);
+            const creatorIsAdmin = await userIsFlowchartAdminOfficerEmployeeOnly(req).catch(() => false);
             remarkObj.requestedByName = creatorName;
+            remarkObj.createdByName = creatorName;
+            remarkObj.initiatedByName = creatorName;
+            remarkObj.initiatedAt = new Date().toISOString();
+            remarkObj.initiatedByIsAdminOfficer = creatorIsAdmin;
             newService.remark = JSON.stringify(remarkObj);
-            appendTireChangeActivity(newService, {
-                type: 'service_created',
-                byName: creatorName,
-                note: 'Tire change request created',
-            });
+            if (isTireChangeServiceType(serviceType)) {
+                appendTireChangeActivity(newService, {
+                    type: 'service_created',
+                    byName: creatorName,
+                    note: 'Tire change request created',
+                });
+            }
         }
 
         // Update asset's current kilometer if provided in service record

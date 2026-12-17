@@ -566,6 +566,8 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
                 // from GET). New uploads are appended via body.accidentImages below.
                 delete incomingRemark.accidentImages;
                 delete incomingRemark.existingAccidentImages;
+                // Signed view links must not replace the stored file keys.
+                delete incomingRemark.supportingFiles;
                 if (Array.isArray(incomingRemark.newConditionImages)) {
                     delete incomingRemark.newConditionImages;
                 }
