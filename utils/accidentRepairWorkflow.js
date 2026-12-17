@@ -430,12 +430,6 @@ export async function submitAccidentRepairGarage(asset, serviceId, serviceUpdate
         asset.markModified('services');
         await asset.save();
 
-        if (isAccidentOtherParty(remark)) {
-            await advanceAccidentRepairOtherPartyAfterSchedule(asset, serviceId, actorName);
-            if (wasRejected) await closeVehicleServiceRejectionReturnTasks(asset._id, serviceId);
-            return asset;
-        }
-
         if (String(remark.accountsApprovedAt || '').trim()) {
             const { maybeAdvanceShopToScheduledAfterGarageIfAccountsDone } = await import(
                 './vehicleShopServiceScheduled.js'
@@ -454,29 +448,6 @@ export async function submitAccidentRepairGarage(asset, serviceId, serviceUpdate
                 actorName,
             });
         }
-        return asset;
-    }
-
-    if (isAccidentOtherParty(remark)) {
-        const { snapshotActiveServiceWorkflow } = await import('./vehicleServiceWorkflowResolve.js');
-        if (!bindActive) {
-            snapshotActiveServiceWorkflow(asset);
-        }
-        asset.activeServiceWorkflow = {
-            ...(typeof wf.toObject === 'function' ? wf.toObject() : wf),
-            stage,
-            serviceRecordId: wf.serviceRecordId || serviceId,
-            serviceTypeLabel: wf.serviceTypeLabel || 'Accident Repair',
-            history: Array.isArray(wf.history) ? [...wf.history] : [],
-            garageSubmittedAt: wf.garageSubmittedAt,
-            scheduledServiceDate: wf.scheduledServiceDate || null,
-            serviceWindowEndDate: wf.serviceWindowEndDate || null,
-        };
-        asset.markModified('activeServiceWorkflow');
-        asset.markModified('services');
-        await asset.save();
-        await advanceAccidentRepairOtherPartyAfterSchedule(asset, serviceId, actorName);
-        if (wasRejected) await closeVehicleServiceRejectionReturnTasks(asset._id, serviceId);
         return asset;
     }
 
@@ -942,18 +913,9 @@ export async function completeAccidentRepairService(asset, serviceId, serviceUpd
         });
     }
 
-    const remark = parseRemark(completedService);
     const actorName = await getRequesterName(req.user);
-    const otherParty = isAccidentOtherParty(remark);
 
-    if (otherParty) {
-        await completeAccidentRepairWithoutZohoBilling(asset, serviceId, {
-            actorName,
-            wf,
-            bindActive,
-            reqUser: req.user,
-        });
-    } else {
+    {
         const { routeShopServiceToBillingAfterComplete } = await import('./vehicleShopServiceScheduled.js');
         await routeShopServiceToBillingAfterComplete(asset, serviceId, {
             serviceTypeLabel: 'Accident Repair',

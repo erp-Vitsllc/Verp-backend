@@ -1,7 +1,7 @@
 /**
  * Vehicle Damage fines for shop services (Tire / Mechanical / Body / Accident).
  *
- * Fines are created when Complete Service marks the visit complete — not after Zoho bill.
+ * Fines are created after Accounts payment and bill, when an employee is liable.
  * Payables come from HR pay split (employeeLiabilityRows) or saved billingPayables.
  *
  * - 1 payable party → individual fine
@@ -24,6 +24,7 @@ import { isCompanyFineParty } from './fineGroupClassification.js';
 
 const COMPANY_PARTY_ID = 'VEGA-HR-0000';
 const SUPPORTED_LABELS = new Set([
+    'Oil Service',
     'Tire Change',
     'Mechanical Work',
     'Body Work',
@@ -41,6 +42,31 @@ function parseRemark(service) {
 function money(value) {
     const n = Number(value);
     return Number.isFinite(n) ? n : 0;
+}
+
+/** Stop a payment that raises the employee share or does not add up to the invoice. */
+export function assertVehicleServicePaymentReady(remark = {}) {
+    const hasFinal =
+        remark.finalCompanyLiability != null ||
+        remark.finalEmployeeLiability != null ||
+        remark.finalThirdParty != null;
+    if (!hasFinal) return;
+    const company = money(remark.finalCompanyLiability);
+    const employee = money(remark.finalEmployeeLiability);
+    const third = money(remark.finalThirdParty);
+    const invoice = money(remark.invoiceAmount || remark.garageBillAmount || remark.billingTotalAmount);
+    if (!(invoice > 0)) throw new Error('Invoice amount is required.');
+    const sum = Math.round((company + employee + third) * 100) / 100;
+    const target = Math.round(invoice * 100) / 100;
+    if (Math.abs(sum - target) > 0.02) {
+        throw new Error('Company, employee, and third-party amounts must equal the invoice amount.');
+    }
+    const approved = money(remark.approvedEmployeeShare ?? remark.employeeShare ?? remark.hrReviewEmployeePay ?? 0);
+    if (employee > approved + 0.009 && !String(remark.employeeLiabilityIncreaseApprovedAt || '').trim()) {
+        throw new Error(
+            'Employee liability is above the approved share. Additional financial approval is required before payment can be finalized.',
+        );
+    }
 }
 
 function currentMonthStart() {
@@ -234,28 +260,24 @@ function resolveServiceCompletionBillingPayables(remark = {}, service = {}) {
 }
 
 async function dispatchVehicleDamageFineNotifications(created = [], reqUser = null) {
-    const reqLike = reqUser ? { user: reqUser } : null;
-    const groupEmployeeParties = [];
+    const { syncDashboardAction } = await import('./syncDashboard.js');
+    const { fineDashboardRequest, fineStillNeedsApprovalInbox } = await import('./fineStageAuth.js');
     for (const fine of created) {
-        const parties = Array.isArray(fine.assignedEmployees) ? fine.assignedEmployees : [];
-        for (const party of parties) {
-            if (!isCompanyFineParty(party)) groupEmployeeParties.push(party);
-        }
-    }
-    for (const fine of created) {
-        const parties = Array.isArray(fine.assignedEmployees) ? fine.assignedEmployees : [];
-        const employeeParties = parties.filter((p) => !isCompanyFineParty(p));
-        if (!employeeParties.length) continue;
+        const pending = (fine.workflow || []).find((step) => step.status === 'Pending');
+        if (!pending?.assignedTo || !fineStillNeedsApprovalInbox(fine)) continue;
         try {
-            await dispatchFineApprovedNotification(fine, employeeParties, reqLike, {
-                ccAssignedEmployees: groupEmployeeParties,
+            const kind = fineDashboardRequest([fine]);
+            await syncDashboardAction({
+                requestId: fine._id,
+                requestType: kind.requestType || 'Fine',
+                assignedTo: pending.assignedTo,
+                status: 'Pending',
+                requestedByName: reqUser?.name || '',
+                extra1: fine.fineType || 'Vehicle Damage',
+                extra2: `AED ${fine.fineAmount || 0}`,
             });
         } catch (err) {
-            console.error(
-                '[VehicleServiceFine] Fine approved email failed for',
-                fine.fineId,
-                err?.message || err,
-            );
+            console.error('[VehicleServiceFine] Fine approval notice failed for', fine.fineId, err?.message || err);
         }
     }
 }
@@ -346,7 +368,6 @@ async function createFineGroupForBillUnit({
 
     const isGroup = parties.length > 1;
     const baseFineId = await generateFineIdInternal();
-    const wfTarget = await resolveAutoApprovedWorkflow(hrHOD);
     const monthLabel = currentMonthLabel(monthStart);
     const now = new Date();
     const costBit = unit.costLabel ? ` — ${unit.costLabel}` : '';
@@ -435,9 +456,8 @@ async function createFineGroupForBillUnit({
         }
 
         const isCompanyParty = Boolean(party.isCompany);
-        const fineStatus =
-            isCompanyParty && !atCompletion ? 'Paid' : 'Approved';
-        const paidAmount = isCompanyParty && !atCompletion ? party.amount : 0;
+        const fineStatus = 'Pending';
+        const paidAmount = 0;
 
         const finePayload = {
             fineId: `${baseFineId}${partySuffix(i, parties.length)}`,
@@ -449,9 +469,7 @@ async function createFineGroupForBillUnit({
                     employeeName: empName,
                     daysWorked: 0,
                     individualAmount: party.amount,
-                    approvalStatus: 'Approved',
-                    approvedAt: now,
-                    approvedBy: reqUser?._id || reqUser?.id || undefined,
+                    approvalStatus: 'Pending',
                 },
             ],
             fineType: 'Vehicle Damage',
@@ -468,7 +486,6 @@ async function createFineGroupForBillUnit({
             originalPayableDuration: 1,
             description,
             awardedDate: now,
-            approvedDate: now,
             remarks: isCompanyParty
                 ? atCompletion
                     ? `${serviceTypeLabel} company liability — service completed`
@@ -491,10 +508,13 @@ async function createFineGroupForBillUnit({
             sourceOfIncome: 'Salary',
             responsibleFor: isCompanyParty ? 'Company' : 'Employee',
             createdBy: reqUser?._id || reqUser?.id,
-            submittedTo: wfTarget.submittedTo || undefined,
-            workflow: wfTarget.workflow?.length ? wfTarget.workflow : undefined,
         };
 
+        const { applyInitialFineRoute } = await import('./fineAdminCreateGate.js');
+        const routed = await applyInitialFineRoute(finePayload, { creator: reqUser });
+        if (!routed.ok) {
+            throw new Error(routed.message || 'Fine approval route is not configured.');
+        }
         const saved = await new Fine(finePayload).save();
         created.push(saved);
     }
@@ -608,6 +628,9 @@ export async function createVehicleServiceCompletionDamageFines({
         }
 
         await dispatchVehicleDamageFineNotifications(allCreated, reqUser);
+        await asset.save().catch((error) => {
+            console.error('[VehicleServiceFine] Could not store fine reference:', error?.message || error);
+        });
     }
 
     return {
@@ -618,6 +641,36 @@ export async function createVehicleServiceCompletionDamageFines({
             ? `Created ${allCreated.length} Vehicle Damage fine(s) on service completion.`
             : 'No Vehicle Damage fines created from pay split.',
     };
+}
+
+export async function submitLinkedVehicleDamageFine(req, res) {
+    try {
+        const AssetItem = (await import('../models/AssetItem.js')).default;
+        const asset = await AssetItem.findById(req.params.id);
+        if (!asset) return res.status(404).json({ message: 'Asset not found' });
+        const service = asset.services?.id?.(req.params.serviceId);
+        if (!service) return res.status(404).json({ message: 'Service not found' });
+        const result = await createVehicleServiceCompletionDamageFines({
+            asset,
+            service,
+            reqUser: req.user,
+            serviceTypeLabel: service.serviceType,
+        });
+        if (!result?.ok) {
+            return res.status(400).json({ message: result?.message || 'Could not submit the fine' });
+        }
+        const fresh = await AssetItem.findById(asset._id);
+        const remark = parseRemark(fresh?.services?.id?.(service._id) || service);
+        return res.json({
+            message: result.message,
+            fineIds: result.created?.length
+                ? result.created.map((row) => row.fineId)
+                : remark.serviceCompletionVehicleDamageFineIds || [],
+            asset: fresh,
+        });
+    } catch (error) {
+        return res.status(400).json({ message: error?.message || 'Could not submit the fine' });
+    }
 }
 
 /**

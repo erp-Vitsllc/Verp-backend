@@ -14770,18 +14770,11 @@ export const addAssetService = async (req, res) => {
             String(serviceType || '').trim() === 'Oil Service';
         if (!isDraft && !skipWorkflowForOilPending && !skipWorkflowForVehicleTabPending && !skipLegacyWorkflowForOil) {
             try {
-                if (String(serviceType || '').trim() === 'Car Wash') {
-                    await maybeStartCarWashWorkflow(asset, {
-                        serviceRecordId: lastServiceDoc._id,
-                        req,
-                    });
-                } else {
-                    await maybeStartVehicleServiceWorkflow(asset, {
-                        serviceRecordId: lastServiceDoc._id,
-                        serviceType,
-                        req,
-                    });
-                }
+                await maybeStartVehicleServiceWorkflow(asset, {
+                    serviceRecordId: lastServiceDoc._id,
+                    serviceType,
+                    req,
+                });
             } catch (wfErr) {
                 console.error('[addAssetService] Workflow start failed:', wfErr);
             }
@@ -15403,18 +15396,11 @@ export const submitAssetServiceDraft = async (req, res) => {
         await asset.save();
 
         try {
-            if (String(service.serviceType || '').trim() === 'Car Wash') {
-                await maybeStartCarWashWorkflow(asset, {
-                    serviceRecordId: service._id,
-                    req,
-                });
-            } else {
-                await maybeStartVehicleServiceWorkflow(asset, {
-                    serviceRecordId: service._id,
-                    serviceType: service.serviceType,
-                    req,
-                });
-            }
+            await maybeStartVehicleServiceWorkflow(asset, {
+                serviceRecordId: service._id,
+                serviceType: service.serviceType,
+                req,
+            });
         } catch (wfErr) {
             console.error('[submitAssetServiceRequest] Workflow start failed:', wfErr);
         }

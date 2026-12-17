@@ -857,11 +857,8 @@ export async function userMayEditOilServiceDates(reqUser, asset, serviceId) {
     }
 
     const stage = String(wf.stage || '').toLowerCase();
-    // Cash: garage opens after Accounts approves the quotation. Warranty waits out the Admin Officer gate.
     if (stage === 'pending_admin_officer') return false;
-    if (isOilServiceCashPayment(remark) && stage !== 'rejected') {
-        if (!String(remark.accountsQuoteApprovedAt || '').trim()) return false;
-    }
+    if (stage !== 'rejected' && !String(remark.accountsQuoteApprovedAt || '').trim()) return false;
     // Admin Officer may schedule/reschedule anytime until Complete Service / billed.
     if (
         stage === STAGE_COMPLETE ||
@@ -899,8 +896,6 @@ export async function userMayApproveOilAccountsQuote(reqUser, asset, serviceId) 
     const { wf } = getWorkflowContextForService(asset, serviceId);
     if (!wf) return false;
     if (!isOilServiceWorkflowRecord(wf, service)) return false;
-    if (!isOilServiceCashPayment(service)) return false;
-
     const stage = String(wf.stage || '').toLowerCase();
     // After HR, stage is scheduled_service. Also allow while still pending_hr if HR already stamped.
     const remark = parseOilServiceRemark(service);
@@ -924,11 +919,6 @@ export async function approveOilAccountsQuote(asset, serviceId, reqUser, payment
     if (!wf) throw new Error('No active oil service workflow.');
 
     const remark = parseOilServiceRemark(service);
-    // Must still be cash when Accounts opens this step (initiated as cash / HR path).
-    if (!isOilServiceCashPayment(remark)) {
-        throw new Error('Accounts quote approval only applies to cash oil services.');
-    }
-
     const stage = String(wf.stage || '').toLowerCase();
     const hrDone = Boolean(String(remark.hrScheduleApprovedAt || remark.hrPaymentApprovedAt || '').trim());
     if (stage === STAGE_PENDING_HR && !hrDone) {
@@ -1034,8 +1024,11 @@ export async function approveOilAccountsQuote(asset, serviceId, reqUser, payment
     const startD = resolveServiceStartDate(remark) || wf.scheduledServiceDate;
     const today = utcDayStart(new Date());
     const startUtc = utcDayStart(startD);
+    const scheduleAlreadySaved = Boolean(
+        String(remark.garageSubmittedByName || remark.serviceScheduleCompletedAt || '').trim(),
+    );
     let wentLive = false;
-    if (startUtc != null && today != null && today >= startUtc) {
+    if (scheduleAlreadySaved && startUtc != null && today != null && today >= startUtc) {
         const fresh = await AssetItem.findById(asset._id);
         if (fresh) {
             wentLive = await activateOilServiceOnStartDate(fresh, {
@@ -1078,12 +1071,13 @@ export async function approveOilAccountsQuote(asset, serviceId, reqUser, payment
                 detailLine: `Accounts approved quotation for ${populatedForMail?.assetId || ''}${plate ? ` (${plate})` : ''}. Status is Ready to Service until ${startLabel}, then On Service. Full service details below.`,
                 detailRows: buildOilScheduleEmailDetailRows(remark),
                 oilStage: 'ready_to_service',
+                skipEmail: true,
             });
         }
     }
 
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: !scheduleAlreadySaved }).catch((error) => {
         console.error('[OilService] Flow task handoff failed:', error?.message || error);
     });
     const { maybeNotifyVehicleServiceScheduledWhatsApp } = await import('./vehicleServiceAssigneeWhatsApp.js');
@@ -2118,7 +2112,7 @@ function oilServiceCompleteAllowed(asset, service) {
         Boolean(String(remark.garageSubmittedByName || '').trim()) ||
         Boolean(String(remark.oilServiceScheduledAt || '').trim());
     if (!scheduleSubmitted) return false;
-    if (isOilServiceCashPayment(remark) && !String(remark.accountsQuoteApprovedAt || '').trim()) {
+    if (!String(remark.accountsQuoteApprovedAt || remark.accountsApprovedAt || '').trim()) {
         return false;
     }
     return true;
@@ -2282,16 +2276,12 @@ export async function submitOilServiceDetails(asset, serviceId, serviceUpdates, 
     remark.serviceDetailsDraft = false;
     remark.oilServiceEndedAt = new Date().toISOString();
     remark.serviceCompletedByName = actorName;
-    if (isCash) {
-        remark.billingStatus = 'pending';
-    }
+    remark.billingStatus = 'pending';
 
     recordOilServiceActivity(asset, service, serviceId, {
         type: 'service_completed',
         byName: actorName,
-        note: isCash
-            ? 'Oil service ended (complete) — sent to Accounts for Zoho billing'
-            : 'Oil service completed',
+        note: 'Oil service ended — sent to Accounts for payment and bill',
     });
 
     if (bindActive) {
@@ -2320,8 +2310,8 @@ export async function submitOilServiceDetails(asset, serviceId, serviceUpdates, 
         }
     }
 
-    // --- Cash: End Service (complete) → Accounts → Zoho → billed ---
-    if (isCash) {
+    // Complete Service → Accounts payment and bill.
+    {
         wf.stage = STAGE_PENDING_ACCOUNTS;
         wf.serviceWorkCompleted = true;
         remark.workflowStage = STAGE_PENDING_ACCOUNTS;
@@ -2371,6 +2361,7 @@ export async function submitOilServiceDetails(asset, serviceId, serviceUpdates, 
             actionLabel: 'Oil service — Make Payment (Zoho)',
             detailLine,
             oilStage: 'accounts_payment',
+            skipEmail: true,
         });
 
         await sendVehicleServiceCompletedNotificationEmail({
@@ -2385,60 +2376,12 @@ export async function submitOilServiceDetails(asset, serviceId, serviceUpdates, 
         );
 
         const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: true }).catch((error) => {
             console.error('[OilService] Make Payment handoff failed:', error?.message || error);
         });
 
         return { asset: populated, zohoBillSync: null, routedTo: 'pending_accounts' };
     }
-
-    // --- Warranty: complete immediately (no Zoho) ---
-    wf.stage = STAGE_COMPLETE;
-    remark.vehicleServiceCompleted = 'live';
-    remark.vehicleServiceCompletedAt = new Date().toISOString();
-    remark.workflowStage = STAGE_COMPLETE;
-    asset.services.id(serviceId).remark = JSON.stringify(remark);
-
-    commitWorkflowContext(asset, serviceId, { wf, bindActive });
-    asset.markModified('services');
-    await asset.save();
-    try {
-        const { notifyAssignedVehicleServiceWhatsApp } = await import('./vehicleServiceAssigneeWhatsApp.js');
-        await notifyAssignedVehicleServiceWhatsApp(asset, asset.services.id(serviceId), 'completed');
-    } catch (whatsAppErr) {
-        console.error('[OilService] Warranty complete WhatsApp failed:', whatsAppErr?.message || whatsAppErr);
-    }
-
-    const populated = await AssetItem.findById(asset._id)
-        .populate({
-            path: 'assignedTo',
-            select: 'firstName lastName employeeId companyEmail workEmail personalEmail email company',
-            populate: { path: 'company', select: 'name' },
-        })
-        .lean();
-
-    const detailLine = `Oil service for ${populated?.assetId || ''} has been completed. The vehicle status has been restored.`;
-
-    await sendVehicleServiceCompletedNotificationEmail({
-        asset: populated || asset,
-        remark,
-        service: asset.services?.id?.(serviceId) || null,
-        serviceTypeLabel: 'Oil Service',
-    });
-
-    await notifyOilServiceDetailsCompleted({
-        asset: populated,
-        serviceRecordId: serviceId,
-        detailLine,
-        actionedBy: req.user?.employeeObjectId || req.user?._id || null,
-    });
-
-    const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
-        console.error('[OilService] Complete handoff failed:', error?.message || error);
-    });
-
-    return { asset: populated, zohoBillSync: null, routedTo: 'complete' };
 }
 
 /**
@@ -2574,9 +2517,6 @@ export async function advanceOilCashAfterHrApprove(asset, wf, actorName) {
     const service = asset.services?.id?.(serviceId);
     if (!service) throw new Error('Service record not found');
     const remark = parseOilServiceRemark(service);
-    if (!isOilServiceCashPayment(remark)) {
-        throw new Error('Only Cash oil services require HR schedule approval before On Service.');
-    }
     // HR then Accounts. Schedule stays closed until Accounts approves.
     wf.stage = STAGE_PENDING_ACCOUNTS;
     remark.workflowStage = STAGE_PENDING_ACCOUNTS;
@@ -2625,7 +2565,6 @@ export async function advanceOilCashAfterHrApprove(asset, wf, actorName) {
     });
 
     const scheduleRows = buildOilScheduleEmailDetailRows(remark);
-    const adminOfficer = await getDepartmentHOD('admincontroller');
 
     // Accounts: dashboard task + email with full schedule details.
     await notifyStakeholders({
@@ -2636,31 +2575,11 @@ export async function advanceOilCashAfterHrApprove(asset, wf, actorName) {
         detailLine: `HR approved the oil service for ${populated?.assetId || ''}${plate ? ` (${plate})` : ''}. Review amount/quotation and approve${startLabel ? ` (start ${startLabel})` : ''}.`,
         detailRows: scheduleRows,
         oilStage: 'accounts_quote',
+        skipEmail: true,
     });
 
-    // Admin: full-details email when HR approves (no extra dashboard spam).
-    if (adminOfficer?._id && String(adminOfficer._id) !== String(accounts._id)) {
-        const linkPath = oilServiceDetailsPath(populated._id, serviceId);
-        const adminHrCopy = vehicleServicePendingCopy(
-            'Oil Service',
-            vehicleServiceActorName(adminOfficer),
-            'Schedule',
-            { completeTrack: true },
-        );
-        await sendOilEmail({
-            recipient: adminOfficer,
-            asset: populated,
-            actionLabel: adminHrCopy.actionLabel,
-            detailLine: adminHrCopy.detailLine,
-            detailRows: scheduleRows,
-            serviceRecordId: serviceId,
-            linkPath,
-            stageLabel: adminHrCopy.stageLabel,
-        });
-    }
-
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: true }).catch((error) => {
         console.error('[OilService] Flow task handoff failed:', error?.message || error);
     });
 
@@ -2676,9 +2595,8 @@ export async function advanceOilCashAfterAccountsApprove(asset, wf, actorName) {
     const service = asset.services?.id?.(serviceId);
     if (!service) throw new Error('Service record not found');
     const remark = parseOilServiceRemark(service);
-    if (!isOilServiceCashPayment(remark)) {
-        throw new Error('Only Cash oil services create a Zoho bill on Accounts approve.');
-    }
+    const { assertVehicleServicePaymentReady } = await import('./createGarageZohoBillVehicleDamageFines.js');
+    assertVehicleServicePaymentReady(remark);
 
     seedGarageBillAttachmentFromShopInvoice(service);
 
@@ -2752,6 +2670,22 @@ export async function advanceOilCashAfterAccountsApprove(asset, wf, actorName) {
         detailLine,
         actionedBy: null,
     });
+
+    try {
+        const { createVehicleServiceCompletionDamageFines } = await import(
+            './createGarageZohoBillVehicleDamageFines.js'
+        );
+        await createVehicleServiceCompletionDamageFines({
+            asset,
+            service: asset.services.id(serviceId),
+            serviceTypeLabel: 'Oil Service',
+        });
+    } catch (fineErr) {
+        console.error(
+            '[OilService] post-payment Vehicle Damage create failed:',
+            fineErr?.message || fineErr,
+        );
+    }
 
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
     await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
@@ -2898,6 +2832,9 @@ export async function updateOilServiceDates(
         if (remarkPatch.scheduleDescription != null) {
             remark.scheduleDescription = String(remarkPatch.scheduleDescription || '').trim();
             remark.garageScheduleDescription = remark.scheduleDescription;
+        }
+        for (const key of ['garageContactPerson', 'serviceStartTime', 'serviceEndTime', 'garageMapLink', 'serviceInstructions']) {
+            if (remarkPatch[key] != null) remark[key] = String(remarkPatch[key] || '').trim();
         }
     }
 

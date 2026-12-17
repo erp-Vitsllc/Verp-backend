@@ -101,7 +101,7 @@ export async function actorMayManageCarWashRequest(reqUser, asset) {
 
 export function carWashDetailsPath(vehicleId, serviceRecordId) {
     if (!vehicleId || !serviceRecordId) return null;
-    return `/HRM/Asset/Vehicle/details/${vehicleId}?tab=service&carWashServiceId=${serviceRecordId}`;
+    return `/HRM/Asset/Vehicle/details/${vehicleId}/car-wash/${serviceRecordId}`;
 }
 
 export function carWashDashboardMeta(asset, serviceRecordId) {
@@ -264,6 +264,8 @@ export async function advanceCarWashBillingAfterAccountsApprove(asset, wf, actor
     }
 
     const remark = parseCarWashRemark(service);
+    const { assertVehicleServicePaymentReady } = await import('./createGarageZohoBillVehicleDamageFines.js');
+    assertVehicleServicePaymentReady(remark);
     const expenseAccountId = String(remark.expenseAccountId || '').trim();
     const paidThroughAccountId = String(remark.paidThroughAccountId || '').trim();
     if (!expenseAccountId || !paidThroughAccountId) {

@@ -472,14 +472,6 @@ export async function routeShopServiceToAccountsApproveAfterGarage(
             'assetId name plateEmirate plateNumber assignedTo services._id services.serviceReqNo services.serviceType services.remark',
         )
         .lean();
-    const plate = [populated?.plateEmirate, populated?.plateNumber].filter(Boolean).join(' ').trim();
-    const startLabel =
-        String(remark.serviceStartDate || remark.scheduledServiceDate || '').slice(0, 10) || '';
-    const detailLine =
-        openedBy === 'hr'
-            ? `HR approved ${serviceTypeLabel || 'service'} for ${populated?.assetId || ''}${plate ? ` (${plate})` : ''}. Review amount/quotation and approve${startLabel ? ` (start ${startLabel})` : ''}. Schedule/Reschedule may still be completed in parallel by Admin.`
-            : `${actorName || 'Admin'} submitted schedule/garage details for ${populated?.assetId || ''}${plate ? ` (${plate})` : ''}. Review amount/quotation and approve${startLabel ? ` (start ${startLabel})` : ''}.`;
-    const scheduleRows = buildShopScheduleEmailDetailRows(remark, serviceTypeLabel || 'Vehicle Service');
     const accountsCopy = await applyVehicleServiceNotificationCopy({
         recipient: accounts,
         serviceType: serviceTypeLabel || 'Service',
@@ -498,41 +490,8 @@ export async function routeShopServiceToAccountsApproveAfterGarage(
         extra3: dashboardMeta || '',
     });
 
-    await sendVehicleServiceWorkflowEmail({
-        recipient: accounts,
-        asset: populated || asset,
-        stageLabel: accountsCopy.stageLabel,
-        actionLabel: accountsCopy.actionLabel,
-        detailLine: accountsCopy.detailLine,
-        detailRows: scheduleRows,
-        serviceReqNo: resolveServiceReqNo(service, remark),
-        linkPath: linkPath || undefined,
-    }).catch((err) => {
-        console.error('[ShopService] Accounts Approve email failed:', err?.message || err);
-    });
-
-    // Oil parity: Admin FYI when Accounts is next (no extra dashboard spam).
-    const adminOfficer = await getDepartmentHOD('admincontroller');
-    if (adminOfficer?._id && String(adminOfficer._id) !== String(accounts._id)) {
-        const adminCopy = await applyVehicleServiceNotificationCopy({
-            recipient: adminOfficer,
-            serviceType: serviceTypeLabel || 'Service',
-            pendingStage: 'Schedule',
-        });
-        await sendVehicleServiceWorkflowEmail({
-            recipient: adminOfficer,
-            asset: populated || asset,
-            stageLabel: adminCopy.stageLabel,
-            actionLabel: adminCopy.actionLabel,
-            detailLine: adminCopy.detailLine,
-            detailRows: scheduleRows,
-            serviceReqNo: resolveServiceReqNo(service, remark),
-            linkPath: linkPath || undefined,
-        }).catch(() => {});
-    }
-
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: true }).catch((error) => {
         console.error('[ShopService] Flow task handoff failed:', error?.message || error);
     });
     return asset;
@@ -765,9 +724,9 @@ export async function advanceShopServiceToScheduledAfterAccountsApprove(
     // Oil parity: Accounts may approve before Schedule is complete.
     // Ready / On Service only after BOTH Accounts stamp + start/end dates.
     if (!startD || !endD) {
-        remark.workflowStage = SHOP_SERVICE_PENDING_ACCOUNTS;
+        remark.workflowStage = SHOP_SERVICE_SCHEDULED_STAGE;
         service.remark = JSON.stringify(remark);
-        wf.stage = SHOP_SERVICE_PENDING_ACCOUNTS;
+        wf.stage = SHOP_SERVICE_SCHEDULED_STAGE;
         asset.activeServiceWorkflow = wf;
         asset.markModified('activeServiceWorkflow');
         asset.markModified('services');
@@ -799,28 +758,10 @@ export async function advanceShopServiceToScheduledAfterAccountsApprove(
             });
         }
 
-        const adminOfficer = await getDepartmentHOD('admincontroller');
-        const populated = await AssetItem.findById(asset._id)
-            .populate('assignedTo', 'firstName lastName employeeId companyEmail workEmail')
-            .lean();
-        const plate = [populated?.plateEmirate, populated?.plateNumber].filter(Boolean).join(' ').trim();
-        if (adminOfficer?._id) {
-            const adminCopy = await applyVehicleServiceNotificationCopy({
-                recipient: adminOfficer,
-                serviceType: serviceTypeLabel || 'Service',
-                pendingStage: 'Schedule',
-            });
-            await refreshAdminOfficerServiceTrack({
-                asset,
-                serviceRecordId,
-                serviceType: serviceTypeLabel || 'Service',
-                pendingStage: 'Schedule',
-                sendEmail: true,
-                serviceReqNo: resolveServiceReqNo(service, remark),
-                detailLine: adminCopy.detailLine,
-                detailRows: buildShopScheduleEmailDetailRows(remark, serviceTypeLabel || 'Vehicle Service'),
-            });
-        }
+        const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+        await syncVehicleServiceFlowFromAsset(asset, serviceRecordId, { email: true }).catch((error) => {
+            console.error('[ShopService] Schedule handoff failed:', error?.message || error);
+        });
 
         return {
             asset,
@@ -1053,24 +994,6 @@ export async function routeShopServiceToBillingAfterComplete(
         });
     }
 
-    try {
-        const { createVehicleServiceCompletionDamageFines } = await import(
-            './createGarageZohoBillVehicleDamageFines.js'
-        );
-        await createVehicleServiceCompletionDamageFines({
-            asset,
-            service,
-            reqUser,
-            serviceTypeLabel,
-            appendActivity,
-        });
-    } catch (fineErr) {
-        console.error(
-            '[VehicleServiceFine] post-complete Vehicle Damage create failed:',
-            fineErr?.message || fineErr,
-        );
-    }
-
     wf.stage = SHOP_SERVICE_PENDING_BILLING;
     wf.serviceWorkCompleted = true;
     asset.activeServiceWorkflow = wf;
@@ -1131,23 +1054,8 @@ export async function routeShopServiceToBillingAfterComplete(
         extra3: withShopAccountsBillingDashboardMeta(dashboardMeta, serviceTypeLabel),
     });
 
-    // Oil parity: Accounts Make Payment email (recipient + stageLabel + detail rows).
-    const scheduleRows = buildShopScheduleEmailDetailRows(remark, serviceTypeLabel || 'Vehicle Service');
-    await sendVehicleServiceWorkflowEmail({
-        recipient: accounts,
-        asset: populated || asset,
-        stageLabel: accountsCopy.stageLabel,
-        actionLabel: accountsCopy.actionLabel,
-        detailLine: accountsCopy.detailLine,
-        detailRows: scheduleRows,
-        serviceReqNo: resolveServiceReqNo(service, remark),
-        linkPath: linkPath || undefined,
-    }).catch((err) => {
-        console.error('[ShopService] Accounts Make Payment email failed:', err?.message || err);
-    });
-
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: true }).catch((error) => {
         console.error('[ShopService] Flow task handoff failed:', error?.message || error);
     });
     return asset;
@@ -1226,6 +1134,24 @@ export async function advanceShopBillingAfterAccountsApprove(
     asset.markModified('activeServiceWorkflow');
     asset.markModified('services');
     await asset.save();
+
+    try {
+        const { createVehicleServiceCompletionDamageFines } = await import(
+            './createGarageZohoBillVehicleDamageFines.js'
+        );
+        await createVehicleServiceCompletionDamageFines({
+            asset,
+            service: asset.services.id(serviceRecordId),
+            reqUser,
+            serviceTypeLabel,
+            appendActivity,
+        });
+    } catch (fineErr) {
+        console.error(
+            '[VehicleServiceFine] post-payment Vehicle Damage create failed:',
+            fineErr?.message || fineErr,
+        );
+    }
 
     await syncDashboardAction({
         requestId: asset._id,
@@ -1309,7 +1235,7 @@ function shopMakePaymentPath(serviceType, assetId, serviceId) {
     const id = encodeURIComponent(String(assetId));
     const sid = encodeURIComponent(String(serviceId));
     if (serviceType === 'Car Wash') {
-        return `/HRM/Asset/Vehicle/details/${id}?tab=service&carWashServiceId=${sid}`;
+        return `/HRM/Asset/Vehicle/details/${id}/car-wash/${sid}`;
     }
     const slug = {
         'Tire Change': 'tire-change',

@@ -1,9 +1,6 @@
-export function serviceSkipsHrAccounts(remark = {}) {
-    const mode = String(remark?.amountMode || '').toLowerCase();
-    return mode === 'warranty'
-        || remark?.hrApprovalNotRequired === true
-        || remark?.accountsApprovalNotRequired === true
-        || String(remark?.accidentOwnerType || '').trim().toLowerCase() === 'thirdparty';
+/** Every vehicle service except Car Wash uses HR and Accounts. Car Wash never calls this. */
+export function serviceSkipsHrAccounts() {
+    return false;
 }
 
 /** Paying services open Schedule only after HR and Accounts have both approved. */

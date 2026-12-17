@@ -282,6 +282,8 @@ async function createOneGarageZohoBill({
     orgId,
     billIndex = 0,
 } = {}) {
+    const { assertVehicleServicePaymentReady } = await import('./createGarageZohoBillVehicleDamageFines.js');
+    assertVehicleServicePaymentReady(remark);
     const billSource = billRemark && typeof billRemark === 'object' ? billRemark : remark;
     const garageName = String(billSource.garageName || billSource.vendorName || remark.garageName || remark.vendorName || '').trim();
     const payableLines = resolveGarageZohoPayableLines(service, {

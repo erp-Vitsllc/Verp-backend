@@ -107,6 +107,9 @@ function vehicleServiceDetailsPath(assetId, serviceRecordId, serviceType = '') {
     if (type === 'Oil Service') {
         return `/HRM/Asset/Vehicle/details/${assetId}/oil-service/${serviceRecordId}`;
     }
+    if (type === 'Car Wash') {
+        return `/HRM/Asset/Vehicle/details/${assetId}/car-wash/${serviceRecordId}`;
+    }
     return `/HRM/Asset/Vehicle/service-requests/details/${assetId}/${serviceRecordId}`;
 }
 
@@ -1061,13 +1064,6 @@ export async function maybeStartVehicleServiceWorkflow(asset, { serviceRecordId,
 
         const serviceSub = asset.services?.id?.(serviceRecordId);
         const startRemark = parseRemarkMeta(serviceSub?.remark);
-        const accidentOtherParty =
-            String(serviceType || '').trim() === 'Accident Repair' && isAccidentOtherParty(startRemark);
-
-        if (accidentOtherParty) {
-            startRemark.hrApprovalNotRequired = true;
-            startRemark.accountsApprovalNotRequired = true;
-        }
         const creatorIsAdminOfficer = req
             ? await userIsFlowchartAdminOfficerEmployeeOnly(req).catch(() => false)
             : false;
@@ -1315,13 +1311,7 @@ async function returnWorkflowToPreviousStep(asset, { fromStage, actorName, comme
         delete remark.adminOfficerAcceptedByName;
     };
 
-    if (String(service.serviceType || '').trim() === 'Car Wash') {
-        backToInitiator();
-        remark.vehicleServiceCompleted = '';
-        delete remark.vehicleServiceCompletedAt;
-        remark.billingStatus = '';
-        remark.carWashPaymentStatus = '';
-    } else if (from === 'payment' || from === 'pending_billing' || ((from === STAGE.ACCOUNTS || from === 'pending_accounts') && workFinished)) {
+    if (from === 'payment' || from === 'pending_billing' || ((from === STAGE.ACCOUNTS || from === 'pending_accounts') && workFinished)) {
         nextStage = 'scheduled_service';
         resendStep = 'complete';
         message = 'Rejected — returned to Complete Service';
@@ -1356,25 +1346,45 @@ async function returnWorkflowToPreviousStep(asset, { fromStage, actorName, comme
             message = 'Rejected — returned to Accounts';
             clearAccountsApprovalStamps(remark);
         }
-    } else if ((from === STAGE.ACCOUNTS || from === 'pending_accounts' || from === 'accounts') && !workFinished) {
+    } else if (from === 'accounts-to-hr') {
         nextStage = STAGE.HR;
         resendStep = 'hr';
-        message = 'Rejected — returned to HR';
-        clearAccountsApprovalStamps(remark);
+        message = 'Rejected — returned to HR Approval';
         clearHrApprovalStamps(remark);
+        clearAccountsApprovalStamps(remark);
+    } else if ((from === STAGE.ACCOUNTS || from === 'pending_accounts' || from === 'accounts') && !workFinished) {
+        nextStage = 'pending_admin_officer';
+        resendStep = 'admin';
+        message = 'Rejected — returned to Vehicle Admin Review';
+        clearLaterServiceApprovals(remark);
     } else if (from === STAGE.HR || from === 'pending_hr' || from === 'hr') {
+        nextStage = 'pending_admin_officer';
+        resendStep = 'admin';
+        message = 'Rejected — returned to Vehicle Admin Review';
         clearLaterServiceApprovals(remark);
-        backToInitiator();
     } else if (from === 'pending_admin_officer' || from === 'admin') {
-        clearLaterServiceApprovals(remark);
-        backToInitiator();
+        const billing = String(remark.billingStatus || '').toLowerCase();
+        if (billing === 'billed' || billing === 'paid' || String(remark.zohoBillId || remark.zohoExpenseId || '').trim()) {
+            throw new Error('A financially completed service cannot be cancelled.');
+        }
+        nextStage = 'rejected';
+        resendStep = '';
+        message = 'Cancelled — task closed';
+        remark.requestStatus = 'cancelled';
+        remark.cancelledBy = String(actorName || '').trim();
+        remark.cancelledAt = new Date().toISOString();
+        remark.cancellationReason = String(comment || '').trim();
+        if (!remark.requestedByEmployeeId && !service.requestedBy) {
+            remark.requesterReviewRequired = true;
+        }
     } else {
         return { handled: false };
     }
 
     const reason = String(comment || '').trim();
-    remark.awaitingResend = true;
-    remark.awaitingResendStep = resendStep;
+    const cancelled = nextStage === 'rejected';
+    remark.awaitingResend = !cancelled;
+    remark.awaitingResendStep = cancelled ? '' : resendStep;
     remark.workflowReturnNote = reason;
     remark.workflowRejectedStatus = 'Rejected';
     remark.workflowRejectedBy = String(actorName || '').trim();
@@ -1393,6 +1403,15 @@ async function returnWorkflowToPreviousStep(asset, { fromStage, actorName, comme
     persistWorkflowSnapshotToServiceSubdoc(asset);
     asset.markModified('activeServiceWorkflow');
     await asset.save();
+
+    if (cancelled) {
+        try {
+            const { notifyVehicleServiceCancelled } = await import('../utils/vehicleServiceAssigneeWhatsApp.js');
+            await notifyVehicleServiceCancelled(asset, service);
+        } catch (cancelErr) {
+            console.error('[VehicleServiceWorkflow] cancellation notice failed:', cancelErr?.message || cancelErr);
+        }
+    }
 
     try {
         const { recordServiceRejectionWorkUpdate, syncVehicleServiceFlowFromAsset } = await import(
@@ -1431,8 +1450,8 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             serviceRecordId: bodyServiceRecordId,
             serviceId: bodyServiceId,
         } = req.body || {};
-        if (!['approve', 'reject', 'hold', 'unhold', 'save'].includes(action)) {
-            return res.status(400).json({ message: 'action must be approve, reject, hold, unhold, or save' });
+        if (!['approve', 'reject', 'hold', 'unhold', 'save', 'create-schedule'].includes(action)) {
+            return res.status(400).json({ message: 'action must be approve, reject, hold, unhold, save, or create-schedule' });
         }
 
         const asset = await AssetItem.findById(id).populate('assignedTo', 'firstName lastName employeeId');
@@ -1479,7 +1498,13 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
         }
 
         const stage = wf.stage;
-        if (stage === STAGE.SCHEDULED && action !== 'reject') {
+        if (
+            stage === STAGE.SCHEDULED &&
+            action !== 'reject' &&
+            action !== 'save' &&
+            action !== 'create-schedule' &&
+            req.body?.completeService !== true
+        ) {
             return res.status(400).json({
                 message:
                     'This request is in the scheduled service window. Use Extend or Mark live (POST .../service-workflow/period), not the approval endpoint.',
@@ -1557,6 +1582,13 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
         ) {
             allowed = await isUserInFlowchart(req.user, 'admincontroller').catch(() => false);
         }
+        if (
+            !allowed &&
+            (action === 'save' || action === 'create-schedule' || req.body?.completeService === true) &&
+            (stage === STAGE.SCHEDULED || stage === 'pending_admin_return')
+        ) {
+            allowed = await isUserInFlowchart(req.user, 'admincontroller').catch(() => false);
+        }
         if (!allowed) {
             return res.status(403).json({
                 message: oilCashAtPaymentStage
@@ -1591,15 +1623,12 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
         if (action === 'approve' && stage === 'pending_admin_officer') {
             const gateService = wf.serviceRecordId ? asset.services?.id?.(wf.serviceRecordId) : null;
             const gateRemark = parseRemarkMeta(gateService?.remark);
-            const gateIsSequential = gateRemark.serviceFlow === 'sequential';
-            const gateOtherParty = gateService && isAccidentOtherParty(gateRemark);
-            if (gateIsSequential && !gateOtherParty) {
+            if (true) {
                 gateRemark.adminOfficerAcceptedAt = new Date().toISOString();
                 gateRemark.adminOfficerAcceptedByName = actorName;
+                gateRemark.serviceFlow = 'sequential';
                 clearWorkflowReturnFlags(gateRemark);
-                const { serviceSkipsHrAccounts } = await import('../utils/vehicleServiceScheduleOrder.js');
-                const skipNext = serviceSkipsHrAccounts(gateRemark);
-                const nextStage = skipNext ? 'scheduled_service' : STAGE.HR;
+                const nextStage = STAGE.HR;
                 gateRemark.workflowStage = nextStage;
                 if (gateService) {
                     gateService.remark = JSON.stringify(gateRemark);
@@ -1609,7 +1638,7 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 await pushWorkflowHistory(asset, {
                     stage: 'pending_admin_officer',
                     action: 'approve',
-                    note: comment || (skipNext ? 'Admin Officer accepted — Schedule is open' : 'Admin Officer accepted — sent to HR'),
+                    note: comment || 'Vehicle Admin Review submitted — sent to HR Approval',
                     byName: actorName,
                     bySignatureUrl: actorSignatureUrl,
                 });
@@ -1627,9 +1656,7 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                     'firstName lastName employeeId',
                 );
                 return res.json({
-                    message: skipNext
-                        ? 'Accepted — Schedule is open'
-                        : 'Accepted — sent to HR Approval',
+                    message: 'Submitted — sent to HR Approval',
                     asset: gateFresh,
                 });
             }
@@ -1806,10 +1833,100 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
 
         const serviceSubCarWash = wf.serviceRecordId ? asset.services?.id?.(wf.serviceRecordId) : null;
         const isCarWashWf = isCarWashServiceRecord(serviceSubCarWash, wf);
+        const carWashRemark = parseRemarkMeta(serviceSubCarWash?.remark);
+        const carWashWorkFinished =
+            String(carWashRemark.vehicleServiceCompleted || '').toLowerCase() === 'live' ||
+            Boolean(String(carWashRemark.vehicleServiceCompletedAt || '').trim());
+
+        if (action === 'create-schedule' && isCarWashWf) {
+            if (serviceUpdates && wf.serviceRecordId) {
+                await mergeWorkflowServiceRecord(asset, wf.serviceRecordId, serviceUpdates);
+            }
+            const scheduled = asset.services?.id?.(wf.serviceRecordId);
+            const scheduledRemark = parseRemarkMeta(scheduled?.remark);
+            const actor = actorName;
+            scheduledRemark.garageSubmittedByName = actor;
+            scheduledRemark.garageSubmittedAt = new Date().toISOString();
+            scheduledRemark.serviceScheduleCompletedAt = scheduledRemark.garageSubmittedAt;
+            scheduledRemark.workflowStage = 'scheduled_service';
+            scheduled.remark = JSON.stringify(scheduledRemark);
+            wf.stage = 'scheduled_service';
+            wf.garageSubmittedAt = scheduledRemark.garageSubmittedAt;
+            asset.markModified('services');
+            asset.markModified('activeServiceWorkflow');
+            await asset.save();
+            try {
+                const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+                await syncVehicleServiceFlowFromAsset(asset, wf.serviceRecordId, { email: false });
+            } catch (flowErr) {
+                console.error('[CarWash] schedule handoff failed:', flowErr?.message || flowErr);
+            }
+            try {
+                const { maybeNotifyVehicleServiceScheduledWhatsApp } = await import('../utils/vehicleServiceAssigneeWhatsApp.js');
+                await maybeNotifyVehicleServiceScheduledWhatsApp(asset, asset.services.id(wf.serviceRecordId));
+            } catch (waErr) {
+                console.error('[CarWash] schedule WhatsApp failed:', waErr?.message || waErr);
+            }
+            const scheduledFresh = await AssetItem.findById(asset._id).populate('assignedTo', 'firstName lastName employeeId');
+            return res.json({ message: 'Service scheduled', asset: scheduledFresh });
+        }
+        if (action === 'create-schedule') {
+            return res.status(400).json({ message: 'Use the schedule form for this service type.' });
+        }
+
+        if (action === 'approve' && isCarWashWf && req.body?.completeService === true && (stage === STAGE.SCHEDULED || stage === 'pending_admin_return')) {
+            const doneRemark = parseRemarkMeta(serviceSubCarWash?.remark);
+            if (!doneRemark.returnDate || !doneRemark.handOverDate) {
+                return res.status(400).json({ message: 'Return date and handover date are required.' });
+            }
+            doneRemark.vehicleServiceCompleted = 'live';
+            doneRemark.vehicleServiceCompletedAt = new Date().toISOString();
+            doneRemark.workflowStage = 'pending_billing';
+            doneRemark.serviceCompletedByName = actorName;
+            serviceSubCarWash.remark = JSON.stringify(doneRemark);
+            wf.stage = 'pending_billing';
+            asset.markModified('services');
+            asset.markModified('activeServiceWorkflow');
+            await asset.save();
+            try {
+                const { notifyAssignedVehicleServiceWhatsApp } = await import('../utils/vehicleServiceAssigneeWhatsApp.js');
+                await notifyAssignedVehicleServiceWhatsApp(asset, asset.services.id(wf.serviceRecordId), 'completed');
+            } catch (waErr) {
+                console.error('[CarWash] completion WhatsApp failed:', waErr?.message || waErr);
+            }
+            try {
+                const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+                await syncVehicleServiceFlowFromAsset(asset, wf.serviceRecordId, { email: true });
+            } catch (flowErr) {
+                console.error('[CarWash] completion handoff failed:', flowErr?.message || flowErr);
+            }
+            const completedFresh = await AssetItem.findById(asset._id).populate('assignedTo', 'firstName lastName employeeId');
+            return res.json({ message: 'Service completed — payment is pending with Accounts.', asset: completedFresh });
+        }
+
+        if (action === 'approve' && isCarWashWf && stage === STAGE.ACCOUNTS && !carWashWorkFinished) {
+            carWashRemark.accountsApprovedAt = new Date().toISOString();
+            carWashRemark.accountsApprovedByName = actorName;
+            carWashRemark.workflowStage = 'scheduled_service';
+            serviceSubCarWash.remark = JSON.stringify(carWashRemark);
+            wf.stage = 'scheduled_service';
+            asset.markModified('services');
+            asset.markModified('activeServiceWorkflow');
+            await asset.save();
+            try {
+                const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+                await syncVehicleServiceFlowFromAsset(asset, wf.serviceRecordId, { email: true });
+            } catch (flowErr) {
+                console.error('[CarWash] accounts handoff failed:', flowErr?.message || flowErr);
+            }
+            const quoteFresh = await AssetItem.findById(asset._id).populate('assignedTo', 'firstName lastName employeeId');
+            return res.json({ message: 'Accounts approved — service scheduling is open.', asset: quoteFresh });
+        }
+
         if (
             action === 'approve' &&
             isCarWashWf &&
-            (stage === STAGE.ACCOUNTS || stage === 'pending_billing')
+            stage === 'pending_billing'
         ) {
             const validatedAmount = Number(serviceSubCarWash?.value);
             if (!Number.isFinite(validatedAmount) || validatedAmount <= 0) {
@@ -1926,6 +2043,9 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                     return res.json({ message: returned.message, asset: returnedFresh });
                 }
             } catch (returnErr) {
+                if (/cannot be cancelled/i.test(String(returnErr?.message || ''))) {
+                    return res.status(400).json({ message: returnErr.message });
+                }
                 console.error('[VehicleServiceWorkflow] return to previous step failed:', returnErr);
             }
             if (assignee?._id) {
@@ -2038,7 +2158,7 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
         const oilCashPayment = oilServiceType && isOilServiceCashPayment(serviceSubForOil || parseOilServiceRemark(serviceSubForOil));
 
         // Cash oil: End Service → HR → Accounts → Zoho (do not jump to complete).
-        if (action === 'approve' && oilCashPayment && stage === STAGE.HR) {
+        if (action === 'approve' && oilServiceType && stage === STAGE.HR) {
             persistWorkflowSnapshotToServiceSubdoc(asset);
             await advanceOilCashAfterHrApprove(asset, asset.activeServiceWorkflow, actorName);
             const oilHrFresh = await AssetItem.findById(asset._id).populate(
@@ -2051,7 +2171,23 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             });
         }
 
-        if (action === 'approve' && oilCashPayment && stage === STAGE.ACCOUNTS) {
+        if (action === 'approve' && oilServiceType && stage === STAGE.ACCOUNTS) {
+            const oilPayRemark = parseRemarkMeta(serviceSubForOil?.remark);
+            const oilWorkFinished =
+                String(oilPayRemark.vehicleServiceCompleted || '').toLowerCase() === 'live' ||
+                Boolean(String(oilPayRemark.vehicleServiceCompletedAt || oilPayRemark.oilServiceEndedAt || '').trim());
+            if (!oilWorkFinished) {
+                const { approveOilAccountsQuote } = await import('../utils/oilServiceWorkflow.js');
+                await approveOilAccountsQuote(asset, wf.serviceRecordId, req.user, {});
+                const oilQuoteFresh = await AssetItem.findById(asset._id).populate(
+                    'assignedTo',
+                    'firstName lastName employeeId',
+                );
+                return res.json({
+                    message: 'Accounts approved — service scheduling is open.',
+                    asset: oilQuoteFresh,
+                });
+            }
             persistWorkflowSnapshotToServiceSubdoc(asset);
             const oilAccResult = await advanceOilCashAfterAccountsApprove(
                 asset,
@@ -2077,7 +2213,8 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             oilServiceType &&
             oilServiceManager &&
             [STAGE.HR, STAGE.ACCOUNTS, STAGE.ADMIN].includes(stage) &&
-            !oilCashPayment
+            !oilCashPayment &&
+            parseRemarkMeta(serviceSubForOil?.remark).legacyOilManagerComplete === true
         ) {
             const meta = parseRemarkMeta(serviceSubForOil?.remark);
             const handOverRaw = meta.handOverDate;
@@ -2318,11 +2455,6 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
         if (action === 'approve' && isAccWf) {
             const accSvc = asset.services?.id?.(asset.activeServiceWorkflow?.serviceRecordId);
             const accRemark = parseRemarkMeta(accSvc?.remark);
-            if (isAccidentOtherParty(accRemark)) {
-                return res.status(400).json({
-                    message: 'HR and Accounts approval are not required for other party damage.',
-                });
-            }
             const accHrAlreadyDone = Boolean(
                 String(accRemark.hrOnServiceApprovedAt || accRemark.hrApprovedAt || '').trim(),
             );

@@ -375,7 +375,7 @@ export function vehicleServiceDetailsPath(assetId, serviceRecordId, serviceType)
     if (type === 'Body Work') return `${base}/body-work/${serviceRecordId}`;
     if (type === 'Accident Repair') return `${base}/accident-repair/${serviceRecordId}`;
     if (type === 'Oil Service') return `${base}/oil-service/${serviceRecordId}`;
-    if (type === 'Car Wash') return `${base}?tab=service&carWashServiceId=${serviceRecordId}`;
+    if (type === 'Car Wash') return `${base}/car-wash/${serviceRecordId}`;
     return `/HRM/Asset/Vehicle/service-requests/details/${assetId}/${serviceRecordId}`;
 }
 

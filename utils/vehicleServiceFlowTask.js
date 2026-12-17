@@ -3,7 +3,7 @@ import DashboardAction from '../models/DashboardAction.js';
 import EmployeeBasic from '../models/EmployeeBasic.js';
 import TaskManagerTask from '../models/TaskManagerTask.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
-import { sendVehicleServiceWorkflowEmail } from './sendVehicleServiceWorkflowEmail.js';
+import { sendVehicleServiceWorkflowEmail, buildVehicleServiceStepMail } from './sendVehicleServiceWorkflowEmail.js';
 import { finishWorkflowTasksForActions, pushTaskHistory, createdHistoryEntry, pushHandoffHistory } from './employeeWorkflowTask.js';
 import {
     closeAdminOfficerServiceTrackNotification,
@@ -145,7 +145,7 @@ export function vehicleServiceStepDepartment(stage) {
 
 const FLOW_ROLE_LABEL = {
     initiate: 'Initiate Service',
-    admin: 'Admin Officer Approval',
+    admin: 'Vehicle Admin Review',
     hr: 'HR Approval',
     accounts: 'Accounts Approve',
     schedule: 'Schedule',
@@ -343,6 +343,46 @@ async function dismissRows(ids, comment, extra = {}) {
     );
 }
 
+async function emailPeopleOnce(asset, service, remark, { stampKey, subject, paragraphs, detailRows = [] }) {
+    if (!stampKey || remark?.[stampKey]) return;
+    const people = [];
+    for (const department of ['hr', 'accounts', 'admincontroller']) {
+        const person = await getDepartmentHOD(department);
+        if (person?._id) people.push(person);
+    }
+    const requester = await creatorEmployeeFromService(service);
+    if (requester?._id) people.push(requester);
+    const seen = new Set();
+    const linkPath = vehicleServiceDetailsPath(asset._id, service._id, service.serviceType);
+    for (const person of people) {
+        const id = String(person._id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        await sendVehicleServiceWorkflowEmail({
+            recipient: person,
+            asset,
+            stageLabel: subject,
+            actionLabel: subject,
+            detailLine: paragraphs?.[1] || subject,
+            detailRows,
+            linkPath,
+            serviceReqNo: service?.serviceReqNo || '',
+            subject,
+            paragraphs,
+        });
+    }
+    const stored = parseRemark(service);
+    stored[stampKey] = new Date().toISOString();
+    if (remark) remark[stampKey] = stored[stampKey];
+    service.remark = JSON.stringify(stored);
+    asset.markModified?.('services');
+    if (typeof asset.save === 'function') {
+        await asset.save().catch((error) => {
+            console.error('[VehicleService] Could not store mail stamp:', error?.message || error);
+        });
+    }
+}
+
 /**
  * One Task Manager workflow task per service.
  * Requester and task number stay. The assignee, the actionable notification,
@@ -361,11 +401,14 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
 
     if (!holder?.assignee?._id || holder.role === 'done') {
         if (holder?.role === 'done') {
+            const cancelled = ['cancelled', 'canceled'].includes(String(holder.remark?.requestStatus || '').toLowerCase());
             const rows = await actionsForService(asset._id, serviceKey);
             const openIds = rows
                 .filter((row) => ['Pending', 'On Hold'].includes(String(row.status || '')))
                 .map((row) => row._id);
-            await dismissRows(openIds, 'Service finished', { extra2: 'Completed' });
+            await dismissRows(openIds, cancelled ? 'Service cancelled' : 'Service finished', {
+                extra2: cancelled ? 'Cancelled' : 'Completed',
+            });
             if (holder.serviceType !== 'Car Wash') {
                 await closeAdminOfficerServiceTrackNotification({
                     assetId: asset._id,
@@ -377,24 +420,37 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
             }
             const ids = rows.map((row) => row._id);
             await finishWorkflowTasksForActions(ids, {
-                taskStatus: 'Completed',
-                event: 'Completed',
-                detail: 'The service workflow is finished.',
+                taskStatus: cancelled ? 'Cancelled' : 'Completed',
+                event: cancelled ? 'Cancelled' : 'Completed',
+                detail: cancelled ? 'The service was cancelled.' : 'The service workflow is finished.',
                 actorName: 'Workflow',
             });
             const finishedTasks = ids.length
                 ? await TaskManagerTask.find({ sourceDashboardActionId: { $in: ids } }).sort({ createdAt: 1 })
                 : [];
             const primary = finishedTasks[0] || null;
-            if (primary && primary.status !== 'Completed') {
-                primary.status = 'Completed';
+            if (primary && !['Completed', 'Cancelled', 'Rejected'].includes(String(primary.status || ''))) {
+                primary.status = cancelled ? 'Cancelled' : 'Completed';
                 pushTaskHistory(primary, {
-                    event: 'Completed',
-                    detail: 'The service workflow is finished.',
+                    event: cancelled ? 'Cancelled' : 'Completed',
+                    detail: cancelled ? 'The service was cancelled.' : 'The service workflow is finished.',
                     actorName: 'Workflow',
                     createdAt: new Date(),
                 });
                 await primary.save();
+            }
+            if (email && openIds.length && !cancelled) {
+                const vehicle = asset?.name || 'Vehicle';
+                const vsr = service?.serviceReqNo || '';
+                await emailPeopleOnce(asset, service, holder.remark, {
+                    stampKey: 'closureNotifiedAt',
+                    subject: `Vehicle Service Closed – ${vehicle} – ${vsr}`,
+                    paragraphs: [
+                        'Dear team,',
+                        `Vehicle service ${vsr} for ${vehicle} is financially closed. The task is closed and the record is locked.`,
+                        'Regards, VERP – Vehicle Management System',
+                    ],
+                });
             }
         } else {
             console.warn(`[VehicleService] No employee for ${holder?.role || 'unknown'} on service ${serviceKey}`);
@@ -410,6 +466,10 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
         personName(holder.assignee) || 'you',
         holder.stageLabel,
     );
+    const vehicleTitle = String(asset?.name || asset?.assetId || 'Vehicle').trim();
+    const serviceNo = String(service?.serviceReqNo || '').trim();
+    const taskTitle = [vehicleTitle, holder.serviceType, serviceNo].filter(Boolean).join(' – ');
+    copy.extra1 = taskTitle;
     if (holder.role === 'initiate') {
         copy.extra2 = 'Complete the service details and submit the request.';
         copy.detailLine = copy.extra2;
@@ -463,8 +523,8 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
             sourceDashboardActionId: flow._id,
             taskType: 'Workflow Task',
             priority: 'Medium',
-            taskName: copy.extra1 || 'Vehicle Service Request',
-            description: copy.extra2 || '',
+            taskName: taskTitle || copy.extra1 || 'Vehicle Service Request',
+            description: taskDescription(asset, service, holder),
             assignee: holder.assignee._id,
             assigneeEmpId: holder.assignee.employeeId || '',
             assigneeName,
@@ -481,9 +541,11 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
         if (assigneeName) task.assigneeName = assigneeName;
         task.status = 'Pending';
         task.taskType = 'Workflow Task';
-        if (copy.extra1) task.taskName = copy.extra1;
-        if (copy.extra2) task.description = copy.extra2;
-        if (requesterName) task.requestedByName = requesterName;
+        task.taskName = taskTitle || task.taskName;
+        task.description = taskDescription(asset, service, holder);
+        const originalRequester = requesterNameFromService(service);
+        if (originalRequester) task.requestedByName = originalRequester;
+        else if (!task.requestedByName && requesterName) task.requestedByName = requesterName;
         const carriedNumber = parseTaskNumber(task.taskNumber)
             ? String(task.taskNumber).trim()
             : savedNumber;
@@ -577,19 +639,63 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
             const resolved = await resolveEmployeeEmailWithReporteeLoaded(admin);
             if (resolved?.email) cc = [resolved.email];
         }
+        const mail = buildVehicleServiceStepMail({
+            role: holder.role,
+            asset,
+            service,
+            remark: holder.remark || {},
+            requesterName,
+            assigneeName,
+        });
         await sendVehicleServiceWorkflowEmail({
             recipient: holder.assignee,
             asset,
             stageLabel: copy.stageLabel,
-            actionLabel: copy.actionLabel,
+            actionLabel: mail.subject,
             detailLine: copy.detailLine,
             detailRows,
             linkPath,
             serviceReqNo: service.serviceReqNo || '',
             cc,
+            subject: mail.subject,
+            paragraphs: mail.paragraphs,
         }).catch((error) => {
             console.error('[VehicleService] Flow task email failed:', error?.message || error);
         });
+        if (holder.role === 'payment') {
+            const vehicle = asset?.name || 'Vehicle';
+            const plate = [asset?.plateEmirate, asset?.plateNumber].filter(Boolean).join(' ').trim();
+            const vsr = service?.serviceReqNo || '';
+            const remark = holder.remark || {};
+            await emailPeopleOnce(asset, service, remark, {
+                stampKey: 'completionStakeholderEmailAt',
+                subject: `Vehicle Service Completed – ${vehicle} – ${vsr}`,
+                paragraphs: [
+                    'Dear All,',
+                    'The following vehicle service has been completed successfully.',
+                    `Vehicle Name: ${vehicle}`,
+                    `Vehicle Number: ${plate}`,
+                    `Asset Number: ${asset?.assetId || ''}`,
+                    `Service Number: ${vsr}`,
+                    `Service Type: ${holder.serviceType || ''}`,
+                    `Requested By: ${requesterName}`,
+                    `Vehicle Driven By: ${remark.vehicleDrivenByName || ''}`,
+                    `Garage Name: ${remark.garageName || ''}`,
+                    `Actual Service Cost: AED ${remark.actualServiceCost || remark.garageBillAmount || ''}`,
+                    `Service Remarks: ${remark.serviceCompletionRemarks || remark.completionRemarks || ''}`,
+                    'Current Status: Service Completed – Payment Pending',
+                    'Regards, VERP – Vehicle Management System',
+                ],
+                detailRows: [
+                    { label: 'Service Initiated', value: requesterName },
+                    { label: 'Admin Review', value: remark.adminOfficerAcceptedByName || remark.reviewedByName || '' },
+                    { label: 'HR Approval', value: remark.hrApprovedByName || '' },
+                    { label: 'Accounts Approval', value: remark.accountsApprovedByName || '' },
+                    { label: 'Service Scheduled', value: remark.garageSubmittedByName || '' },
+                    { label: 'Service Completed', value: remark.serviceCompletedByName || '' },
+                ].filter((row) => row.value),
+            });
+        }
     }
 
     return {
@@ -871,6 +977,19 @@ export async function repairOpenVehicleServiceFlowTasks() {
         }
     }
     return repaired;
+}
+
+function taskDescription(asset, service, holder) {
+    const remark = holder?.remark || {};
+    const plate = [asset?.plateEmirate, asset?.plateNumber].filter(Boolean).join(' ').trim();
+    const problem = String(remark.problemDescription || remark.serviceIssue || service?.description || '').trim();
+    return [
+        `Stage: ${holder?.stageLabel || ''}`,
+        service?.serviceReqNo ? `Service number: ${service.serviceReqNo}` : '',
+        asset?.assetId ? `Asset number: ${asset.assetId}` : '',
+        plate ? `Vehicle number: ${plate}` : '',
+        problem ? `Problem: ${problem}` : '',
+    ].filter(Boolean).join('\n');
 }
 
 function serviceEmailRows(holder, service) {

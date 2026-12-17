@@ -249,7 +249,7 @@ function vehicleServicePath(vehicleId, serviceId, serviceType, stored, focus) {
         return focusKey ? `${built}?focus=${encodeURIComponent(focusKey)}` : built;
     }
     if (type === "car wash") {
-        return `${base}?tab=service&carWashServiceId=${encodeURIComponent(service)}`;
+        return `${base}/car-wash/${encodeURIComponent(service)}`;
     }
     if (stored && stored.includes(`/service-requests/details/${vehicle}/${service}`)) return stored;
     if (type) return `/HRM/Asset/Vehicle/service-requests/details/${vehicle}/${service}`;

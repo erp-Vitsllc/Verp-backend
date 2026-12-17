@@ -71,6 +71,7 @@ async function deliver(kind, employee, phone, bodyParams) {
             template: templateName,
             messageId: result?.messageId || '',
             error: ok ? '' : (result?.error || 'not sent'),
+            status: ok ? 'accepted' : 'failed',
         };
     } catch (error) {
         console.error(`[VehicleServiceWhatsApp] ${kind} failed:`, error?.message || error);
@@ -88,8 +89,7 @@ async function deliver(kind, employee, phone, bodyParams) {
 export async function notifyAssignedVehicleServiceWhatsApp(asset, service, event) {
     if (!asset || !service || typeof asset.save !== 'function') return;
     if (event === 'created') return;
-    if (event !== 'scheduled' && event !== 'completed') return;
-    if (String(service?.serviceType || '').trim() === 'Car Wash') return;
+    if (event !== 'scheduled' && event !== 'completed' && event !== 'cancelled') return;
 
     const remark = parseRemark(service);
     const employee = await assignedEmployee(asset);
@@ -129,27 +129,66 @@ export async function notifyAssignedVehicleServiceWhatsApp(asset, service, event
             template: result.template,
             messageId: result.messageId,
             ok: result.ok,
-            status: result.ok ? 'sent' : 'failed',
+            status: result.ok ? 'accepted' : 'failed',
+            intendedMessage: bodyParams.filter(Boolean).join(' | '),
             error: result.error,
         });
         if (result.ok) remark[stampKey] = new Date().toISOString();
         changed = true;
     };
 
+    const employeeName = [employee?.firstName, employee?.lastName].filter(Boolean).join(' ').trim() || 'Employee';
+    const serviceNo = String(service.serviceReqNo || '').trim();
+    const start = [remark.serviceStartDate, remark.serviceStartTime].filter(Boolean).join(' ');
+    const end = [remark.serviceEndDate, remark.serviceEndTime].filter(Boolean).join(' ');
+    const scheduleText = [
+        `Dear ${employeeName}, your assigned vehicle has been scheduled for service.`,
+        `Vehicle: ${label}`,
+        `Service: ${serviceType} ${serviceNo}`,
+        `Garage: ${remark.garageName || ''}`,
+        `Location: ${remark.garageLocation || remark.garageMapLink || ''}`,
+        `Contact: ${remark.garageContactPerson || ''} ${remark.garageContact || ''}`,
+        `Start: ${start}`,
+        `Expected completion: ${end}`,
+        remark.serviceInstructions || remark.scheduleDescription || '',
+    ].filter(Boolean).join(' ');
+    const fingerprint = [
+        remark.serviceStartDate,
+        remark.serviceStartTime,
+        remark.serviceEndDate,
+        remark.serviceEndTime,
+        remark.garageName,
+        remark.garageLocation,
+        remark.garageContactPerson,
+        remark.garageContact,
+    ].map((value) => String(value || '').trim()).join('|');
+
     if (event === 'scheduled') {
+        if (remark.whatsAppScheduleNotifiedAt && remark.whatsAppScheduleFingerprint === fingerprint) return;
+        if (remark.whatsAppScheduleFingerprint && remark.whatsAppScheduleFingerprint !== fingerprint) {
+            delete remark.whatsAppScheduleNotifiedAt;
+        }
         await sendKind(
             'scheduled',
             'whatsAppScheduleNotifiedAt',
             'whatsAppScheduleMissingNumber',
-            [label, `${serviceType} service started`],
+            [scheduleText, `${serviceType} ${serviceNo}`.trim()],
         );
+        if (remark.whatsAppScheduleNotifiedAt) remark.whatsAppScheduleFingerprint = fingerprint;
     }
     if (event === 'completed') {
+        const completionText = [
+            `Dear ${employeeName}, the ${serviceType} for your assigned vehicle ${label} has been completed.`,
+            serviceNo ? `Service Number: ${serviceNo}` : '',
+            completedOn ? `Completion Date: ${completedOn}` : '',
+            remark.handOverDate ? `Vehicle Handover Date: ${remark.handOverDate}` : '',
+            detail || '',
+        ].filter(Boolean).join(' ');
         await sendKind(
             'completed',
             'whatsAppCompletedNotifiedAt',
             'whatsAppCompletedMissingNumber',
-            [label, completionLine(remark, serviceType), completedOn || serviceType, detail || serviceType],
+            [label, completionText, completedOn || serviceType, detail || serviceType],
         );
     }
 
@@ -168,9 +207,18 @@ export async function notifyAssignedVehicleServiceWhatsApp(asset, service, event
  */
 export async function maybeNotifyVehicleServiceScheduledWhatsApp(asset, service) {
     if (!asset || !service || typeof asset.save !== 'function') return;
-    if (String(service?.serviceType || '').trim() === 'Car Wash') return;
     const remark = parseRemark(service);
-    if (remark.whatsAppScheduleNotifiedAt) return;
+    const fingerprint = [
+        remark.serviceStartDate,
+        remark.serviceStartTime,
+        remark.serviceEndDate,
+        remark.serviceEndTime,
+        remark.garageName,
+        remark.garageLocation,
+        remark.garageContactPerson,
+        remark.garageContact,
+    ].map((value) => String(value || '').trim()).join('|');
+    if (remark.whatsAppScheduleNotifiedAt && remark.whatsAppScheduleFingerprint === fingerprint) return;
     const finished = String(remark.vehicleServiceCompleted || '').toLowerCase() === 'live'
         || Boolean(String(remark.vehicleServiceCompletedAt || remark.oilServiceEndedAt || '').trim());
     if (finished) return;
@@ -179,4 +227,69 @@ export async function maybeNotifyVehicleServiceScheduledWhatsApp(asset, service)
     const { scheduleBeforeApprovalMessage } = await import('./vehicleServiceScheduleOrder.js');
     if (scheduleBeforeApprovalMessage(remark)) return;
     await notifyAssignedVehicleServiceWhatsApp(asset, service, 'scheduled');
+}
+
+/** Email and WhatsApp the original requester when a service is cancelled. */
+export async function notifyVehicleServiceCancelled(asset, service) {
+    if (!asset || !service) return;
+    const remark = parseRemark(service);
+    if (remark.cancellationNotifiedAt) return;
+    const requesterId = remark.requestedByEmployeeId || service.requestedBy || null;
+    const employee = requesterId
+        ? await EmployeeBasic.findById(requesterId)
+            .select('firstName lastName employeeId companyEmail workEmail personalEmail email')
+            .lean()
+        : null;
+    const name = [employee?.firstName, employee?.lastName].filter(Boolean).join(' ').trim() || remark.requestedByName || '';
+    const plate = [asset?.plateEmirate, asset?.plateNumber].filter(Boolean).join(' ').trim();
+    const vehicle = String(asset?.name || 'Vehicle').trim();
+    const serviceNo = String(service.serviceReqNo || '').trim();
+    const reason = String(remark.cancellationReason || remark.workflowReturnNote || '').trim();
+    const message = `Dear ${name}, your vehicle service request for ${vehicle} – ${plate}, Service No. ${serviceNo}, has been cancelled. Reason: ${reason} VERP – Vehicle Management`;
+    if (!employee) {
+        remark.requesterReviewRequired = true;
+        service.remark = JSON.stringify(remark);
+        asset.markModified?.('services');
+        if (typeof asset.save === 'function') await asset.save().catch(() => {});
+        return;
+    }
+    try {
+        const { sendVehicleServiceWorkflowEmail } = await import('./sendVehicleServiceWorkflowEmail.js');
+        const { vehicleServiceDetailsPath } = await import('./vehicleServiceAdminOfficerNotification.js');
+        await sendVehicleServiceWorkflowEmail({
+            recipient: employee,
+            asset,
+            stageLabel: 'Cancelled',
+            actionLabel: 'Vehicle service cancelled',
+            detailLine: message,
+            subject: `Vehicle Service Cancelled – ${vehicle} – ${serviceNo}`,
+            paragraphs: [
+                `Dear ${name},`,
+                `Your vehicle service request for ${vehicle} – ${plate}, Service No. ${serviceNo}, has been cancelled.`,
+                `Reason: ${reason}`,
+            ],
+            serviceReqNo: serviceNo,
+            linkPath: vehicleServiceDetailsPath(asset._id, service._id, service.serviceType),
+        });
+    } catch (error) {
+        console.error('[VehicleServiceWhatsApp] cancellation email failed:', error?.message || error);
+    }
+    const phone = await whatsAppPhone(employee);
+    if (phone) {
+        const result = await deliver('cancelled', employee, phone, [message, reason || 'Cancelled']);
+        remember(remark, {
+            kind: 'cancelled',
+            at: new Date().toISOString(),
+            employeeId: employee.employeeId || '',
+            phone,
+            ok: result.ok,
+            status: result.ok ? 'accepted' : 'failed',
+            intendedMessage: message,
+            error: result.error,
+        });
+    }
+    remark.cancellationNotifiedAt = new Date().toISOString();
+    service.remark = JSON.stringify(remark);
+    asset.markModified?.('services');
+    if (typeof asset.save === 'function') await asset.save().catch(() => {});
 }
