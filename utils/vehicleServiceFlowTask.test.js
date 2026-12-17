@@ -32,6 +32,13 @@ test("each workflow stage maps to the employee who must act", () => {
     assert.equal(decideVehicleServiceFlowRole(submitted, {}), "admin");
     assert.equal(decideVehicleServiceFlowRole({ oilServiceInitiatedAt: "2026-12-16T00:00:00.000Z" }, {}), "admin");
     assert.equal(decideVehicleServiceFlowRole(submitted, { stage: "pending_admin_officer" }), "admin");
+    assert.equal(
+        decideVehicleServiceFlowRole(
+            { ...submitted, submittedByIsAdminOfficer: true },
+            { stage: "pending_admin_officer" },
+        ),
+        "hr",
+    );
     assert.equal(decideVehicleServiceFlowRole(submitted, { stage: "pending_hr" }), "hr");
     assert.equal(decideVehicleServiceFlowRole(submitted, { stage: "pending_accounts" }), "accounts");
     assert.equal(decideVehicleServiceFlowRole(submitted, { stage: "scheduled_service" }), "schedule");

@@ -1,0 +1,34 @@
+function text(value) {
+    return String(value || '').trim();
+}
+
+/**
+ * Initiated = the person who clicked Initiate.
+ * Created = the person who entered the details on the initiate page and sent.
+ * When that person is the Vehicle Admin, the send is the approval.
+ */
+export function adminEnteredTheServiceDetails(remark = {}) {
+    if (remark.awaitingResend) return false;
+    if (remark.detailsEnteredByIsAdminOfficer === true || remark.submittedByIsAdminOfficer === true) return true;
+    const initiator = text(remark.initiatedByName || remark.requestedByName).toLowerCase();
+    const sender = text(remark.detailsEnteredByName || remark.submittedByName).toLowerCase();
+    if (remark.initiatedByAdminOfficer === true && (!sender || sender === initiator)) return true;
+    return false;
+}
+
+export function serviceStartLines(remark = {}) {
+    const initiator = text(remark.initiatedByName || remark.requestedByName || remark.createdByName) || 'Employee';
+    const creator = text(remark.detailsEnteredByName || remark.submittedByName || remark.createdByName) || initiator;
+    const same = initiator.toLowerCase() === creator.toLowerCase();
+    const adminCreated = adminEnteredTheServiceDetails({ ...remark, awaitingResend: false });
+    if (adminCreated && !same) {
+        return [`Initiated by ${initiator}`, `Created and approved by ${creator}`];
+    }
+    if (adminCreated) {
+        return [`Initiated and created by ${creator}`];
+    }
+    const lines = [`Initiated and created by ${initiator}`];
+    const approver = text(remark.adminOfficerAcceptedByName);
+    if (approver) lines.push(`Approval by ${approver}`);
+    return lines;
+}

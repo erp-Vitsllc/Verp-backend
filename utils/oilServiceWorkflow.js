@@ -23,6 +23,7 @@ import {
     applyPostServiceOperationalState,
 } from './assetOperationalFlags.js';
 import { isPendingVehicleService } from './vehicleServicePendingStatus.js';
+import { adminEnteredTheServiceDetails } from './vehicleServiceActors.js';
 import { mergeWorkflowServiceRecord } from '../controllers/vehicleServiceWorkflowController.js';
 import { isReqUserSystemSuperUser } from './systemSuperUser.js';
 import { allocateNextServiceReqNo } from './assetServiceReqNo.js';
@@ -643,10 +644,17 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
         return null;
     }
 
-    const startStage = 'pending_admin_officer';
+    const skipAdmin = adminEnteredTheServiceDetails(remark) || Boolean(initiatorIsAdminOfficer);
+    const startStage = skipAdmin ? 'pending_hr' : 'pending_admin_officer';
     remark.workflowStage = startStage;
     remark.serviceFlow = 'sequential';
-    remark.initiatedByAdminOfficer = Boolean(initiatorIsAdminOfficer);
+    if (typeof remark.initiatedByAdminOfficer !== 'boolean') {
+        remark.initiatedByAdminOfficer = Boolean(initiatorIsAdminOfficer);
+    }
+    if (skipAdmin && !String(remark.adminOfficerAcceptedAt || '').trim()) {
+        remark.adminOfficerAcceptedAt = new Date().toISOString();
+        remark.adminOfficerAcceptedByName = String(remark.detailsEnteredByName || remark.submittedByName || byName || '').trim();
+    }
     remark.oilScheduleHrOpenedAt = remark.oilScheduleHrOpenedAt || new Date().toISOString();
     service.remark = JSON.stringify(remark);
 
@@ -669,7 +677,9 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
         recordOilServiceActivity(asset, service, service._id, {
             type: 'service_updated',
             byName,
-            note: 'Oil service initiated — waiting for Admin Officer review',
+            note: skipAdmin
+                ? `Initiated and created by ${byName}`
+                : 'Oil service initiated — waiting for Admin Officer review',
         });
     } else if (!existingWf.oilScheduleHrNotifiedAt) {
         asset.activeServiceWorkflow.oilScheduleHrNotifiedAt = new Date();
@@ -687,8 +697,9 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
     const populated = await AssetItem.findById(asset._id)
         .populate('assignedTo', 'firstName lastName employeeId companyEmail workEmail personalEmail email')
         .lean();
-    const adminOfficer = await getDepartmentHOD('admincontroller');
-    const nextPerson = adminOfficer;
+    const nextPerson = skipAdmin
+        ? await getDepartmentHOD('hr')
+        : await getDepartmentHOD('admincontroller');
     if (!nextPerson?._id) {
         console.warn('[OilService] No flowchart assignee for the next oil step — notification skipped.');
         return populated;
@@ -696,30 +707,34 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
 
     const plate = [populated?.plateEmirate, populated?.plateNumber].filter(Boolean).join(' ').trim();
     const vehicleLabel = `${populated?.assetId || ''}${plate ? ` (${plate})` : ''}`;
-    const detailLine = `${byName} initiated an oil service for ${vehicleLabel}. Admin Officer must review it before HR.`;
+    const detailLine = skipAdmin
+        ? `${byName} initiated and created the oil service for ${vehicleLabel}. HR approval is next.`
+        : `${byName} initiated an oil service for ${vehicleLabel}. Admin Officer must review it before HR.`;
 
     await notifyStakeholders({
         asset: populated,
         serviceRecordId: service._id,
         recipients: [nextPerson],
-        actionLabel: 'Oil service — Admin Officer review',
+        actionLabel: skipAdmin ? 'Oil service — HR approval' : 'Oil service — Admin Officer review',
         detailLine,
-        oilStage: 'admin_officer_review',
+        oilStage: skipAdmin ? 'hr_approval' : 'admin_officer_review',
     });
 
-    await notifyAdminOfficerOnVehicleServiceCreated({
-        asset: populated,
-        serviceRecordId: service._id,
-        serviceType: 'Oil Service',
-        requestedByName: byName,
-        sendEmail: false,
-        event: 'initiated',
-        serviceReqNo: service.serviceReqNo || '',
-        pendingStage: 'Admin Officer Approval',
-        createTask: false,
-    }).catch((error) => {
-        console.error('[OilService] Admin Officer bell failed:', error?.message || error);
-    });
+    if (!skipAdmin) {
+        await notifyAdminOfficerOnVehicleServiceCreated({
+            asset: populated,
+            serviceRecordId: service._id,
+            serviceType: 'Oil Service',
+            requestedByName: byName,
+            sendEmail: false,
+            event: 'initiated',
+            serviceReqNo: service.serviceReqNo || '',
+            pendingStage: 'Admin Officer Approval',
+            createTask: false,
+        }).catch((error) => {
+            console.error('[OilService] Admin Officer bell failed:', error?.message || error);
+        });
+    }
 
     return populated;
 }

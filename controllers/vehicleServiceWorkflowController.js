@@ -1096,11 +1096,26 @@ export async function maybeStartVehicleServiceWorkflow(asset, { serviceRecordId,
         }
 
 
-        const startStage = 'pending_admin_officer';
-        const startNote = `Service logged: ${serviceType} — waiting for Admin Officer review`;
+        const starterName = await getRequesterName(req.user);
+        const startStage = creatorIsAdminOfficer ? 'pending_hr' : 'pending_admin_officer';
+        const startNote = creatorIsAdminOfficer
+            ? `Initiated and created by ${starterName}`
+            : `Service logged: ${serviceType} — waiting for Admin Officer review`;
         if (serviceSub) {
             startRemark.serviceFlow = 'sequential';
-            startRemark.initiatedByAdminOfficer = Boolean(creatorIsAdminOfficer);
+            startRemark.initiatedByName = startRemark.initiatedByName || starterName;
+            startRemark.initiatedByAdminOfficer = Boolean(
+                creatorIsAdminOfficer &&
+                String(startRemark.initiatedByName || '').trim().toLowerCase() === String(starterName || '').trim().toLowerCase(),
+            );
+            startRemark.detailsEnteredByName = starterName;
+            startRemark.detailsEnteredByIsAdminOfficer = Boolean(creatorIsAdminOfficer);
+            startRemark.submittedByName = starterName;
+            startRemark.submittedByIsAdminOfficer = Boolean(creatorIsAdminOfficer);
+            if (creatorIsAdminOfficer) {
+                startRemark.adminOfficerAcceptedAt = new Date().toISOString();
+                startRemark.adminOfficerAcceptedByName = starterName;
+            }
             startRemark.workflowStage = startStage;
             clearWorkflowReturnFlags(startRemark);
             serviceSub.remark = JSON.stringify(startRemark);

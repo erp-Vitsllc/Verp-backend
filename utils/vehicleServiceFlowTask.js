@@ -14,6 +14,7 @@ import { vehicleServicePendingCopy, requesterNameFromService, personRequesterNam
 import { getWorkflowContextForService } from './vehicleServiceWorkflowResolve.js';
 import { canonicalTaskNumber, parseTaskNumber } from './taskNumber.js';
 import { serviceSkipsHrAccounts } from './vehicleServiceScheduleOrder.js';
+import { adminEnteredTheServiceDetails } from './vehicleServiceActors.js';
 import { rejectionWorkUpdateText } from './taskManagerModule.js';
 import { activityLane } from './taskDuplicateKey.js';
 
@@ -104,6 +105,7 @@ export function decideVehicleServiceFlowRole(remark = {}, wf = {}) {
         return 'done';
     }
     if (step === 'hr' || step === 'pending_hr') return 'hr';
+    if ((step === 'admin' || step === 'pending_admin_officer') && adminEnteredTheServiceDetails(remark)) return 'hr';
     if (step === 'admin' || step === 'pending_admin_officer') return 'admin';
     if (step === 'payment' || step === 'pending_billing') return 'payment';
     if (step === 'accounts' || (step === 'pending_accounts' && !workIsFinished(remark))) return 'accounts';
@@ -390,12 +392,40 @@ async function emailPeopleOnce(asset, service, remark, { stampKey, subject, para
  * tracking notification until completion, unless that same person is the assignee.
  * Car Wash does not use the Admin Officer track.
  */
+/** When the admin entered the initiate details, that send is the approval. Move the task to HR. */
+export function promoteAdminEnteredService(asset, service) {
+    if (!asset || !service) return false;
+    const remark = parseRemark(service);
+    const wf = asset.activeServiceWorkflow || {};
+    const same = wf.serviceRecordId && String(wf.serviceRecordId) === String(service._id);
+    const stage = String((same && wf.stage) || remark.workflowStage || '').toLowerCase();
+    if (stage !== 'pending_admin_officer' && stage !== 'admin') return false;
+    if (!adminEnteredTheServiceDetails(remark)) return false;
+    remark.workflowStage = 'pending_hr';
+    if (!String(remark.adminOfficerAcceptedAt || '').trim()) {
+        remark.adminOfficerAcceptedAt = new Date().toISOString();
+        remark.adminOfficerAcceptedByName = String(
+            remark.detailsEnteredByName || remark.submittedByName || remark.createdByName || '',
+        ).trim();
+    }
+    service.remark = JSON.stringify(remark);
+    if (same) {
+        asset.activeServiceWorkflow.stage = 'pending_hr';
+        asset.markModified('activeServiceWorkflow');
+    }
+    asset.markModified('services');
+    return true;
+}
+
 export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email = true } = {}) {
     if (!asset?._id || !serviceId) return { ok: false, reason: 'missing' };
     const service = asset.services?.id?.(serviceId) || (Array.isArray(asset.services)
         ? asset.services.find((row) => String(row?._id) === String(serviceId))
         : null);
     if (!service) return { ok: false, reason: 'no-service' };
+    if (promoteAdminEnteredService(asset, service) && typeof asset.save === 'function') {
+        await asset.save();
+    }
     const holder = await resolveVehicleServiceFlowHolder(asset, service);
     const serviceKey = String(service._id);
 

@@ -5308,6 +5308,27 @@ export const getAssetItemDetail = async (req, res) => {
             return res.status(404).json({ message: 'Asset not found' });
         }
 
+        if (focusServiceId) {
+            try {
+                const { promoteAdminEnteredService, syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+                const live = await AssetItem.findById(id);
+                const liveService = live?.services?.id?.(focusServiceId);
+                if (live && liveService && promoteAdminEnteredService(live, liveService)) {
+                    await live.save();
+                    await syncVehicleServiceFlowFromAsset(live, focusServiceId, { email: true });
+                    const shown = Array.isArray(item.services)
+                        ? item.services.find((row) => String(row?._id) === String(focusServiceId))
+                        : null;
+                    if (shown) shown.remark = liveService.remark;
+                    if (item.activeServiceWorkflow && String(item.activeServiceWorkflow.serviceRecordId) === String(focusServiceId)) {
+                        item.activeServiceWorkflow.stage = 'pending_hr';
+                    }
+                }
+            } catch (promoteErr) {
+                console.error('[AssetItem] Admin-entered service promote failed:', promoteErr?.message || promoteErr);
+            }
+        }
+
         if (!skipInlineWriteHeals && String(item.pendingAction || '') === 'Leave') {
             try {
                 await healAcDirectPendingLeaves();
@@ -14638,8 +14659,11 @@ export const addAssetService = async (req, res) => {
             remarkObj.requestStatus === 'pending';
         if (isOilServicePendingCreate) {
             const creatorName = await getRequesterName(req.user);
+            const creatorIsAdmin = await userIsFlowchartAdminOfficerEmployeeOnly(req).catch(() => false);
             remarkObj.requestedByName = creatorName;
             remarkObj.createdByName = creatorName;
+            remarkObj.initiatedByName = creatorName;
+            remarkObj.initiatedByIsAdminOfficer = creatorIsAdmin;
             newService.remark = JSON.stringify(remarkObj);
             appendOilServiceActivity(newService, {
                 type: 'service_created',
@@ -14657,8 +14681,11 @@ export const addAssetService = async (req, res) => {
             !remarkObj.requestedByName;
         if (isOilServiceDraftCreate) {
             const creatorName = await getRequesterName(req.user);
+            const creatorIsAdmin = await userIsFlowchartAdminOfficerEmployeeOnly(req).catch(() => false);
             remarkObj.requestedByName = creatorName;
             remarkObj.createdByName = creatorName;
+            remarkObj.initiatedByName = creatorName;
+            remarkObj.initiatedByIsAdminOfficer = creatorIsAdmin;
             newService.remark = JSON.stringify(remarkObj);
             appendOilServiceActivity(newService, {
                 type: 'service_created',
@@ -15271,15 +15298,16 @@ export const updateAssetServiceDraft = async (req, res) => {
                                 delete liveRemark.workflowRejectedBy;
                                 delete liveRemark.workflowRejectedAt;
                                 delete liveRemark.workflowRejectedFrom;
-                                liveRemark.initiatedByAdminOfficer = creatorIsAdminOfficer;
-                                if (!String(liveRemark.createdByName || '').trim()) {
-                                    liveRemark.createdByName = creatorName;
+                                if (!String(liveRemark.initiatedByName || '').trim()) {
+                                    liveRemark.initiatedByName = liveRemark.requestedByName || liveRemark.createdByName || creatorName;
                                 }
+                                liveRemark.detailsEnteredByName = creatorName;
+                                liveRemark.detailsEnteredByIsAdminOfficer = creatorIsAdminOfficer;
                                 liveRemark.submittedByName = creatorName;
                                 liveRemark.submittedByIsAdminOfficer = creatorIsAdminOfficer;
-                                if (!String(liveRemark.requestedByName || '').trim()) {
-                                    liveRemark.requestedByName = liveRemark.createdByName;
-                                }
+                                liveRemark.createdByName = creatorName;
+                                const initiatorName = String(liveRemark.initiatedByName || creatorName).trim();
+                                liveRemark.initiatedByAdminOfficer = creatorIsAdminOfficer && initiatorName.toLowerCase() === creatorName.toLowerCase();
                                 if (!liveRemark.requestedByEmployeeId && req.user?.employeeObjectId) {
                                     liveRemark.requestedByEmployeeId = req.user.employeeObjectId;
                                 }
