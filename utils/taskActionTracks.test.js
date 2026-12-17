@@ -46,8 +46,8 @@ describe("task action history", () => {
             ["Requested by System", "Completed", "Task created"],
             ["Assigned to NESMI SHAMSUDEEN", "Completed", "From System"],
             ["Reassigned to Raseel Muhammad", "Completed", "From NESMI SHAMSUDEEN"],
-            ["Rejected by Raseel Muhammad", "Rejected", "Returned to NESMI SHAMSUDEEN. Please correct the limit."],
-            ["Returned to NESMI SHAMSUDEEN", "In Progress", "Rejected by Raseel Muhammad"],
+            ["Rejected by Raseel Muhammad", "Rejected", "Please correct the limit."],
+            ["Pending with NESMI SHAMSUDEEN", "In Progress", "Rejected by Raseel Muhammad"],
         ]);
     });
 

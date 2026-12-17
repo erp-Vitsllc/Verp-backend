@@ -304,8 +304,8 @@ export function buildActionTracks({
             });
             if (returned && !same(holder, returned)) {
                 holder = pushHolder(tracks, {
-                    key: "returned",
-                    title: `Returned to ${returned}`,
+                    key: "pending",
+                    title: `Pending with ${returned}`,
                     detail: `Rejected by ${actor}`,
                     personName: returned,
                     at: event.createdAt || null,
@@ -388,16 +388,13 @@ export function buildActionTracks({
         const last = tracks[tracks.length - 1];
         if (!lastHolder || !same(lastHolder.personName, assigneeName) || last?.key === "rejected") {
             const lastReject = [...tracks].reverse().find((step) => step.key === "rejected");
-            if (lastReject && !/returned to/i.test(String(lastReject.detail || ""))) {
-                lastReject.detail = rejectDetail(lastReject.detail, named(assigneeName));
-            }
             const current = named(assigneeName);
-            const returned = Boolean(lastReject);
-            if (!same(lastHolder?.personName, current) || returned) {
+            const afterReject = Boolean(lastReject) && last?.key === "rejected";
+            if (!same(lastHolder?.personName, current) || afterReject) {
                 holder = pushHolder(tracks, {
-                    key: returned ? "returned" : "assigned",
-                    title: returned ? `Returned to ${current}` : `Assigned to ${current}`,
-                    detail: returned ? `Rejected by ${named(lastReject.personName) || "the assignee"}` : `From ${requester}`,
+                    key: afterReject ? "pending" : "assigned",
+                    title: afterReject ? `Pending with ${current}` : `Assigned to ${current}`,
+                    detail: afterReject ? `Rejected by ${named(lastReject.personName) || "the assignee"}` : `From ${requester}`,
                     personName: current,
                     at: null,
                 }) || holder;

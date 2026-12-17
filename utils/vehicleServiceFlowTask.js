@@ -4,7 +4,7 @@ import EmployeeBasic from '../models/EmployeeBasic.js';
 import TaskManagerTask from '../models/TaskManagerTask.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
 import { sendVehicleServiceWorkflowEmail, buildVehicleServiceStepMail } from './sendVehicleServiceWorkflowEmail.js';
-import { finishWorkflowTasksForActions, pushTaskHistory, createdHistoryEntry, pushHandoffHistory } from './employeeWorkflowTask.js';
+import { finishWorkflowTasksForActions, pushTaskHistory, createdHistoryEntry } from './employeeWorkflowTask.js';
 import {
     closeAdminOfficerServiceTrackNotification,
     notifyAdminOfficerOnVehicleServiceCreated,
@@ -555,21 +555,30 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
             await DashboardAction.updateOne({ _id: flow._id }, { $set: { taskNumber: carriedNumber } });
         }
         if (assigneeChanged || wasClosed) {
-            const moved = pushHandoffHistory(task, previousName, assigneeName || previousName);
-            if (moved || assigneeChanged) {
-                task.updates = task.updates || [];
-                task.updates.push({
-                    authorName: 'Workflow',
-                    authorRole: '',
-                    kind: 'Work Update',
-                    badge: holder.stageLabel || 'Assigned',
-                    text: `Task assigned to ${assigneeName || 'the next person'} for ${holder.stageLabel}.`,
+            const nextName = assigneeName || previousName;
+            const rejectedReturn = Boolean(holder?.remark?.awaitingResend);
+            if (!rejectedReturn && nextName && previousName !== nextName) {
+                pushTaskHistory(task, {
+                    event: 'Assigned',
+                    detail: `Assigned to ${nextName}.`,
+                    actorName: previousName || nextName,
+                    personName: nextName,
                     createdAt: new Date(),
-                    assigneeName: assigneeName || '',
-                    requesterName: task.requestedByName || '',
                 });
-                task.markModified('updates');
+                task.markModified('history');
             }
+            task.updates = task.updates || [];
+            task.updates.push({
+                authorName: 'Workflow',
+                authorRole: '',
+                kind: 'Work Update',
+                badge: holder.stageLabel || 'Assigned',
+                text: `Task assigned to ${nextName || 'the next person'} for ${holder.stageLabel}.`,
+                createdAt: new Date(),
+                assigneeName: nextName || '',
+                requesterName: task.requestedByName || '',
+            });
+            task.markModified('updates');
         }
         await task.save();
     }
@@ -1070,10 +1079,9 @@ export async function recordServiceRejectionWorkUpdate({ asset, service, actorNa
             assigneeName: task.assigneeName || '',
             requesterName: task.requestedByName || '',
         });
-        task.history = task.history || [];
-        task.history.push({
-            event: 'Work Update',
-            detail: note,
+        pushTaskHistory(task, {
+            event: 'Rejected',
+            detail: `${author} rejected this task. ${text}`,
             actorName: author,
             createdAt: now,
         });

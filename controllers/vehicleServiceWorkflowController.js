@@ -527,6 +527,27 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
             const incoming = typeof remark === 'string' ? JSON.parse(remark) : remark;
             if (incoming && typeof incoming === 'object') {
                 const incomingRemark = { ...incoming };
+                const firstRecordedAt = {};
+                [
+                    'oilServiceInitiatedAt',
+                    'adminOfficerAcceptedAt',
+                    'hrReviewApprovedAt',
+                    'hrApprovedAt',
+                    'hrScheduleApprovedAt',
+                    'hrOnServiceApprovedAt',
+                    'accountsQuoteApprovedAt',
+                    'accountsGarageApprovedAt',
+                    'accountsApprovedAt',
+                    'accountsPaymentApprovedAt',
+                    'garageSubmittedAt',
+                    'oilServiceScheduledAt',
+                    'vehicleServiceCompletedAt',
+                    'oilServiceEndedAt',
+                    'zohoBillCreatedAt',
+                    'vehicleDamageFinesCreatedAt',
+                ].forEach((key) => {
+                    if (String(remarkMeta[key] || '').trim()) firstRecordedAt[key] = remarkMeta[key];
+                });
                 if (Array.isArray(incomingRemark.bodyWorkImages) && incomingRemark.bodyWorkImages.length === 0) {
                     delete incomingRemark.bodyWorkImages;
                 }
@@ -544,7 +565,7 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
                 ) {
                     incomingClearedReturnOtherDocs = true;
                 }
-                remarkMeta = { ...remarkMeta, ...incomingRemark };
+                remarkMeta = { ...remarkMeta, ...incomingRemark, ...firstRecordedAt };
             }
         } catch {
             /* keep parsed remarkMeta */
