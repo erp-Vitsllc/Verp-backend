@@ -1545,10 +1545,21 @@ async function buildDetail(target, viewer) {
     const vehicleService = requestType === "Vehicle Service Request";
     const exactIds = [action?._id, mailAction?._id, task?._id, task?.sourceDashboardActionId];
     const requestIds = [mailAction?.requestId, action?.requestId].map((id) => String(id || "").trim()).filter((id) => isObjectId(id));
+    const serviceRecordIdForMail = String(mailMeta.serviceRecordId || "").trim();
     if (requestIds.length) {
-        const siblings = await DashboardAction.find({ requestId: { $in: requestIds } }).select("_id requestId").lean();
-        for (const row of siblings) exactIds.push(row._id);
-        const changes = await AttendanceChangeRequest.find({
+        const siblings = await DashboardAction.find({ requestId: { $in: requestIds } })
+            .select("_id requestId extra3")
+            .lean();
+        for (const row of siblings) {
+            if (vehicleService) {
+                const rowMeta = readActionMeta(row.extra3);
+                const sameService = serviceRecordIdForMail
+                    && String(rowMeta.serviceRecordId || "") === serviceRecordIdForMail;
+                if (!sameService) continue;
+            }
+            exactIds.push(row._id);
+        }
+        const changes = vehicleService ? [] : await AttendanceChangeRequest.find({
             $or: [
                 { _id: { $in: requestIds } },
                 { "proposed.attendanceId": { $in: requestIds.map(String) } },
@@ -1568,12 +1579,13 @@ async function buildDetail(target, viewer) {
     if (mailAction?._id) await attachStoredEmailsToAction(mailAction);
     const taskEmails = await findEmailsForTask({ ids: exactIds });
     let recordEmails = [];
+    let serviceRecordId = serviceRecordIdForMail;
+    let serviceReqNo = "";
     if (vehicleService) {
         const meta = readActionMeta(mailAction?.extra3);
         const assetId = String(mailAction?.requestId || "").trim();
-        const serviceRecordId = String(meta.serviceRecordId || "").trim();
+        serviceRecordId = String(meta.serviceRecordId || serviceRecordIdForMail || "").trim();
         let serviceType = String(meta.serviceType || "").trim() || serviceTypeFromTaskText(`${taskTitle} ${mailAction?.extra1 || ""} ${mailAction?.extra2 || ""}`);
-        let serviceReqNo = "";
         let exactAssetCode = "";
         if (isObjectId(assetId) && serviceRecordId) {
             const asset = await AssetItem.findById(assetId)
@@ -1585,7 +1597,7 @@ async function buildDetail(target, viewer) {
             if (asset?.assetId) exactAssetCode = String(asset.assetId).trim();
         }
         const candidates = await findEmailsForTask({
-            ids: [assetId, serviceRecordId, serviceReqNo, exactAssetCode],
+            ids: [serviceRecordId, serviceReqNo].filter(Boolean),
         });
         recordEmails = candidates.filter((row) => emailBelongsToVehicleService(row, {
             serviceRecordId,
@@ -1625,7 +1637,20 @@ async function buildDetail(target, viewer) {
     const seenEmail = new Set();
     const seenBody = new Set();
     const emails = [];
-    for (const row of [...taskEmails, ...recordEmails]) {
+    const allowedMailIds = new Set(exactIds.map((id) => String(id || "")).filter(Boolean));
+    const serviceMailNo = vehicleService ? String(serviceReqNo || "").trim().toLowerCase() : "";
+    const serviceMailId = vehicleService ? String(serviceRecordId || "").trim() : "";
+    const rowsForThisTask = vehicleService
+        ? [...taskEmails, ...recordEmails].filter((row) => {
+            const recordId = String(row?.recordId || "").trim();
+            if (recordId && allowedMailIds.has(recordId)) return true;
+            if (serviceMailId && recordId === serviceMailId) return true;
+            if (!serviceMailNo) return false;
+            const blob = `${row?.subject || ""} ${row?.html || ""} ${recordId}`.toLowerCase();
+            return recordId.toLowerCase() === serviceMailNo || blob.includes(serviceMailNo);
+        })
+        : [...taskEmails, ...recordEmails];
+    for (const row of rowsForThisTask) {
         const id = String(row?.id || "");
         const bodyKey = `${row?.subject || ""}\n${(row?.to || []).join(",")}\n${row?.html || ""}`;
         if (!id || seenEmail.has(id) || (row?.html && seenBody.has(bodyKey))) continue;
