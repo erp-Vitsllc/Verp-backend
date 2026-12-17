@@ -10,7 +10,7 @@ import {
     notifyAdminOfficerOnVehicleServiceCreated,
     vehicleServiceDetailsPath,
 } from './vehicleServiceAdminOfficerNotification.js';
-import { vehicleServicePendingCopy, requesterNameFromService, personRequesterName } from './vehicleServiceNotificationCopy.js';
+import { vehicleServicePendingCopy, requesterNameFromService, personRequesterName, originalVehicleServiceRequester } from './vehicleServiceNotificationCopy.js';
 import { getWorkflowContextForService } from './vehicleServiceWorkflowResolve.js';
 import { canonicalTaskNumber, parseTaskNumber } from './taskNumber.js';
 import { serviceSkipsHrAccounts } from './vehicleServiceScheduleOrder.js';
@@ -489,7 +489,7 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
     }
 
     const creator = await creatorEmployeeFromService(service);
-    const requesterName = requesterNameFromService(service) || personName(creator);
+    let requesterName = requesterNameFromService(service) || personName(creator);
     const extra3 = flowTaskExtra3(asset, service);
     const copy = vehicleServicePendingCopy(
         holder.serviceType,
@@ -574,7 +574,15 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
         task.taskName = taskTitle || task.taskName;
         task.description = taskDescription(asset, service, holder);
         const originalRequester = requesterNameFromService(service);
-        if (originalRequester) task.requestedByName = originalRequester;
+        const lockedRequester = originalVehicleServiceRequester(task, originalRequester || requesterName);
+        if (lockedRequester) {
+            task.requestedByName = lockedRequester;
+            requesterName = lockedRequester;
+            if (flow && personRequesterName(flow.requestedByName) !== lockedRequester) {
+                flow.requestedByName = lockedRequester;
+                await DashboardAction.updateOne({ _id: flow._id }, { $set: { requestedByName: lockedRequester } });
+            }
+        } else if (originalRequester) task.requestedByName = originalRequester;
         else if (!task.requestedByName && requesterName) task.requestedByName = requesterName;
         const carriedNumber = parseTaskNumber(task.taskNumber)
             ? String(task.taskNumber).trim()

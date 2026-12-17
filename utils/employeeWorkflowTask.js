@@ -4,7 +4,7 @@ import Flowchart from "../models/Flowchart.js";
 import TaskManagerTask from "../models/TaskManagerTask.js";
 import { isGeneralHubRequestType } from "./employeeHubRequestTypes.js";
 import { noticeSkipsTaskManager } from "./taskManagerExcludedNotices.js";
-import { personRequesterName } from "./vehicleServiceNotificationCopy.js";
+import { originalVehicleServiceRequester, personRequesterName } from "./vehicleServiceNotificationCopy.js";
 
 /** Draft and approval rows that stay one workflow task for the employee who started them. */
 export const EMPLOYEE_WORKFLOW_TYPES = new Set([
@@ -215,7 +215,10 @@ export async function ensureEmployeeWorkflowTask(action, assignee, requestedByNa
         });
     }
     if (keep.taskType !== taskType) keep.taskType = taskType;
-    if (options.lockRequester && requester) {
+    if (String(action.requestType || "") === "Vehicle Service Request") {
+        const locked = originalVehicleServiceRequester(keep, requester);
+        if (locked && keep.requestedByName !== locked) keep.requestedByName = locked;
+    } else if (options.lockRequester && requester) {
         if (keep.requestedByName !== requester) keep.requestedByName = requester;
     } else if (!personRequesterName(keep.requestedByName) && (requester || assigneeName)) {
         keep.requestedByName = requester || assigneeName;

@@ -32,10 +32,10 @@ function remarkObject(service) {
     }
 }
 
-/** The employee who clicked Initiate. The admin who later entered the details is not the requester. */
+/** The employee who clicked Initiate. A later admin send or rejection must not replace this person. */
 export function requesterNameFromService(service) {
     const remark = remarkObject(service);
-    const initiator = personRequesterName(remark.initiatedByName) || personRequesterName(serviceInitiatorName(remark));
+    const initiator = personRequesterName(serviceInitiatorName(remark));
     if (initiator && initiator !== 'Employee') return initiator;
     const fromRemark = personRequesterName(remark.requestedByName) || personRequesterName(remark.createdByName);
     if (fromRemark) return fromRemark;
@@ -47,6 +47,15 @@ export function requesterNameFromService(service) {
         if (name) return name;
     }
     return '';
+}
+
+/** The requester written when the task was created. Later steps must not replace this person. */
+export function originalVehicleServiceRequester(task, computed = '') {
+    const history = Array.isArray(task?.history) ? task.history : [];
+    const created = history.find((row) => String(row?.event || '').trim() === 'Created');
+    const fromCreated = personRequesterName(created?.actorName);
+    if (fromCreated) return fromCreated;
+    return personRequesterName(task?.requestedByName) || personRequesterName(computed);
 }
 
 export function vehicleServicePendingTitle(serviceType, personName, stage = '') {

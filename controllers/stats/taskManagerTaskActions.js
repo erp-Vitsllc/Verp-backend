@@ -100,6 +100,7 @@ import { purgePendingCopiesOf } from "../../utils/deletedTaskNotice.js";
 import { attachHoldSteps } from "../../utils/taskWaitingSteps.js";
 import { buildActionTracks, markReassignmentEmails, parseReassignment, reassignmentWorkText } from "../../utils/taskActionTracks.js";
 import { serviceIdFromExtra3, vehicleServiceAssignmentEvents, vehicleServiceHistorySources } from "../../utils/vehicleServiceTaskHistory.js";
+import { originalVehicleServiceRequester } from "../../utils/vehicleServiceNotificationCopy.js";
 
 const DUBAI_DATE = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Dubai",
@@ -1458,7 +1459,13 @@ async function buildDetail(target, viewer) {
         action,
         sourceRequesters,
     ) || "System";
-    let requester = await resolveTaskRequesterEmployee(task, personBaseName(requesterName) || requesterName);
+    if (action?.requestType === "Vehicle Service Request") {
+        const lockedRequester = originalVehicleServiceRequester(task, requesterName);
+        if (lockedRequester) requesterName = lockedRequester;
+    }
+    let requester = action?.requestType === "Vehicle Service Request" && requesterName && requesterName !== "System"
+        ? await findEmployeeByName(requesterName)
+        : await resolveTaskRequesterEmployee(task, personBaseName(requesterName) || requesterName);
     if (!manual && isWorkOrderRequestType(action?.requestType)) {
         const coordinator = await activeProjectCoordinator().catch(() => null);
         if (coordinator?.name) {

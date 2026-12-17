@@ -10,6 +10,7 @@ import User from "../../models/User.js";
 import { getSignedFileUrl, isPresignedUrlStillFresh } from "../../utils/s3Upload.js";
 import {
     isVehicleServicePendingTitle,
+    originalVehicleServiceRequester,
     personRequesterName,
     requesterNameFromService,
 } from "../../utils/vehicleServiceNotificationCopy.js";
@@ -316,6 +317,11 @@ export function displayRequesterName(stored, action, sourceMap) {
     }
     if (name && !isVehicleServicePendingTitle(name)) return name;
     return "System";
+}
+
+function vehicleRequesterBase(stored, action, task) {
+    if (String(action?.requestType || "") !== "Vehicle Service Request") return stored;
+    return originalVehicleServiceRequester(task, stored) || stored;
 }
 
 const GENERAL_TITLES = {
@@ -2002,10 +2008,14 @@ export const getTaskManagerNotifications = async (req, res) => {
             const assigneeName = assigneeCleared
                 ? ""
                 : ((!noticeOpen ? heldAssigneeName : "") || (taskAssigneeId ? String(overlay?.assigneeName || "").trim() : "") || personName(assigneeRecord) || overlay?.assigneeName || String(action.assignedToEmpId || "").trim() || "Unassigned");
-            const requesterBase = displayRequesterName(
-                preferRequesterName(overlay?.requestedByName, action.requestedByName),
+            const requesterBase = vehicleRequesterBase(
+                displayRequesterName(
+                    preferRequesterName(overlay?.requestedByName, action.requestedByName),
+                    action,
+                    sourceRequesters,
+                ),
                 action,
-                sourceRequesters,
+                overlay,
             );
             const originalAssigneeName = noticeOpen ? "" : String(overlay?.closeRequest?.originalAssigneeName || "").trim();
             const originalAssigneeId = noticeOpen ? "" : String(overlay?.closeRequest?.originalAssigneeId || "");
@@ -2853,10 +2863,14 @@ export async function listProfileEmployeeTasks({ employeeId, employeeCode, emplo
             const overlayDone = ["Completed", "Rejected", "Cancelled"].includes(String(overlay?.status || ""))
                 || (Boolean(overlay?.closeRequest?.closedAt) && !overlay?.closeRequest?.reviewPending);
             const noticeOpen = !overlayDone && ["Pending", "On Hold"].includes(String(action.status || ""));
-            const requesterBase = displayRequesterName(
-                preferRequesterName(overlay?.requestedByName, action.requestedByName),
+            const requesterBase = vehicleRequesterBase(
+                displayRequesterName(
+                    preferRequesterName(overlay?.requestedByName, action.requestedByName),
+                    action,
+                    sourceRequesters,
+                ),
                 action,
-                sourceRequesters,
+                overlay,
             );
             const originalAssigneeName = noticeOpen ? "" : String(overlay?.closeRequest?.originalAssigneeName || "").trim();
             const requesterName = requesterBase;
