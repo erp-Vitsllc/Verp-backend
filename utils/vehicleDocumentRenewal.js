@@ -233,6 +233,33 @@ function pickLatestLiveDoc(asset, primaryType) {
     })[0];
 }
 
+function isLiveVehicleDoc(doc) {
+    const status = String(doc?.status || doc?.documentStatus || '').toLowerCase();
+    if (['old', 'renewed', 'archived', 'inactive'].includes(status)) return false;
+    const meta = parseDescription(doc);
+    return !meta.isRenewed && !meta.notRenewed;
+}
+
+/** Latest warranty card that is still live (not renewed, not archived). */
+export function pickLiveWarrantyDocument(asset) {
+    const docs = (asset?.documents || []).filter(
+        (d) => normType(d.type) === 'warranty' && isLiveVehicleDoc(d),
+    );
+    if (!docs.length) return null;
+    return [...docs].sort((a, b) => {
+        const ta = new Date(a.issueDate || a.expiryDate || a.createdAt || 0).getTime();
+        const tb = new Date(b.issueDate || b.expiryDate || b.createdAt || 0).getTime();
+        return tb - ta;
+    })[0];
+}
+
+function warrantyKmFromDoc(doc) {
+    const meta = parseDescription(doc);
+    const raw = meta?.endKm ?? meta?.currentKm ?? meta?.km;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 export function syncVehicleExpiryFieldsFromLiveDocuments(asset) {
     if (!asset) return;
     const reg = pickLatestLiveDoc(asset, 'registration');
@@ -240,6 +267,15 @@ export function syncVehicleExpiryFieldsFromLiveDocuments(asset) {
     // Clear top-level dates when the live card is gone so progress / expiry UI cannot stay "complete".
     asset.registrationExpiryDate = reg?.expiryDate || null;
     asset.insuranceExpiryDate = ins?.expiryDate || null;
+
+    // A saved Warranty Details card means the vehicle has a warranty, even when
+    // the Add Vehicle toggle (warrantyEnabled) was left off.
+    const warranty = pickLiveWarrantyDocument(asset);
+    if (!warranty) return;
+    asset.warrantyEnabled = true;
+    if (warranty.expiryDate) asset.warrantyExpiryDate = warranty.expiryDate;
+    const km = warrantyKmFromDoc(warranty);
+    if (km != null) asset.warrantyKm = km;
 }
 
 /** Prefer stored field; otherwise latest live registration document expiry. */

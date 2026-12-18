@@ -14,9 +14,11 @@ import { isUserAdministrator } from '../services/permissionService.js';
 import { isJwtSystemSuperUser } from '../utils/systemSuperUser.js';
 import { userIsFlowchartAdminOfficerEmployeeOnly } from '../utils/assetApprovalHelpers.js';
 import { isVehicleSold, SOLD_VEHICLE_LOCKED_MESSAGE } from '../utils/vehicleSoldGate.js';
+import { adminEnteredTheServiceDetails } from '../utils/vehicleServiceActors.js';
 import {
     actorMayManageOilService,
     userIsOilServiceAdminOfficer,
+    userIsOilServiceAssetController,
     closeOilServicePendingDashboardActions,
     isOilServiceCashPayment,
     advanceOilCashAfterHrApprove,
@@ -274,6 +276,24 @@ async function resolveActorEmployee(reqUser) {
             .lean();
     }
     return null;
+}
+
+/** Vehicle Admin, Asset Controller, or a system admin may pull a request back from HR. */
+async function actorMayRecallFromHr(reqUser) {
+    if (isPortalAdmin(reqUser)) return true;
+    if (await isUserAdministrator(reqUser?.id).catch(() => false)) return true;
+    if (await userIsOilServiceAdminOfficer(reqUser).catch(() => false)) return true;
+    if (await userIsOilServiceAssetController(reqUser).catch(() => false)) return true;
+    return false;
+}
+
+function requestIsWaitingWithHr(stage, remark) {
+    const current = String(stage || '').toLowerCase();
+    if (current === STAGE.HR || current === 'pending_hr') return true;
+    if (current === 'pending_admin_officer' || current === 'admin') {
+        return adminEnteredTheServiceDetails(remark);
+    }
+    return false;
 }
 
 async function actorMayAct(reqUser, assignee) {
@@ -1609,14 +1629,17 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
 
         const scheduleReject =
             action === 'reject' && (stage === STAGE.SCHEDULED || stage === 'pending_admin_return');
-        if (!assignee?._id && !isPortalAdmin(req.user) && !oilManagerStage && !scheduleReject) {
+        const earlyRemark = parseRemarkMeta(serviceSubEarly?.remark);
+        const waitingWithHr = action === 'recall' && requestIsWaitingWithHr(stage, earlyRemark);
+        const recallAllowed = waitingWithHr ? await actorMayRecallFromHr(req.user) : false;
+        if (!assignee?._id && !isPortalAdmin(req.user) && !oilManagerStage && !scheduleReject && !recallAllowed) {
             return res.status(503).json({ message: missingAssigneeMessage(stage) });
         }
 
         // Cash Oil HR / Accounts: only the flowchart assignee — no Super User / admin bypass.
         let allowed = false;
         if (oilCashAtPaymentStage) {
-            if (!assignee?._id) {
+            if (!assignee?._id && !recallAllowed) {
                 return res.status(503).json({
                     message:
                         stage === STAGE.HR
@@ -1661,6 +1684,7 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
         ) {
             allowed = await isUserInFlowchart(req.user, 'admincontroller').catch(() => false);
         }
+        if (!allowed && recallAllowed) allowed = true;
         if (!allowed) {
             return res.status(403).json({
                 message: oilCashAtPaymentStage
@@ -1742,15 +1766,10 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
         }
 
         if (action === 'recall') {
-            if (stage !== STAGE.HR && stage !== 'pending_hr') {
+            if (!waitingWithHr) {
                 return res.status(400).json({ message: 'Recall is only available while this request is with HR.' });
             }
-            const adminOfficer = await getDepartmentHOD('admincontroller');
-            const recallActor = actorEmp || (await resolveActorEmployee(req.user));
-            const adminActor = Boolean(
-                recallActor?._id && adminOfficer?._id && String(recallActor._id) === String(adminOfficer._id),
-            );
-            if (!adminActor && !isPortalAdmin(req.user)) {
+            if (!recallAllowed) {
                 return res.status(403).json({ message: 'Only the Vehicle Admin Officer can recall this request.' });
             }
             const recallService = wf.serviceRecordId ? asset.services?.id?.(wf.serviceRecordId) : null;

@@ -264,7 +264,7 @@ import {
     refreshStaleOwnerOnDutyDashboardForOwner,
 } from './ownerOnDutyController.js';
 import { buildVehicleFleetAnalytics } from '../utils/vehicleFleetAnalytics.js';
-import { resolveRegistrationExpiryDate } from '../utils/vehicleDocumentRenewal.js';
+import { pickLiveWarrantyDocument, resolveRegistrationExpiryDate } from '../utils/vehicleDocumentRenewal.js';
 import { collectVehicleExpiryDocuments, resolveVehicleExpiryFocusCard, resolveVehicleExpiryTab } from '../utils/vehicleExpiryScanUtils.js';
 
 /** Upload server-generated handover PDF bytes to S3; store returned key on AssetHistory.file */
@@ -1836,6 +1836,7 @@ export const getVehicleFleetDashboard = async (req, res) => {
                 }
                 : null;
             const regExpResolved = registrationExpiry(v);
+            const liveWarrantyDoc = pickLiveWarrantyDocument(v);
             let pendingActionDetails = v.pendingActionDetails || null;
             const handoverFlow = pendingActionDetails?.vehicleHandoverFlow;
             if (
@@ -1896,8 +1897,8 @@ export const getVehicleFleetDashboard = async (req, res) => {
                         serviceWorkCompleted: v.activeServiceWorkflow.serviceWorkCompleted === true,
                     }
                     : null,
-                warrantyEnabled: v.warrantyEnabled === true,
-                warrantyExpiryDate: v.warrantyExpiryDate || null,
+                warrantyEnabled: v.warrantyEnabled === true || Boolean(liveWarrantyDoc),
+                warrantyExpiryDate: v.warrantyExpiryDate || liveWarrantyDoc?.expiryDate || null,
                 warrantyYears: v.warrantyYears || null,
                 locatorDeviceId: v.locatorDeviceId ?? null,
                 // GPS fields from the hourly Locator→ERP sync (no live Locator call on list).
