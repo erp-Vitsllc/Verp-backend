@@ -6418,6 +6418,9 @@ export const getAssetItemDetail = async (req, res) => {
                         if (Array.isArray(remarkObj.supportingFiles)) {
                             remarkObj.supportingFiles = await signRemarkImages(remarkObj.supportingFiles);
                         }
+                        if (Array.isArray(remarkObj.extraQuotations)) {
+                            remarkObj.extraQuotations = await signRemarkImages(remarkObj.extraQuotations);
+                        }
                         service.remark = JSON.stringify(remarkObj);
                     }
                 } catch (_e) {

@@ -413,6 +413,8 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
         quotation3,
         tireCondition,
         bodyWorkImages,
+        extraQuotations,
+        extraQuotationKeep,
         accidentImages,
         returnOtherDoc,
         returnOtherDocs,
@@ -588,6 +590,7 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
                 delete incomingRemark.existingAccidentImages;
                 // Signed view links must not replace the stored file keys.
                 delete incomingRemark.supportingFiles;
+                delete incomingRemark.extraQuotations;
                 if (Array.isArray(incomingRemark.newConditionImages)) {
                     delete incomingRemark.newConditionImages;
                 }
@@ -735,6 +738,33 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
             const existing = Array.isArray(remarkMeta.bodyWorkImages) ? remarkMeta.bodyWorkImages : [];
             remarkMeta.bodyWorkImages = [...existing, ...uploaded];
         }
+    }
+    if (Array.isArray(extraQuotations) || Array.isArray(extraQuotationKeep)) {
+        const uploadedQuotes = [];
+        for (const file of Array.isArray(extraQuotations) ? extraQuotations : []) {
+            if (!file?.data) continue;
+            try {
+                const uploadResult = await uploadDocumentToS3(
+                    file.data,
+                    'asset-service-attachments',
+                    file.name || `service-quotation-${Date.now()}.pdf`,
+                );
+                uploadedQuotes.push({
+                    url: uploadResult.publicId,
+                    name: file.name || 'Quotation',
+                });
+            } catch (error) {
+                console.error('[mergeWorkflowServiceRecord] extraQuotations upload:', error);
+                throw new Error('Failed to upload quotation');
+            }
+        }
+        const kept = (Array.isArray(extraQuotationKeep) ? extraQuotationKeep : [])
+            .map((row) => ({
+                url: String(row?.url || '').trim(),
+                name: String(row?.name || 'Quotation').trim() || 'Quotation',
+            }))
+            .filter((row) => row.url && !/^https?:/i.test(row.url) && !row.url.startsWith('data:'));
+        remarkMeta.extraQuotations = [...kept, ...uploadedQuotes];
     }
     if (Array.isArray(accidentImages) && accidentImages.length) {
         const uploaded = [];
