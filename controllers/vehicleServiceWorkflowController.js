@@ -1499,8 +1499,8 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             serviceRecordId: bodyServiceRecordId,
             serviceId: bodyServiceId,
         } = req.body || {};
-        if (!['approve', 'reject', 'hold', 'unhold', 'save', 'create-schedule'].includes(action)) {
-            return res.status(400).json({ message: 'action must be approve, reject, hold, unhold, save, or create-schedule' });
+        if (!['approve', 'reject', 'hold', 'unhold', 'save', 'create-schedule', 'recall'].includes(action)) {
+            return res.status(400).json({ message: 'action must be approve, reject, hold, unhold, save, create-schedule, or recall' });
         }
 
         const asset = await AssetItem.findById(id).populate('assignedTo', 'firstName lastName employeeId');
@@ -1514,14 +1514,37 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             const { getWorkflowContextForService, snapshotActiveServiceWorkflow } = await import(
                 '../utils/vehicleServiceWorkflowResolve.js'
             );
-            const { wf: ctxWf, bindActive } = getWorkflowContextForService(asset, requestedServiceId);
+            const { wf: foundWf, bindActive } = getWorkflowContextForService(asset, requestedServiceId);
+            let ctxWf = foundWf;
+            let bindThis = bindActive;
+            if (!ctxWf?.stage && ['save', 'approve', 'reject', 'recall'].includes(action)) {
+                const draftService = asset.services?.id?.(requestedServiceId);
+                if (draftService) {
+                    snapshotActiveServiceWorkflow(asset);
+                    const draftRemark = parseRemarkMeta(draftService.remark);
+                    draftRemark.workflowStage = 'pending_admin_officer';
+                    draftRemark.serviceFlow = 'sequential';
+                    draftService.remark = JSON.stringify(draftRemark);
+                    asset.markModified('services');
+                    asset.activeServiceWorkflow = {
+                        stage: 'pending_admin_officer',
+                        serviceTypeLabel: draftService.serviceType || '',
+                        serviceRecordId: draftService._id,
+                        history: [],
+                        previousStatus: asset.status,
+                    };
+                    asset.markModified('activeServiceWorkflow');
+                    ctxWf = asset.activeServiceWorkflow;
+                    bindThis = true;
+                }
+            }
             if (!ctxWf?.stage || [STAGE.COMPLETE, STAGE.REJECTED].includes(String(ctxWf.stage || '').toLowerCase())) {
                 return res.status(400).json({
                     message: 'No active workflow found for this service request.',
                 });
             }
             // Another service may be live/scheduled on the vehicle — switch to the requested row's workflow.
-            if (!bindActive) {
+            if (!bindThis) {
                 snapshotActiveServiceWorkflow(asset);
                 asset.activeServiceWorkflow = {
                     stage: ctxWf.stage,
@@ -1675,6 +1698,13 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             if (true) {
                 gateRemark.adminOfficerAcceptedAt = new Date().toISOString();
                 gateRemark.adminOfficerAcceptedByName = actorName;
+                gateRemark.detailsEnteredByName = actorName;
+                gateRemark.detailsEnteredByIsAdminOfficer = true;
+                gateRemark.submittedByName = actorName;
+                gateRemark.submittedByIsAdminOfficer = true;
+                gateRemark.requestStatus = 'submitted';
+                gateRemark.assignmentSubmittedAt = gateRemark.assignmentSubmittedAt || new Date().toISOString();
+                delete gateRemark.recalledToAdmin;
                 gateRemark.serviceFlow = 'sequential';
                 clearWorkflowReturnFlags(gateRemark);
                 const nextStage = STAGE.HR;
@@ -1709,6 +1739,54 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                     asset: gateFresh,
                 });
             }
+        }
+
+        if (action === 'recall') {
+            if (stage !== STAGE.HR && stage !== 'pending_hr') {
+                return res.status(400).json({ message: 'Recall is only available while this request is with HR.' });
+            }
+            const adminOfficer = await getDepartmentHOD('admincontroller');
+            const recallActor = actorEmp || (await resolveActorEmployee(req.user));
+            const adminActor = Boolean(
+                recallActor?._id && adminOfficer?._id && String(recallActor._id) === String(adminOfficer._id),
+            );
+            if (!adminActor && !isPortalAdmin(req.user)) {
+                return res.status(403).json({ message: 'Only the Vehicle Admin Officer can recall this request.' });
+            }
+            const recallService = wf.serviceRecordId ? asset.services?.id?.(wf.serviceRecordId) : null;
+            const recallRemark = parseRemarkMeta(recallService?.remark);
+            recallRemark.recalledToAdmin = true;
+            recallRemark.workflowStage = 'pending_admin_officer';
+            delete recallRemark.adminOfficerAcceptedAt;
+            delete recallRemark.adminOfficerAcceptedByName;
+            recallRemark.awaitingResend = false;
+            recallRemark.awaitingResendStep = '';
+            if (recallService) {
+                recallService.remark = JSON.stringify(recallRemark);
+                asset.markModified('services');
+            }
+            asset.activeServiceWorkflow.stage = 'pending_admin_officer';
+            await pushWorkflowHistory(asset, {
+                stage: 'pending_hr',
+                action: 'recall',
+                note: 'Task returned from HR. Pending with Vehicle Admin',
+                byName: actorName,
+                bySignatureUrl: actorSignatureUrl,
+            });
+            persistWorkflowSnapshotToServiceSubdoc(asset);
+            asset.markModified('activeServiceWorkflow');
+            await asset.save();
+            try {
+                const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+                await syncVehicleServiceFlowFromAsset(asset, recallService?._id || wf.serviceRecordId, { email: true });
+            } catch (flowErr) {
+                console.error('[VehicleServiceWorkflow] Recall handoff failed:', flowErr);
+            }
+            const recallFresh = await AssetItem.findById(asset._id).populate(
+                'assignedTo',
+                'firstName lastName employeeId',
+            );
+            return res.json({ message: 'Recalled — pending with Vehicle Admin', asset: recallFresh });
         }
 
         if (action === 'save') {

@@ -2,6 +2,8 @@ import EmployeeBasic from '../models/EmployeeBasic.js';
 import EmployeeContact from '../models/EmployeeContact.js';
 import { AUTOMATED_WHATSAPP, sendAutomatedWhatsApp } from './whatsappAutomation.js';
 import { isValidWhatsAppPhone, normalizeWhatsAppPhone } from './normalizeWhatsAppPhone.js';
+import { serviceInitiatorName } from './vehicleServiceActors.js';
+import { requesterNameFromService } from './vehicleServiceNotificationCopy.js';
 
 function parseRemark(service) {
     if (!service?.remark) return {};
@@ -19,6 +21,68 @@ function scheduleLocationText(remark) {
     const link = String(remark?.garageMapLink || '').trim();
     if (place && link && link !== place) return `${place} ${link}`;
     return place || link;
+}
+
+function vehicleTitle(asset) {
+    const brand = String(asset?.vehicleBrand || asset?.typeId?.name || '').trim();
+    const name = String(asset?.assetName || asset?.name || '').trim();
+    if (brand && name && !name.toLowerCase().includes(brand.toLowerCase())) return `${brand} ${name}`;
+    return name || brand || String(asset?.assetId || 'Vehicle').trim() || 'Vehicle';
+}
+
+function vehicleNumber(asset) {
+    return [asset?.plateEmirate, asset?.plateNumber].filter(Boolean).join(' ').trim() || '—';
+}
+
+/** Exact cancellation copy. Template sending flattens the line breaks into the existing placeholder. */
+export function vehicleServiceCancellationMessage({ name, vehicle, plate, serviceNo, reason }) {
+    const who = String(name || 'Requester').trim() || 'Requester';
+    const why = String(reason || '').trim() || 'Cancelled';
+    return [
+        `Dear ${who}, your vehicle service request for ${vehicle} – ${plate}, Service No. ${serviceNo}, has been cancelled.`,
+        '',
+        `Reason: ${why}`,
+        '',
+        'VERP – Vehicle Management',
+    ].join('\n');
+}
+
+function escapeName(value) {
+    return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function employeeById(id) {
+    try {
+        if (!id) return null;
+        if (typeof id === 'object') {
+            const objectId = id._id || id.id;
+            if (!objectId) return id.employeeId ? id : null;
+            id = objectId;
+        }
+        const text = String(id).trim();
+        const select = 'firstName lastName employeeId companyEmail workEmail personalEmail email';
+        if (/^[a-f\d]{24}$/i.test(text)) return EmployeeBasic.findById(text).select(select).lean();
+        return EmployeeBasic.findOne({ employeeId: text }).select(select).lean();
+    } catch {
+        return null;
+    }
+}
+
+async function employeeByName(fullName) {
+    const parts = String(fullName || '').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return null;
+    const first = parts[0];
+    const last = parts.slice(1).join(' ');
+    const query = last
+        ? { firstName: new RegExp(`^${escapeName(first)}$`, 'i'), lastName: new RegExp(`^${escapeName(last)}$`, 'i') }
+        : { firstName: new RegExp(`^${escapeName(first)}$`, 'i') };
+    return EmployeeBasic.findOne(query)
+        .select('firstName lastName employeeId companyEmail workEmail personalEmail email')
+        .lean();
+}
+
+function personLabel(employee) {
+    return [employee?.firstName, employee?.lastName].filter(Boolean).join(' ').trim();
 }
 
 function vehicleLabel(asset) {
@@ -243,25 +307,54 @@ export async function notifyVehicleServiceCancelled(asset, service) {
     if (!asset || !service) return;
     const remark = parseRemark(service);
     if (remark.cancellationNotifiedAt) return;
-    const requesterId = remark.requestedByEmployeeId || service.requestedBy || null;
-    const employee = requesterId
-        ? await EmployeeBasic.findById(requesterId)
-            .select('firstName lastName employeeId companyEmail workEmail personalEmail email')
-            .lean()
-        : null;
-    const name = [employee?.firstName, employee?.lastName].filter(Boolean).join(' ').trim() || remark.requestedByName || '';
-    const plate = [asset?.plateEmirate, asset?.plateNumber].filter(Boolean).join(' ').trim();
-    const vehicle = String(asset?.name || 'Vehicle').trim();
-    const serviceNo = String(service.serviceReqNo || '').trim();
+
+    const initiatorName = requesterNameFromService(service) || serviceInitiatorName(remark);
+    const candidateIds = [
+        remark.initiatedByEmployeeId,
+        remark.requestedByEmployeeId,
+        service.requestedBy,
+    ];
+    let employee = null;
+    for (const id of candidateIds) {
+        const row = await employeeById(id);
+        if (!row) continue;
+        const rowName = personLabel(row);
+        if (!initiatorName || rowName.toLowerCase() === initiatorName.toLowerCase()) {
+            employee = row;
+            break;
+        }
+    }
+    if (!employee && initiatorName && initiatorName !== 'Employee') {
+        employee = await employeeByName(initiatorName);
+    }
+
+    const name = initiatorName && initiatorName !== 'Employee'
+        ? initiatorName
+        : personLabel(employee) || remark.requestedByName || 'Requester';
+    const vehicle = vehicleTitle(asset);
+    const plate = vehicleNumber(asset);
+    const serviceNo = String(service.serviceReqNo || service.serviceNumber || '').trim() || '—';
     const reason = String(remark.cancellationReason || remark.workflowReturnNote || '').trim();
-    const message = `Dear ${name}, your vehicle service request for ${vehicle} – ${plate}, Service No. ${serviceNo}, has been cancelled. Reason: ${reason} VERP – Vehicle Management`;
+    const message = vehicleServiceCancellationMessage({ name, vehicle, plate, serviceNo, reason });
+
     if (!employee) {
         remark.requesterReviewRequired = true;
+        remember(remark, {
+            kind: 'cancelled',
+            at: new Date().toISOString(),
+            employeeName: name,
+            ok: false,
+            status: 'skipped',
+            error: 'original_requester_not_found',
+            intendedMessage: message,
+        });
         service.remark = JSON.stringify(remark);
         asset.markModified?.('services');
         if (typeof asset.save === 'function') await asset.save().catch(() => {});
+        console.error('[VehicleServiceWhatsApp] cancelled skipped: original requester was not found');
         return;
     }
+
     try {
         const { sendVehicleServiceWorkflowEmail } = await import('./sendVehicleServiceWorkflowEmail.js');
         const { vehicleServiceDetailsPath } = await import('./vehicleServiceAdminOfficerNotification.js');
@@ -275,7 +368,8 @@ export async function notifyVehicleServiceCancelled(asset, service) {
             paragraphs: [
                 `Dear ${name},`,
                 `Your vehicle service request for ${vehicle} – ${plate}, Service No. ${serviceNo}, has been cancelled.`,
-                `Reason: ${reason}`,
+                `Reason: ${reason || 'Cancelled'}`,
+                'VERP – Vehicle Management',
             ],
             serviceReqNo: serviceNo,
             linkPath: vehicleServiceDetailsPath(asset._id, service._id, service.serviceType),
@@ -283,6 +377,7 @@ export async function notifyVehicleServiceCancelled(asset, service) {
     } catch (error) {
         console.error('[VehicleServiceWhatsApp] cancellation email failed:', error?.message || error);
     }
+
     const phone = await whatsAppPhone(employee);
     if (phone) {
         const result = await deliver('cancelled', employee, phone, [message, reason || 'Cancelled']);
@@ -290,13 +385,33 @@ export async function notifyVehicleServiceCancelled(asset, service) {
             kind: 'cancelled',
             at: new Date().toISOString(),
             employeeId: employee.employeeId || '',
+            employeeName: name,
             phone,
+            template: result.template,
+            messageId: result.messageId,
             ok: result.ok,
             status: result.ok ? 'accepted' : 'failed',
             intendedMessage: message,
             error: result.error,
         });
+        if (!result.ok) {
+            console.error(`[VehicleServiceWhatsApp] cancelled failed: ${result.error || 'not sent'}`);
+        }
+    } else {
+        remember(remark, {
+            kind: 'cancelled',
+            at: new Date().toISOString(),
+            employeeId: employee.employeeId || '',
+            employeeName: name,
+            phone: '',
+            ok: false,
+            status: 'skipped',
+            error: 'no_whatsapp_number',
+            intendedMessage: message,
+        });
+        console.error(`[VehicleServiceWhatsApp] cancelled skipped: no WhatsApp number for ${employee.employeeId || name}`);
     }
+
     remark.cancellationNotifiedAt = new Date().toISOString();
     service.remark = JSON.stringify(remark);
     asset.markModified?.('services');
