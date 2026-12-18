@@ -29,6 +29,30 @@ describe('leave page salary deductions', () => {
         assert.equal(summary.annual.amount, 80);
     });
 
+    it('does not deduct authorized leave on a day already covered by comp off', () => {
+        const covered = {
+            date: '2026-11-04',
+            statusKey: 'authorized_leave',
+            requestedStatusKey: 'authorized_leave',
+            leaveRequestStatus: 'approved',
+            flexibleFromOtDate: '2026-11-03',
+            leaveDeductionTimes: 2,
+        };
+        assert.equal(shownDeductionKind(covered), 'compoff_leave');
+        const summary = summarizeLeavePageDeductions({
+            records: [
+                covered,
+                { date: '2026-11-20', statusKey: 'authorized_leave' },
+            ],
+            daily: 50,
+            from: '2026-11-01',
+            to: '2026-11-30',
+            authTimes: 1,
+        });
+        assert.equal(summary.authorized.days, 1);
+        assert.equal(summary.authorized.amount, 50);
+    });
+
     it('keeps a real unauthorized day at the unauthorized rate', () => {
         const summary = summarizeLeavePageDeductions({
             records: [{ date: '2026-10-05', statusKey: 'unauthorized_leave' }],

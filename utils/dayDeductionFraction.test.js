@@ -42,6 +42,16 @@ describe('day deduction fraction', () => {
         assert.equal(dayDeductionFraction(halfHours, [halfHours], { authorizedLeaveDeductionDays: 1 }, week), 0.5);
     });
 
+    it('does not deduct a comp off day that is still stored as authorized leave', () => {
+        const row = {
+            date: '2026-11-04',
+            statusKey: 'authorized_leave',
+            flexibleFromOtDate: '2026-11-03',
+            leaveDeductionTimes: 2,
+        };
+        assert.equal(dayDeductionFraction(row, [row], { authorizedLeaveDeductionDays: 1 }, week), 0);
+    });
+
     it('uses the leave multiplier when that day deducts', () => {
         const full = { date: '2026-10-05', statusKey: 'unauthorized_leave' };
         const half = { date: '2026-10-06', statusKey: 'authorized_leave', leaveRequestDayPart: 'half' };

@@ -1,5 +1,5 @@
 import { isHourLossWaived, explicitAuthorizedHourShare, isDeductionWaived } from './deductionWaive.js';
-import { flexibleExactLossHours, requiredHoursForDate } from './flexibleAttendance.js';
+import { flexibleExactLossHours, isNextDayCompOffAttendance, requiredHoursForDate } from './flexibleAttendance.js';
 import { missedPunchDeduction } from './lateDeductionPolicy.js';
 import { punchAttendanceKind } from './partialLeaveWindow.js';
 import { addDays } from './salaryHistoricalCalculations.js';
@@ -79,6 +79,7 @@ export function leaveDeductionCountWindow({ monthKey, joinKey = '', processingSt
 }
 
 function deductionKind(row) {
+    if (isNextDayCompOffAttendance(row)) return 'compoff_leave';
     const status = String(row?.statusKey || '');
     if (LEAVE_STATUS.has(status)) return status;
     if (String(row?.hourAdjustStatus || '') === 'approved' && row?.hourAdjustKind) {
@@ -90,6 +91,7 @@ function deductionKind(row) {
 /** Same type the Leave page salary deduction table uses for one attendance day. */
 export function shownDeductionKind(row) {
     if (isSuspendedAttendance(row)) return 'suspended';
+    if (isNextDayCompOffAttendance(row)) return 'compoff_leave';
     const status = String(row?.statusKey || '');
     if (status === 'sandwich') return 'sandwich';
     const approved = String(row?.leaveRequestStatus || '').toLowerCase() === 'approved';
@@ -120,6 +122,7 @@ function isSuspendedAttendance(row) {
 
 function leaveKeyOf(row) {
     if (isSuspendedAttendance(row)) return '';
+    if (isNextDayCompOffAttendance(row)) return 'compoff_leave';
     const key = String(row?.statusKey || '');
     if (SANDWICH_LEAVE_KEYS.has(key)) return key;
     const requested = String(row?.requestedStatusKey || '');

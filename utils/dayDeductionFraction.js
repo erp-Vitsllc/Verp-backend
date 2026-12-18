@@ -1,4 +1,5 @@
 import { explicitAuthorizedHourShare, isDeductionWaived, isHourLossWaived } from './deductionWaive.js';
+import { isNextDayCompOffAttendance } from './flexibleAttendance.js';
 import { lateInOutSummary, missedPunchDeduction } from './lateDeductionPolicy.js';
 import { partialLeavePortion, punchAttendanceKind } from './partialLeaveWindow.js';
 
@@ -50,7 +51,7 @@ function lateFraction(rows, policy, week) {
  * change in the month total if this day is removed, so a free allowance stays at 0.
  */
 export function dayDeductionFraction(target, monthRows = [], policy = {}, week = null) {
-    if (!target || isDeductionWaived(target)) return 0;
+    if (!target || isDeductionWaived(target) || isNextDayCompOffAttendance(target)) return 0;
     const kind = salaryKind(target);
     if (kind === 'authorized_leave') {
         const share = explicitAuthorizedHourShare(target);
