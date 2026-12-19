@@ -1715,6 +1715,18 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             allowed = await isUserInFlowchart(req.user, 'admincontroller').catch(() => false);
         }
         if (!allowed && recallAllowed) allowed = true;
+        if (!allowed && action === 'reject') {
+            const rejectFrom = String(req.body?.rejectFrom || '').trim().toLowerCase();
+            const adminCancel = rejectFrom === 'admin' || stage === 'pending_admin_officer' || stage === 'admin';
+            if (adminCancel) {
+                const cancelRemark = parseRemarkMeta(serviceSubEarly?.remark);
+                const stillPending = ['draft', 'pending'].includes(String(cancelRemark.requestStatus || '').toLowerCase());
+                const { actorMayCreateOrInitiateVehicleService } = await import('../utils/oilServiceWorkflow.js');
+                allowed =
+                    (await actorMayRecallFromHr(req.user).catch(() => false)) ||
+                    (stillPending && (await actorMayCreateOrInitiateVehicleService(req.user).catch(() => false)));
+            }
+        }
         if (!allowed) {
             return res.status(403).json({
                 message: oilCashAtPaymentStage
