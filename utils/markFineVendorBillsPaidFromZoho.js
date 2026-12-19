@@ -209,7 +209,7 @@ export async function syncFineVendorBillStatusFromZoho(fineDoc, { fetchLive = fa
  */
 export async function syncFineListVendorBillStatusFromZoho(
     fines = [],
-    { fetchLive = 'unpaidOnly' } = {},
+    { fetchLive = false } = {},
 ) {
     const list = Array.isArray(fines) ? fines : [];
     const withBill = list.filter((f) => clean(f?.zohoBillId) && f?._id);

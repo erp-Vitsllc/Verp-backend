@@ -5661,7 +5661,7 @@ export const getAssetItemDetail = async (req, res) => {
                         await maybeAutoCreateOilServiceDue(bgItem);
                         try {
                             await syncVehicleServicePaymentStatusFromZoho(bgItem, {
-                                fetchLive: 'unpaidOnly',
+                                fetchLive: false,
                             });
                         } catch (payBgErr) {
                             console.warn(
@@ -6859,7 +6859,7 @@ export const getAssetItemDetail = async (req, res) => {
                         }
                         try {
                             await syncVehicleServicePaymentStatusFromZoho(bgItem, {
-                                fetchLive: 'unpaidOnly',
+                                fetchLive: false,
                             });
                         } catch (payBgErr) {
                             console.warn(

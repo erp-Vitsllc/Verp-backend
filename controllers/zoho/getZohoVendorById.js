@@ -1,4 +1,6 @@
-import { fetchVendorContact } from '../../services/zohoService.js';
+import ZohoVendor from '../../models/ZohoVendor.js';
+import { fetchVendorContact, getZohoOrganizationId } from '../../services/zohoService.js';
+import { getExplicitSyncPreference } from '../../services/zohoContactSyncService.js';
 import { mapZohoErrorStatus } from './zohoVendorPaymentUtils.js';
 
 function formatAddress(address) {
@@ -46,9 +48,41 @@ export const getZohoVendorById = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Vendor id is required.' });
         }
 
-        const contact = await fetchVendorContact(vendorId);
+        let contact = null;
+        if (getExplicitSyncPreference(req) === true) {
+            contact = await fetchVendorContact(vendorId);
+        } else {
+            const organizationId = String(getZohoOrganizationId() || '').trim();
+            const filter = {
+                $or: [{ zohoContactId: vendorId }, { zohoVendorId: vendorId }],
+            };
+            if (organizationId) filter.organizationId = organizationId;
+            const doc = await ZohoVendor.findOne(filter).lean();
+            if (doc?.zohoRaw && typeof doc.zohoRaw === 'object') {
+                contact = doc.zohoRaw;
+            } else if (doc) {
+                contact = {
+                    contact_id: doc.zohoContactId,
+                    contact_name: doc.contactName,
+                    company_name: doc.companyName,
+                    email: doc.email,
+                    phone: doc.phone,
+                    mobile: doc.mobile,
+                    currency_code: doc.currencyCode,
+                    outstanding_payable_amount: doc.outstandingPayableAmount,
+                    unused_credits_payable_amount: doc.unusedCreditsPayableAmount,
+                    payment_terms: doc.paymentTerms,
+                    payment_terms_label: doc.paymentTermsLabel,
+                    place_of_contact: doc.placeOfContact,
+                    status: doc.isActive === false ? 'inactive' : 'active',
+                };
+            }
+        }
         if (!contact) {
-            return res.status(404).json({ success: false, message: 'Vendor not found in Zoho Books.' });
+            return res.status(404).json({
+                success: false,
+                message: 'Vendor not found in ERP. Click Refresh on Vendors to load it from Zoho.',
+            });
         }
 
         const billing = contact.billing_address || contact.address || {};

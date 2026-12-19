@@ -1972,7 +1972,8 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             const serviceSub = asset.services?.id?.(wf.serviceRecordId);
             const incomingType = serviceUpdates?.serviceType || serviceSub?.serviceType || wf.serviceTypeLabel;
             const meta = parseRemarkMeta(serviceUpdates?.remark);
-            const choice = String(meta?.approvedQuotationChoice || '').trim();
+            const savedMeta = parseRemarkMeta(serviceSub?.remark);
+            const choice = String(meta?.approvedQuotationChoice || savedMeta?.approvedQuotationChoice || '').trim();
             if (requiresQuotationSelection(incomingType)) {
                 const qCount = availableQuotationCount(serviceSub, serviceUpdates);
                 if (qCount > 1) {

@@ -258,7 +258,7 @@ export async function markVehicleGarageServicesPaidFromZohoBillIds(zohoBillIds =
  *   - false: use ZohoBill cache only
  *   - 'unpaidOnly': live-fetch only when service is not already Paid (heals Zoho-paid / ERP-stale)
  */
-export async function syncVehicleServicePaymentStatusFromZoho(assetDoc, { fetchLive = true } = {}) {
+export async function syncVehicleServicePaymentStatusFromZoho(assetDoc, { fetchLive = false } = {}) {
     if (!assetDoc?.services?.length) return { updatedCount: 0, checked: 0 };
 
     const orgFallbacks = [

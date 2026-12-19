@@ -1,13 +1,11 @@
 import ZohoBill from '../../models/ZohoBill.js';
 import ZohoExpense from '../../models/ZohoExpense.js';
+import ZohoVendor from '../../models/ZohoVendor.js';
 import {
     fetchLocations,
     fetchNextVendorPaymentNumber,
     fetchPaymentAccounts,
     fetchPaymentModes,
-    fetchVendorBills,
-    fetchVendorContact,
-    fetchVendorExpenses,
     getZohoOrganizationId,
 } from '../../services/zohoService.js';
 import {
@@ -59,42 +57,15 @@ async function loadVendorPayables(vendorId) {
         return { bills: [], expenses: [], source: 'none' };
     }
 
-    const [zohoBillsResult, zohoExpensesResult, dbBills, dbExpenses] = await Promise.all([
-        fetchVendorBills({ vendorId: id })
-            .then((rows) => ({ ok: true, rows }))
-            .catch((error) => ({ ok: false, rows: [], error })),
-        fetchVendorExpenses({ vendorId: id })
-            .then((rows) => ({ ok: true, rows }))
-            .catch((error) => ({ ok: false, rows: [], error })),
+    const [bills, expenses] = await Promise.all([
         listOpenVendorBillsFromDb(id).catch(() => []),
         listOpenVendorExpensesFromDb(id).catch(() => []),
     ]);
 
-    if (!zohoBillsResult.ok && zohoBillsResult.error) {
-        console.warn(
-            '[ZohoVendorPaymentSupport] Bills from Zoho failed:',
-            zohoBillsResult.error?.message || zohoBillsResult.error,
-        );
-    }
-    if (!zohoExpensesResult.ok && zohoExpensesResult.error) {
-        console.warn(
-            '[ZohoVendorPaymentSupport] Expenses from Zoho failed:',
-            zohoExpensesResult.error?.message || zohoExpensesResult.error,
-        );
-    }
-
-    const bills = zohoBillsResult.rows?.length ? zohoBillsResult.rows : dbBills;
-    const expenses = zohoExpensesResult.rows?.length ? zohoExpensesResult.rows : dbExpenses;
-
     return {
         bills,
         expenses,
-        source:
-            zohoBillsResult.ok || zohoExpensesResult.ok
-                ? bills === zohoBillsResult.rows || expenses === zohoExpensesResult.rows
-                    ? 'zoho+database'
-                    : 'zoho'
-                : 'database',
+        source: 'database',
     };
 }
 
@@ -148,7 +119,26 @@ export const getZohoVendorPaymentSupport = async (req, res) => {
                     : Promise.resolve({ bills: [], expenses: [], source: 'none' }),
                 fetchLocations(),
                 fetchPaymentModes(),
-                vendorId ? fetchVendorContact(vendorId) : Promise.resolve(null),
+                vendorId
+                    ? ZohoVendor.findOne({
+                          organizationId: getZohoOrganizationId(),
+                          $or: [{ zohoContactId: vendorId }, { zohoVendorId: vendorId }],
+                      })
+                          .lean()
+                          .then((doc) =>
+                              doc?.zohoRaw && typeof doc.zohoRaw === 'object'
+                                  ? doc.zohoRaw
+                                  : doc
+                                    ? {
+                                          contact_id: doc.zohoContactId,
+                                          contact_name: doc.contactName,
+                                          company_name: doc.companyName,
+                                          payment_terms: doc.paymentTerms,
+                                          payment_terms_label: doc.paymentTermsLabel,
+                                      }
+                                    : null,
+                          )
+                    : Promise.resolve(null),
                 fetchNextVendorPaymentNumber().catch(() => ''),
             ]);
 

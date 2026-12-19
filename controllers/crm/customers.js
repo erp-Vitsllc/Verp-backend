@@ -162,24 +162,7 @@ async function findZohoCustomer(zohoContactId) {
 }
 
 async function zohoSource(doc) {
-    let source = doc;
-    try {
-        const contact = await fetchVendorContact(doc.zohoContactId);
-        if (contact) {
-            source = {
-                ...doc,
-                companyName: text(contact.company_name) || doc.companyName,
-                contactName: text(contact.contact_name || contact.customer_name) || doc.contactName,
-                email: text(contact.email) || doc.email,
-                phone: text(contact.phone) || doc.phone,
-                mobile: text(contact.mobile) || doc.mobile,
-                zohoRaw: contact,
-            };
-        }
-    } catch {
-        source = doc;
-    }
-    return source;
+    return doc;
 }
 
 async function customerFromZoho(zohoContactId) {
@@ -333,15 +316,12 @@ export async function findVisibleZohoContact(customerId, zohoId) {
     const adopted = await CrmCustomerContact.findOne({ customerId, zohoPersonId: zohoId }).select('_id').lean();
     if (adopted) return null;
     if ((row.suppressedZohoContactIds || []).map(String).includes(String(zohoId))) return null;
-    const source = row.zohoContactId
-        ? await zohoSource({
-            zohoContactId: row.zohoContactId,
-            companyName: row.name,
-            contactName: row.primaryContact,
-            email: row.email,
-            phone: row.phone,
-        })
-        : { zohoRaw: {} };
+    const zohoDoc = row.zohoContactId
+        ? await ZohoCustomer.findOne({
+            $or: [{ zohoContactId: String(row.zohoContactId) }, { zohoCustomerId: String(row.zohoContactId) }],
+        }).lean()
+        : null;
+    const source = zohoDoc || { zohoRaw: {} };
     const zohoRaw = source.zohoRaw && typeof source.zohoRaw === 'object' ? source.zohoRaw : {};
     return contactRows(zohoRaw, row).find((contact) => contact.id === zohoId) || null;
 }
@@ -522,6 +502,13 @@ export async function syncCustomerFromZoho(req, res) {
             }
         }
         if (!text(row.zohoContactId)) throw httpError(400, 'This customer is not linked to Zoho.');
+        const contact = await fetchVendorContact(row.zohoContactId);
+        if (contact && typeof contact === 'object') {
+            await ZohoCustomer.updateOne(
+                { zohoContactId: String(row.zohoContactId) },
+                { $set: { zohoRaw: contact, lastSyncedAt: new Date() } },
+            );
+        }
         const detail = await loadCustomerDetail(row);
         const amounts = { currencyCode: detail.currencyCode || 'AED' };
         if (detail.outstandingPayment != null) amounts.outstandingReceivableAmount = detail.outstandingPayment;

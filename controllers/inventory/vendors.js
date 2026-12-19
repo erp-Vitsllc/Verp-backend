@@ -4,9 +4,8 @@ import InventoryVendor from '../../models/inventory/InventoryVendor.js';
 import InventoryVendorContact from '../../models/inventory/InventoryVendorContact.js';
 import ItemBrand from '../../models/inventory/ItemBrand.js';
 import ItemCategory from '../../models/inventory/ItemCategory.js';
-import { fetchPurchaseOrdersByStatus, fetchVendorContact, getZohoOrganizationId } from '../../services/zohoService.js';
+import { fetchVendorContact, getZohoOrganizationId } from '../../services/zohoService.js';
 import { listErpVendorZohoBills, pendingErpBillCounts } from '../../utils/erpVendorZohoBills.js';
-import { withZohoOrganization } from '../../utils/zohoOrgContext.js';
 import { presentContact, withSinglePrimary } from './vendorContacts.js';
 import { cleanName, httpError, listLimit, nameKey, sendError } from './http.js';
 import { holdNewRecord } from '../../utils/purchaseApproval.js';
@@ -180,28 +179,7 @@ async function contactNamesFor(vendorIds) {
 }
 
 async function zohoSource(doc) {
-    let source = doc;
-    try {
-        const contact = await fetchVendorContact(doc.zohoContactId);
-        if (contact) {
-            source = {
-                ...doc,
-                companyName: text(contact.company_name) || doc.companyName,
-                contactName: text(contact.contact_name) || doc.contactName,
-                email: text(contact.email) || doc.email,
-                phone: text(contact.phone) || doc.phone,
-                mobile: text(contact.mobile) || doc.mobile,
-                locationName: text(contact.location_name || contact.branch_name) || doc.locationName,
-                paymentTerms: contact.payment_terms ?? doc.paymentTerms,
-                paymentTermsLabel: text(contact.payment_terms_label) || doc.paymentTermsLabel,
-                placeOfContact: text(contact.place_of_contact) || doc.placeOfContact,
-                zohoRaw: contact,
-            };
-        }
-    } catch {
-        source = doc;
-    }
-    return source;
+    return doc;
 }
 
 function storedZohoRaw(doc) {
@@ -219,8 +197,8 @@ async function storedZohoVendor(zohoContactId) {
 async function persistLiveZohoVendor(zohoContactId) {
     const id = text(zohoContactId);
     if (!id) return;
-    const source = await zohoSource({ zohoContactId: id, zohoRaw: {} });
-    const raw = storedZohoRaw(source);
+    const contact = await fetchVendorContact(id);
+    const raw = contact && typeof contact === 'object' ? contact : {};
     if (!Object.keys(raw).length) return;
     const outstanding = finiteAmount(raw.outstanding_payable_amount ?? raw.outstanding_payable_amount_bcy);
     const credits = finiteAmount(raw.unused_credits_payable_amount ?? raw.unused_credits_payable_amount_bcy);
@@ -712,41 +690,8 @@ function openLposForContact(docs, contactId, counts) {
 const OPEN_LPO_TTL_MS = 3 * 60 * 1000;
 const openLpoCache = { at: 0, counts: new Map(), pending: null };
 
-function zohoOrganizationIds() {
-    return [...new Set(
-        [
-            process.env.ZOHO_ORGANIZATION_ID,
-            process.env.ZOHO_ORGANIZATION_ID_NNIT,
-            process.env.ZOHO_ORGANIZATION_ID_VEGA,
-        ].map((value) => text(value)).filter(Boolean),
-    )];
-}
-
 async function loadOpenLpoCounts() {
-    const counts = new Map();
-    const seen = new Set();
-    const orgs = zohoOrganizationIds();
-    const targets = orgs.length ? orgs : [''];
-    for (const orgId of targets) {
-        try {
-            await withZohoOrganization(orgId || null, async () => {
-                const [openRows, partialRows] = await Promise.all([
-                    fetchPurchaseOrdersByStatus('Status.Open'),
-                    fetchPurchaseOrdersByStatus('Status.PartiallyBilled'),
-                ]);
-                [...openRows, ...partialRows].forEach((row) => {
-                    const poId = text(row?.purchaseorder_id);
-                    const vendorId = text(row?.vendor_id);
-                    if (!poId || !vendorId || seen.has(poId)) return;
-                    seen.add(poId);
-                    counts.set(vendorId, (counts.get(vendorId) || 0) + 1);
-                });
-            });
-        } catch (error) {
-            console.warn('[VendorList] Open LPO count skipped', orgId || 'default', error?.message || error);
-        }
-    }
-    return counts;
+    return openLpoCache.counts;
 }
 
 function openLpoCounts() {

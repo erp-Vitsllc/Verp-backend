@@ -425,7 +425,7 @@ export async function syncApprovedUtilityBillsPaidFromZoho({
     entryId = null,
     billIds = null,
     userId = null,
-    fetchLive = true,
+    fetchLive = false,
 } = {}) {
     const baseFilter = {
         $or: [

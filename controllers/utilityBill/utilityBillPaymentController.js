@@ -1105,7 +1105,7 @@ export async function listUtilityBillPayments(req, res) {
                     entryId: syncEntryId,
                     billIds: syncEntryId ? null : linked.map((b) => b._id),
                     userId: actor?._id || req.user?._id || null,
-                    fetchLive: true,
+                    fetchLive: false,
                 });
             } catch (syncErr) {
                 console.warn(
@@ -1129,7 +1129,7 @@ export async function listUtilityBillPayments(req, res) {
             }
             const numbered = await attachZohoBillNumbers(bills, {
                 persistModel: UtilityBillPayment,
-                fetchLive: true,
+                fetchLive: false,
             });
             return res.status(200).json({ bills: numbered.map(withPermissions) });
         }
@@ -1213,7 +1213,7 @@ export async function listUtilityBillPayments(req, res) {
 
         const numbered = await attachZohoBillNumbers(bills, {
             persistModel: UtilityBillPayment,
-            fetchLive: true,
+            fetchLive: false,
         });
         return res.status(200).json({ bills: numbered.map(withPermissions) });
     } catch (err) {
@@ -1261,7 +1261,7 @@ export async function getUtilityBillBatch(req, res) {
                 await syncApprovedUtilityBillsPaidFromZoho({
                     billIds: linkedIds,
                     userId: req.user?._id || null,
-                    fetchLive: true,
+                    fetchLive: false,
                 });
                 const batchKey = bills[0]?.batchId || batchId;
                 bills = await UtilityBillPayment.find(
@@ -1361,7 +1361,7 @@ export async function getUtilityBillBatch(req, res) {
             bills: (
                 await attachZohoBillNumbers(bills, {
                     persistModel: UtilityBillPayment,
-                    fetchLive: true,
+                    fetchLive: false,
                 })
             ).map((b) =>
                 withBillActorFlags(b, actor, accountsGate, hrGate, {
@@ -3067,7 +3067,7 @@ export async function getUtilityBillPayment(req, res) {
                 await syncApprovedUtilityBillsPaidFromZoho({
                     billIds: [bill._id],
                     userId: req.user?._id || null,
-                    fetchLive: true,
+                    fetchLive: false,
                 });
                 bill = await UtilityBillPayment.findById(req.params.id).lean();
             } catch (syncErr) {
@@ -3080,7 +3080,7 @@ export async function getUtilityBillPayment(req, res) {
 
         const [numbered] = await attachZohoBillNumbers([bill], {
             persistModel: UtilityBillPayment,
-            fetchLive: true,
+            fetchLive: false,
         });
         const actor = await resolveRequesterEmployee(req.user);
         const accountsGate = await isActorAccountsOrAdmin(actor, req.user);

@@ -2202,8 +2202,13 @@ export async function fetchPaymentAccounts(options = {}) {
     const organizationId = String(getZohoOrganizationId() || '').trim() || 'default';
     const cacheKey = `${organizationId}:${includeInactive ? 'all' : 'active'}`;
     const cached = paymentAccountsCache.get(cacheKey);
-    if (cached && Date.now() - cached.at < PAYMENT_ACCOUNTS_CACHE_TTL_MS && cached.rows?.length) {
+    if (cached?.rows?.length) {
         return cached.rows;
+    }
+
+    const disk = await readCoaDisk(organizationId, includeInactive);
+    if (disk.length) {
+        return rememberCoa(cacheKey, disk);
     }
 
     if (zohoOrganizationRateLimitMessage(organizationId)) {
@@ -2356,8 +2361,13 @@ export async function fetchBankAccounts({ includeInactive = false } = {}) {
     const organizationId = String(getZohoOrganizationId() || '').trim() || 'default';
     const cacheKey = `${organizationId}:${includeInactive ? 'all' : 'active'}`;
     const cached = bankAccountsCache.get(cacheKey);
-    if (cached && Date.now() - cached.at < BANK_ACCOUNTS_CACHE_TTL_MS && cached.rows?.length) {
+    if (cached?.rows?.length) {
         return cached.rows;
+    }
+    const disk = await readSupportDisk(`bank-${includeInactive ? 'all' : 'active'}`, organizationId);
+    if (disk.length) {
+        bankAccountsCache.set(cacheKey, { at: Date.now(), rows: disk });
+        return disk;
     }
 
     const filters = includeInactive
@@ -2399,6 +2409,7 @@ export async function fetchBankAccounts({ includeInactive = false } = {}) {
 
     if (rows.length) {
         bankAccountsCache.set(cacheKey, { at: Date.now(), rows });
+        await writeSupportDisk(`bank-${includeInactive ? 'all' : 'active'}`, organizationId, rows);
         return rows;
     }
 
@@ -2431,11 +2442,15 @@ export async function fetchZohoCurrencies() {
 
 /** Org taxes (GET /settings/taxes) — used by Record Expense. */
 export async function fetchZohoTaxes() {
+    const organizationId = String(getZohoOrganizationId() || '').trim() || 'default';
+    const cached = await readSupportDisk('taxes', organizationId);
+    if (cached.length) return cached;
+
     try {
         const data = await requestZohoBooks('/settings/taxes', { timeout: 30000 });
-        if (Array.isArray(data.taxes)) return data.taxes;
-        if (Array.isArray(data.tax)) return data.tax;
-        return [];
+        const rows = Array.isArray(data.taxes) ? data.taxes : Array.isArray(data.tax) ? data.tax : [];
+        if (rows.length) await writeSupportDisk('taxes', organizationId, rows);
+        return rows;
     } catch (err) {
         console.warn('[ZohoTaxes] Failed to load taxes:', err?.message || err);
         return [];
@@ -2447,6 +2462,10 @@ export async function fetchZohoTaxes() {
  * GET /reportingtags then GET /reportingtags/{id}/options/all per active tag.
  */
 export async function fetchZohoReportingTags() {
+    const organizationId = String(getZohoOrganizationId() || '').trim() || 'default';
+    const cached = await readSupportDisk('reporting-tags', organizationId);
+    if (cached.length) return cached;
+
     try {
         const data = await requestZohoBooks('/reportingtags', { timeout: 30000 });
         const tags = Array.isArray(data.reporting_tags) ? data.reporting_tags : [];
@@ -2513,9 +2532,11 @@ export async function fetchZohoReportingTags() {
             }),
         );
 
-        return withOptions
+        const rows = withOptions
             .filter(Boolean)
             .sort((a, b) => (a.tag_order || 0) - (b.tag_order || 0));
+        if (rows.length) await writeSupportDisk('reporting-tags', organizationId, rows);
+        return rows;
     } catch (err) {
         console.warn('[ZohoReportingTags] Failed to load tags:', err?.message || err);
         return [];
@@ -2661,7 +2682,36 @@ async function fetchLocationsFromRecords() {
     return Array.from(byId.values());
 }
 
+function supportDiskPath(kind, organizationId) {
+    const id = String(organizationId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_') || 'default';
+    return path.join(process.cwd(), 'data', `zoho-${kind}-${id}.json`);
+}
+
+async function readSupportDisk(kind, organizationId) {
+    try {
+        const parsed = JSON.parse(await fs.readFile(supportDiskPath(kind, organizationId), 'utf8'));
+        return Array.isArray(parsed?.rows) ? parsed.rows : [];
+    } catch {
+        return [];
+    }
+}
+
+async function writeSupportDisk(kind, organizationId, rows) {
+    if (!Array.isArray(rows) || !rows.length) return;
+    try {
+        const filePath = supportDiskPath(kind, organizationId);
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+        await fs.writeFile(filePath, JSON.stringify({ at: Date.now(), rows }));
+    } catch (error) {
+        console.warn(`[ZohoSupport] Could not save ${kind} cache:`, error?.message || error);
+    }
+}
+
 export async function fetchLocations() {
+    const organizationId = String(getZohoOrganizationId() || '').trim() || 'default';
+    const cached = await readSupportDisk('locations', organizationId);
+    if (cached.length) return cached;
+
     try {
         const data = await requestZohoBooks('/locations', {
             params: {
@@ -2674,7 +2724,10 @@ export async function fetchLocations() {
         if (Array.isArray(data?.locations)) locations = data.locations;
         else if (Array.isArray(data?.locations?.locations)) locations = data.locations.locations;
 
-        if (locations.length) return locations;
+        if (locations.length) {
+            await writeSupportDisk('locations', organizationId, locations);
+            return locations;
+        }
     } catch (error) {
         // Locations require ZohoBooks.settings.READ. A rate limit must not fan out into more Zoho calls.
         console.warn('[ZohoLocations] Failed:', error?.message || error);
@@ -2685,6 +2738,7 @@ export async function fetchLocations() {
         const fallback = await fetchLocationsFromRecords();
         if (fallback.length) {
             console.warn(`[ZohoLocations] Using ${fallback.length} location(s) from payments/bills`);
+            await writeSupportDisk('locations', organizationId, fallback);
         }
         return fallback;
     } catch (error) {
@@ -2763,6 +2817,10 @@ async function fetchPaymentModesFromPayments() {
 }
 
 export async function fetchPaymentModes() {
+    const organizationId = String(getZohoOrganizationId() || '').trim() || 'default';
+    const cached = await readSupportDisk('payment-modes', organizationId);
+    if (cached.length) return cached;
+
     try {
         const data = await requestZohoBooks('/settings/paymentmodes', {
             timeout: 30000,
@@ -2771,17 +2829,18 @@ export async function fetchPaymentModes() {
         const fromSettings = collectPaymentModes(
             data?.paymentmodes || data?.payment_modes || data?.data || [],
         );
-        if (fromSettings.length) return sortPaymentModes(fromSettings);
+        if (fromSettings.length) {
+            const sorted = sortPaymentModes(fromSettings);
+            await writeSupportDisk('payment-modes', organizationId, sorted);
+            return sorted;
+        }
     } catch (error) {
         console.warn('[ZohoPaymentModes] Failed:', error?.message || error);
     }
 
-    const fromPayments = await fetchPaymentModesFromPayments();
-    const merged = collectPaymentModes([...DEFAULT_PAYMENT_MODES, ...fromPayments]);
-    if (fromPayments.length) {
-        console.warn(`[ZohoPaymentModes] Using ${fromPayments.length} mode(s) from payments + defaults`);
-    }
-    return sortPaymentModes(merged);
+    const defaults = sortPaymentModes(DEFAULT_PAYMENT_MODES);
+    await writeSupportDisk('payment-modes', organizationId, defaults);
+    return defaults;
 }
 
 function sortPaymentModes(modes = []) {
@@ -2820,33 +2879,17 @@ function parsePaymentNumberParts(value) {
  * (Zoho UI auto-fills this; there is no dedicated "next number" endpoint).
  */
 export async function fetchNextVendorPaymentNumber() {
+    const organizationId = String(getZohoOrganizationId() || '').trim();
+    const ZohoVendorPayment = (await import('../models/ZohoVendorPayment.js')).default;
+    const rows = await ZohoVendorPayment.find(organizationId ? { organizationId } : {})
+        .select('paymentNumber')
+        .lean();
+
     let best = { prefix: '', number: 0, width: 1 };
-    let page = 1;
-    let hasMore = true;
-    // Cap to 1 page — enough for next # hint; keeps New Bill / Payment modals fast.
-    const MAX_PAGES = 1;
-
-    while (hasMore && page <= MAX_PAGES) {
-        const data = await requestZohoBooks('/vendorpayments', {
-            params: {
-                page,
-                per_page: 200,
-                sort_column: 'date',
-            },
-            timeout: 20000,
-        });
-
-        const pageRows = Array.isArray(data?.vendorpayments) ? data.vendorpayments : [];
-        pageRows.forEach((payment) => {
-            const parts = parsePaymentNumberParts(payment?.payment_number);
-            if (parts.number > best.number) {
-                best = parts;
-            }
-        });
-
-        hasMore = Boolean(data.page_context?.has_more_page) && pageRows.length > 0;
-        page += 1;
-    }
+    rows.forEach((payment) => {
+        const parts = parsePaymentNumberParts(payment?.paymentNumber);
+        if (parts.number > best.number) best = parts;
+    });
 
     const nextNumber = best.number + 1;
     return `${best.prefix}${String(nextNumber).padStart(best.width, '0')}`;

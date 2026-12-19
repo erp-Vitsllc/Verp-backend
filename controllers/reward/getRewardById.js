@@ -119,7 +119,7 @@ export const getRewardById = async (req, res) => {
 
         const rewardWithZohoNo = await attachZohoExpenseNumber(reward, {
             persistModel: Reward,
-            fetchLive: true,
+            fetchLive: false,
         });
 
         return res.status(200).json({

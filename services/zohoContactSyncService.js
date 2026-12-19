@@ -270,12 +270,9 @@ export function shouldSyncOnRead(req) {
 }
 
 /**
- * Sync when sync=true/1, skip when sync=false/0,
- * otherwise sync only if the local cache is empty.
+ * Sync only when sync=true/1. Screen loads read the ERP cache.
  */
 export function shouldSyncContactsOnRead(req, cachedCount = 0) {
-    const preference = getExplicitSyncPreference(req);
-    if (preference === true) return true;
-    if (preference === false) return false;
-    return cachedCount === 0;
+    void cachedCount;
+    return getExplicitSyncPreference(req) === true;
 }

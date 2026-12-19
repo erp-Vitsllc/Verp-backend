@@ -2239,7 +2239,20 @@ export async function submitOilServiceDetails(asset, serviceId, serviceUpdates, 
     // Keep remark.nextServiceDate as the canonical due date for auto-create + email.
     remark.nextServiceDate = nextKey;
 
+    const serviceKmRaw = remark.serviceKmReading;
+    const serviceKmReading = Number(serviceKmRaw);
+    if (serviceKmRaw == null || String(serviceKmRaw).trim() === '' || !Number.isFinite(serviceKmReading) || serviceKmReading < 0) {
+        throw new Error('KM reading during service is required.');
+    }
+    const vehicleKm = Number(asset?.currentKilometer ?? asset?.locator?.currentKilometer);
+    if (Number.isFinite(vehicleKm) && serviceKmReading > vehicleKm) {
+        throw new Error('Update your GPS before complete this service');
+    }
+    remark.serviceKmReading = serviceKmReading;
+    remark.currentKm = serviceKmReading;
+
     const currentKmCandidates = [
+        remark.serviceKmReading,
         remark.currentKm,
         service?.currentKm,
         service?.kilometer,

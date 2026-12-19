@@ -437,7 +437,7 @@ export const getFineById = async (req, res) => {
             getManagementHOD(targetEmployeeId),
         ]);
 
-        // One live Zoho GET on detail — Paid to Vendor + Serial No. need current Books data.
+        // Paid to Vendor + Serial No. come from the ERP Zoho cache. Refresh Bills to update them.
         try {
             const syncRows = (relatedFines.length ? relatedFines : fine ? [fine] : []).filter(
                 (row) => row?._id && String(row.zohoBillId || '').trim(),
@@ -446,7 +446,7 @@ export const getFineById = async (req, res) => {
                 const { syncFineListVendorBillStatusFromZoho } = await import(
                     '../../utils/markFineVendorBillsPaidFromZoho.js'
                 );
-                await syncFineListVendorBillStatusFromZoho(syncRows, { fetchLive: true });
+                await syncFineListVendorBillStatusFromZoho(syncRows, { fetchLive: false });
                 const paidRow = syncRows.find(
                     (row) => String(row.vendorBillStatus || '').toLowerCase() === 'paid',
                 );
@@ -488,7 +488,7 @@ export const getFineById = async (req, res) => {
 
         const [fineWithZohoNo] = await attachZohoBillNumbers([fine], {
             persistModel: Fine,
-            fetchLive: true,
+            fetchLive: false,
         });
 
         return res.status(200).json({

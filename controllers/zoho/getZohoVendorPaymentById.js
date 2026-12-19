@@ -25,6 +25,36 @@ export const getZohoVendorPaymentById = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Payment id is required.' });
         }
 
+        const wantsLive =
+            String(req.query?.sync || '').trim() === 'true' ||
+            String(req.query?.sync || '').trim() === '1';
+
+        if (!wantsLive) {
+            const cachedDoc = await ZohoVendorPayment.findOne({
+                organizationId: getZohoOrganizationId(),
+                zohoPaymentId: paymentId,
+            }).lean();
+            if (cachedDoc?.zohoRaw && typeof cachedDoc.zohoRaw === 'object') {
+                return res.status(200).json({
+                    success: true,
+                    data: cachedDoc.zohoRaw,
+                    meta: { source: 'database' },
+                });
+            }
+            const cached = await findLocalVendorPayment(paymentId);
+            if (cached) {
+                return res.status(200).json({
+                    success: true,
+                    data: cached,
+                    meta: { source: 'database' },
+                });
+            }
+            return res.status(404).json({
+                success: false,
+                message: 'Payment not found in ERP. Click Refresh on Payments Made to load it from Zoho.',
+            });
+        }
+
         try {
             const payment = await fetchVendorPaymentById(paymentId);
             if (payment) {
