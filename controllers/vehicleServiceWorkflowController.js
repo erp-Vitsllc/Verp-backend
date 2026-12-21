@@ -618,6 +618,20 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
     }
     if (serviceCompletionReportUrl != null) sub.serviceCompletionReport = serviceCompletionReportUrl;
     if (shopInvoiceDocUrl != null) sub.shopInvoice = shopInvoiceDocUrl;
+    if (shopBlob?.name) {
+        const invoiceName = String(shopBlob.name).trim();
+        if (invoiceName) {
+            remarkMeta.shopInvoiceName = invoiceName;
+            remarkMeta.garageInvoiceName = invoiceName;
+        }
+    }
+    if (completionBlob?.name) {
+        const reportName = String(completionBlob.name).trim();
+        if (reportName) {
+            remarkMeta.garageReportName = reportName;
+            remarkMeta.serviceReportName = reportName;
+        }
+    }
     if (isCarWashService && carWashInvoiceUrl != null) {
         sub.invoice = carWashInvoiceUrl;
         remarkMeta.invoicePublicId = carWashInvoiceUrl;
@@ -998,7 +1012,9 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
         (Array.isArray(newConditionImages) && newConditionImages.length) ||
         (Array.isArray(accidentGarageQuotes) && accidentGarageQuotes.length) ||
         (Array.isArray(paymentToGarageAttachments) && paymentToGarageAttachments.length) ||
-        Number.isFinite(Number(serviceDurationDays))
+        Number.isFinite(Number(serviceDurationDays)) ||
+        Boolean(shopBlob?.data) ||
+        Boolean(completionBlob?.data)
     ) {
         sub.remark = JSON.stringify(remarkMeta);
     }
@@ -2947,6 +2963,21 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
         // Keep current status unchanged at Accounts approval.
         // Admin approval moves the vehicle into a scheduled service window (not "On Service" until the service day).
 
+        const handoffToAccounts = stage === STAGE.HR && nextStage === STAGE.ACCOUNTS;
+        if (handoffToAccounts && wf.serviceRecordId) {
+            const hrService = asset.services?.id?.(wf.serviceRecordId);
+            if (hrService) {
+                const hrRemark = parseRemarkMeta(hrService.remark);
+                hrRemark.hrApprovedAt = hrRemark.hrApprovedAt || new Date().toISOString();
+                hrRemark.hrApprovedByName = hrRemark.hrApprovedByName || actorName || '';
+                if (String(comment || '').trim() && !String(hrRemark.hrRemarks || '').trim()) {
+                    hrRemark.hrRemarks = String(comment).trim();
+                }
+                hrService.remark = JSON.stringify(hrRemark);
+                asset.markModified('services');
+            }
+        }
+
         asset.activeServiceWorkflow.stage = nextStage;
         stampServiceWorkflowStage(asset, wf.serviceRecordId, nextStage);
         persistWorkflowSnapshotToServiceSubdoc(asset);
@@ -2978,14 +3009,16 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 extra3: vehicleServiceDashboardMetaForWorkflow(asset, wf),
             });
 
-            await sendWorkflowEmailWithConsole({
-                recipient: nextAssignee,
-                asset,
-                stageLabel: nextCopy.stageLabel,
-                actionLabel: nextCopy.actionLabel,
-                detailLine: nextCopy.detailLine,
-                linkPath: vehicleServiceDetailsPathForWorkflow(asset, wf),
-            });
+            if (!handoffToAccounts) {
+                await sendWorkflowEmailWithConsole({
+                    recipient: nextAssignee,
+                    asset,
+                    stageLabel: nextCopy.stageLabel,
+                    actionLabel: nextCopy.actionLabel,
+                    detailLine: nextCopy.detailLine,
+                    linkPath: vehicleServiceDetailsPathForWorkflow(asset, wf),
+                });
+            }
         }
 
         if (stage === STAGE.HR && nextStage === STAGE.ACCOUNTS) {
@@ -3007,7 +3040,7 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
         }
 
         const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
-        await syncVehicleServiceFlowFromAsset(asset, wf.serviceRecordId, { email: false }).catch((error) => {
+        await syncVehicleServiceFlowFromAsset(asset, wf.serviceRecordId, { email: handoffToAccounts }).catch((error) => {
             console.error('[VehicleServiceWorkflow] Step handoff failed:', error?.message || error);
         });
 

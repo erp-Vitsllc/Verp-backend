@@ -50,6 +50,15 @@ function historyRowsHtml(history = []) {
         .join('');
 }
 
+function documentDisplayName(name, url) {
+    const named = String(name || '').trim();
+    if (named && !/^https?:\/\//i.test(named)) return named;
+    const source = String(url || named).trim().split('?')[0];
+    const base = decodeURIComponent((source.split('/').pop() || '').trim());
+    if (!base || /^https?:/i.test(base)) return 'Document.pdf';
+    return base.replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i, '') || base;
+}
+
 function documentRowsHtml(documents = []) {
     const rows = Array.isArray(documents) ? documents.filter((row) => row?.name || row?.url) : [];
     if (!rows.length) {
@@ -57,8 +66,8 @@ function documentRowsHtml(documents = []) {
     }
     return rows
         .map((row) => {
-            const name = esc(display(row.name));
             const href = String(row.url || '').trim();
+            const name = esc(display(documentDisplayName(row.name, href)));
             const label = href
                 ? `<a href="${esc(href)}" style="color:#0f172a;text-decoration:none;">${name}</a>`
                 : name;

@@ -148,7 +148,33 @@ function currentStatus(remark = {}) {
     return 'Completed';
 }
 
-async function signedDocument(name, url) {
+function fileNameFromDocument(name, url, fallback) {
+    const named = cleanDocumentFileName(name);
+    if (named && !isGenericDocumentName(named)) return named;
+    return cleanDocumentFileName(url) || named || fallback;
+}
+
+function isGenericDocumentName(name) {
+    return /^(garage invoice|garage report|garage service report|invoice|document)(\.pdf)?$/i.test(String(name || '').trim());
+}
+
+function cleanDocumentFileName(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return '';
+    let path = raw.split('?')[0];
+    if (/^https?:\/\//i.test(raw)) {
+        try {
+            path = new URL(raw).pathname;
+        } catch {
+            path = raw.split('?')[0];
+        }
+    }
+    const base = decodeURIComponent((path.split('/').pop() || '').trim());
+    if (!base || /^https?:/i.test(base)) return '';
+    return base.replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i, '') || base;
+}
+
+async function signedDocument(name, url, fallback) {
     const href = String(url || '').trim();
     if (!href) return null;
     let signed = href;
@@ -157,18 +183,21 @@ async function signedDocument(name, url) {
     } catch {
         signed = href;
     }
-    return { name: String(name || 'Document').trim() || 'Document', url: signed };
+    return { name: fileNameFromDocument(name, href, fallback), url: signed };
 }
 
 async function completionDocuments(service, remark = {}) {
+    const invoiceUrl = service?.shopInvoice || remark.garageInvoiceUrl || remark.shopInvoiceUrl;
     const invoice = await signedDocument(
-        remark.garageInvoiceName || remark.shopInvoiceName || 'Garage Invoice.pdf',
-        service?.shopInvoice || remark.garageInvoiceUrl || remark.shopInvoiceUrl,
+        remark.garageInvoiceName || remark.shopInvoiceName,
+        invoiceUrl,
+        'Garage Invoice.pdf',
     );
     const reportUrl = service?.serviceCompletionReport || remark.garageReportUrl || '';
     const report = await signedDocument(
-        remark.garageReportName || 'Garage Service Report.pdf',
+        remark.garageReportName || remark.serviceReportName,
         reportUrl && reportUrl !== (service?.shopInvoice || '') ? reportUrl : '',
+        'Garage Service Report.pdf',
     );
     return [invoice, report].filter(Boolean);
 }

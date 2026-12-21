@@ -378,6 +378,45 @@ async function signedQuoteLink(url) {
     }
 }
 
+function quoteFileName(quote) {
+    const named = fileNameFromQuoteValue(quote?.name);
+    if (named) return named;
+    return fileNameFromQuoteValue(quote?.url)
+        || fileNameFromQuoteValue(quote?.href)
+        || 'Quotation.pdf';
+}
+
+function fileNameFromQuoteValue(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return '';
+    let path = raw.split('?')[0];
+    if (/^https?:\/\//i.test(raw)) {
+        try {
+            path = new URL(raw).pathname;
+        } catch {
+            path = raw.split('?')[0];
+        }
+    }
+    const base = decodeURIComponent((path.split('/').pop() || '').trim());
+    if (!base || /^https?:/i.test(base)) return '';
+    return base.replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i, '') || base;
+}
+
+function quotePlainLine(quote) {
+    const amount = moneyLabel(quote.amount);
+    return `${quote.label}: ${quoteFileName(quote)}${amount ? ` — ${amount}` : ''}`;
+}
+
+function quoteHtmlLine(quote) {
+    const amount = moneyLabel(quote.amount);
+    const href = String(quote.href || '').trim();
+    const name = escapeEmailHtml(quoteFileName(quote));
+    const fileHtml = href
+        ? `<a href="${escapeEmailHtml(href)}">${name}</a>`
+        : name;
+    return `${escapeEmailHtml(quote.label)}: ${fileHtml}${amount ? ` — ${escapeEmailHtml(amount)}` : ''}`;
+}
+
 function employeeAllocationLines(remark = {}) {
     const rows = Array.isArray(remark.hrReviewEmployeeRows) && remark.hrReviewEmployeeRows.length
         ? remark.hrReviewEmployeeRows
@@ -437,11 +476,7 @@ export async function buildVehicleServiceHrApprovalMail({
     const subject = `Seeking HR Approval for Vehicle Service – ${vehicle} – ${vsr}`;
     const intro = `A vehicle service request has been received from ${requester} and reviewed by the Vehicle Admin. Kindly review the service information and provide your approval.`;
     const quoteParagraphs = resolvedQuotes.length
-        ? resolvedQuotes.map((quote) => {
-            const amount = moneyLabel(quote.amount);
-            const href = String(quote.href || '').trim();
-            return `${quote.label}: ${textOrDash(quote.name)}${amount ? ` — ${amount}` : ''}${href ? ` — ${href}` : ''}`;
-        })
+        ? resolvedQuotes.map((quote) => quotePlainLine(quote))
         : ['Quotations: —'];
     const paragraphs = [
         'Dear HR,',
@@ -472,17 +507,7 @@ export async function buildVehicleServiceHrApprovalMail({
         'VERP – Vehicle Management System',
     ];
     const quoteHtml = resolvedQuotes.length
-        ? resolvedQuotes
-            .map((quote) => {
-                const amount = moneyLabel(quote.amount);
-                const href = String(quote.href || '').trim();
-                const name = escapeEmailHtml(textOrDash(quote.name));
-                const linkHtml = href
-                    ? ` — <a href="${escapeEmailHtml(href)}">${escapeEmailHtml(href)}</a>`
-                    : '';
-                return `${escapeEmailHtml(quote.label)}: ${name}${amount ? ` — ${escapeEmailHtml(amount)}` : ''}${linkHtml}`;
-            })
-            .join('<br/>')
+        ? resolvedQuotes.map((quote) => quoteHtmlLine(quote)).join('<br/>')
         : '—';
     const employeeHtml = employeeLines.length
         ? `<p><strong>Employee Cost Allocation:</strong><br/>${employeeLines.map((line) => escapeEmailHtml(line)).join('<br/>')}</p>`
@@ -751,11 +776,7 @@ async function buildVehicleServiceResubmitMail({
         });
     }
     const quoteParagraphs = resolvedQuotes.length
-        ? resolvedQuotes.map((quote) => {
-            const amount = moneyLabel(quote.amount);
-            const href = String(quote.href || '').trim();
-            return `${quote.label}: ${textOrDash(quote.name)}${amount ? ` — ${amount}` : ''}${href ? ` — ${href}` : ''}`;
-        })
+        ? resolvedQuotes.map((quote) => quotePlainLine(quote))
         : ['Updated Quotations: —'];
     const subject = toAccounts
         ? `Vehicle Service Request Resubmitted for Accounts Approval – ${vehicle} – ${vsr}`
@@ -788,17 +809,7 @@ async function buildVehicleServiceResubmitMail({
         'VERP – Vehicle Management System',
     ];
     const quoteHtml = resolvedQuotes.length
-        ? resolvedQuotes
-            .map((quote) => {
-                const amount = moneyLabel(quote.amount);
-                const href = String(quote.href || '').trim();
-                const name = escapeEmailHtml(textOrDash(quote.name));
-                const linkHtml = href
-                    ? ` — <a href="${escapeEmailHtml(href)}">${escapeEmailHtml(href)}</a>`
-                    : '';
-                return `${escapeEmailHtml(quote.label)}: ${name}${amount ? ` — ${escapeEmailHtml(amount)}` : ''}${linkHtml}`;
-            })
-            .join('<br/>')
+        ? resolvedQuotes.map((quote) => quoteHtmlLine(quote)).join('<br/>')
         : '—';
     const html = `
         <div style="font-family:Segoe UI,sans-serif;color:#1e293b;line-height:1.6;max-width:640px;">
@@ -853,6 +864,134 @@ export async function buildVehicleServiceHrResubmitMail({
         quoteLinks,
         recipientRole: 'hr',
     });
+}
+
+/** Letter sent to Accounts after HR approves a vehicle service request. */
+export async function buildVehicleServiceAccountsApprovalMail({
+    asset,
+    service,
+    remark = {},
+    accountsName = '',
+    requesterName = '',
+    serviceLink = '',
+    quoteLinks = null,
+} = {}) {
+    const stored = parseServiceRemark(service, remark);
+    const vehicle = vehicleServiceEmailName(asset);
+    const plate = [asset?.plateEmirate, asset?.plateNumber].filter(Boolean).join(' ').trim();
+    const vsr = String(service?.serviceReqNo || '').trim();
+    const type = vehicleServiceEmailTypeLabel(service?.serviceType);
+    const assetNo = String(asset?.assetId || '').trim();
+    const requester = String(requesterName || requesterNameFromService(service) || stored.requestedByName || '').trim();
+    const requestedAt = formatVehicleServiceRequestedAt(
+        stored.initiatedAt || stored.requestedAt || service?.createdAt || service?.date,
+    );
+    const problem = String(stored.problemDescription || stored.serviceIssue || service?.description || '').trim();
+    const accounts = String(accountsName || 'Accounts Officer').trim() || 'Accounts Officer';
+    const estimated = moneyLabel(
+        stored.hrReviewApprovedAmount ?? stored.estimatedServiceCost ?? stored.estimatedCost ?? service?.value,
+    ) || '—';
+    const companyName = textOrDash(stored.companyName || stored.companyPayPartyName);
+    const companyShare = moneyLabel(stored.companyShare ?? stored.hrReviewCompanyPay ?? stored.companyPayAmount) || '—';
+    const employeeShare = moneyLabel(stored.employeeShare ?? stored.hrReviewEmployeePay ?? stored.employeePayAmount) || '—';
+    const responsibleEmployee = responsibleEmployeeLabel(stored);
+    const hrHistory = lastWorkflowApproval(asset, service, ['pending_hr', 'hr']);
+    const hrBy = textOrDash(
+        stored.hrReviewApprovedByName
+        || stored.hrApprovedByName
+        || stored.hrScheduleApprovedByName
+        || stored.hrOnServiceApprovedByName
+        || stored.hrPaymentApprovedByName
+        || hrHistory?.byName,
+    );
+    const hrAtRaw = stored.hrReviewApprovedAt
+        || stored.hrApprovedAt
+        || stored.hrScheduleApprovedAt
+        || stored.hrOnServiceApprovedAt
+        || stored.hrPaymentApprovedAt
+        || hrHistory?.at;
+    const hrAt = hrAtRaw ? formatVehicleServiceRequestedAt(hrAtRaw) : '—';
+    const hrRemarks = textOrDash(stored.hrRemarks || stored.hrReviewRemarks || hrHistory?.note);
+    const link = String(serviceLink || vehicleServiceCreatedLink(asset, service)).trim();
+    const quotes = Array.isArray(quoteLinks) ? quoteLinks : vehicleServiceQuoteEntries(service, stored);
+    const resolvedQuotes = [];
+    for (const quote of quotes) {
+        resolvedQuotes.push({
+            ...quote,
+            href: quote.href || (await signedQuoteLink(quote.url)),
+        });
+    }
+    const quoteParagraphs = resolvedQuotes.length
+        ? resolvedQuotes.map((quote) => quotePlainLine(quote))
+        : ['Quotations: —'];
+    const subject = `Seeking Accounts Approval for Vehicle Service – ${vehicle} – ${vsr}`;
+    const paragraphs = [
+        `Dear ${accounts},`,
+        `The following vehicle service request initiated by ${requester} has been reviewed and approved by HR.`,
+        'Please review the service cost, quotations and financial responsibility, and provide your approval.',
+        'Vehicle Service Details',
+        `Vehicle Name: ${vehicle}`,
+        `Vehicle Number: ${plate}`,
+        `Service Number: ${vsr}`,
+        `Asset Number: ${assetNo}`,
+        `Service Type: ${type}`,
+        `Requested By: ${requester}`,
+        `Requested Date: ${requestedAt}`,
+        'Problem Description:',
+        problem || '—',
+        'Service Cost Information',
+        `Estimated Cost: ${estimated}`,
+        `Company Name: ${companyName}`,
+        `Company Liability: ${companyShare}`,
+        `Responsible Employee: ${responsibleEmployee}`,
+        `Employee Liability: ${employeeShare}`,
+        ...(resolvedQuotes.length ? ['Quotations:', ...quoteParagraphs] : quoteParagraphs),
+        'HR Approval Information',
+        `Approved By: ${hrBy}`,
+        `Approved Date: ${hrAt}`,
+        `HR Remarks: ${hrRemarks}`,
+        `Review and Approve Service: ${link}`,
+        'Regards,',
+        'VERP – Vehicle Management System',
+    ];
+    const quoteHtml = resolvedQuotes.length
+        ? resolvedQuotes.map((quote) => quoteHtmlLine(quote)).join('<br/>')
+        : '—';
+    const html = `
+        <div style="font-family:Segoe UI,sans-serif;color:#1e293b;line-height:1.6;max-width:640px;">
+            <p>Dear ${escapeEmailHtml(accounts)},</p>
+            <p>The following vehicle service request initiated by <strong>${escapeEmailHtml(requester)}</strong> has been reviewed and approved by HR.</p>
+            <p>Please review the service cost, quotations and financial responsibility, and provide your approval.</p>
+            <p><strong>Vehicle Service Details</strong></p>
+            <p>
+                Vehicle Name: ${escapeEmailHtml(vehicle)}<br/>
+                Vehicle Number: ${escapeEmailHtml(plate)}<br/>
+                Service Number: ${escapeEmailHtml(vsr)}<br/>
+                Asset Number: ${escapeEmailHtml(assetNo)}<br/>
+                Service Type: ${escapeEmailHtml(type)}<br/>
+                Requested By: ${escapeEmailHtml(requester)}<br/>
+                Requested Date: ${escapeEmailHtml(requestedAt)}
+            </p>
+            <p><strong>Problem Description:</strong><br/>${escapeEmailHtml(problem || '—').replace(/\n/g, '<br/>')}</p>
+            <p><strong>Service Cost Information</strong></p>
+            <ul>
+                <li>Estimated Cost: ${escapeEmailHtml(estimated)}</li>
+                <li>Company Name: ${escapeEmailHtml(companyName)}</li>
+                <li>Company Liability: ${escapeEmailHtml(companyShare)}</li>
+                <li>Responsible Employee: ${escapeEmailHtml(responsibleEmployee)}</li>
+                <li>Employee Liability: ${escapeEmailHtml(employeeShare)}</li>
+                <li>Quotations:<br/>${quoteHtml}</li>
+            </ul>
+            <p><strong>HR Approval Information</strong></p>
+            <ul>
+                <li>Approved By: ${escapeEmailHtml(hrBy)}</li>
+                <li>Approved Date: ${escapeEmailHtml(hrAt)}</li>
+                <li>HR Remarks: ${escapeEmailHtml(hrRemarks)}</li>
+            </ul>
+            <p><strong><a href="${escapeEmailHtml(link)}">Review and Approve Service</a></strong></p>
+            <p>Regards,<br/>VERP – Vehicle Management System</p>
+        </div>`;
+    return { subject, paragraphs, html, link };
 }
 
 /** Letter sent to Accounts when the Vehicle Admin resubmits a request Accounts rejected. */
@@ -1039,8 +1178,25 @@ function documentLinkHtml(label, name, url) {
     const href = String(url || '').trim();
     const file = String(name || '').trim();
     if (!href) return `${escapeEmailHtml(label)}: —`;
-    const text = file || href;
+    const text = documentDisplayName(file, href);
     return `${escapeEmailHtml(label)}: <a href="${escapeEmailHtml(href)}">${escapeEmailHtml(text)}</a>`;
+}
+
+function documentDisplayName(name, url) {
+    const named = String(name || '').trim();
+    if (named && !/^https?:\/\//i.test(named)) return named;
+    const source = String(url || named).trim().split('?')[0];
+    let path = source;
+    if (/^https?:\/\//i.test(source)) {
+        try {
+            path = new URL(source).pathname;
+        } catch {
+            path = source;
+        }
+    }
+    const base = decodeURIComponent((path.split('/').pop() || '').trim());
+    if (!base || /^https?:/i.test(base)) return 'Document.pdf';
+    return base.replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i, '') || base;
 }
 
 /** Letter sent to the Accounts Officer after Complete Service, when Make Payment is open. */
@@ -1115,8 +1271,8 @@ export async function buildVehicleServicePaymentMail({
         `Employee Liability: ${moneyLabel(employeeShare) || '—'}`,
         `Insurance Contribution: ${insuranceLabel}`,
         'Documents',
-        `Garage Invoice: ${invoiceUrl || '—'}`,
-        `Garage Report: ${reportUrl || '—'}`,
+        `Garage Invoice: ${invoiceUrl ? documentDisplayName(stored.garageInvoiceName || stored.shopInvoiceName, invoiceUrl) : '—'}`,
+        ...(reportUrl ? [`Garage Report: ${documentDisplayName(stored.garageReportName || stored.serviceReportName, reportUrl)}`] : []),
         'Action Required',
         'Please update the vendor name, bill number, bill date, company, chart of accounts, invoice amount and payment information.',
         'If employee liability is applicable, please initiate the Vehicle Damage Fine approval procedure.',
@@ -1155,8 +1311,8 @@ export async function buildVehicleServicePaymentMail({
             </ul>
             <p><strong>Documents</strong></p>
             <ul>
-                <li>${documentLinkHtml('Garage Invoice', stored.garageInvoiceName || stored.shopInvoiceName || 'Garage Invoice', invoiceUrl)}</li>
-                <li>${documentLinkHtml('Garage Report', stored.garageReportName || 'Garage Report', reportUrl)}</li>
+                <li>${documentLinkHtml('Garage Invoice', stored.garageInvoiceName || stored.shopInvoiceName, invoiceUrl)}</li>
+                ${reportUrl ? `<li>${documentLinkHtml('Garage Report', stored.garageReportName || stored.serviceReportName, reportUrl)}</li>` : ''}
             </ul>
             <p><strong>Action Required</strong></p>
             <p>Please update the vendor name, bill number, bill date, company, chart of accounts, invoice amount and payment information.</p>
@@ -1172,7 +1328,7 @@ function collectDocumentCandidates(service, remark = {}) {
     const add = (name, url) => {
         const href = String(url || '').trim();
         if (!href || rows.some((row) => row.url === href)) return;
-        rows.push({ name: String(name || 'Supporting document').trim() || 'Supporting document', url: href });
+        rows.push({ name: documentDisplayName(name, href), url: href });
     };
     add(remark.garageInvoiceName || remark.shopInvoiceName || 'Garage Invoice', service?.shopInvoice || remark.garageInvoiceUrl || remark.shopInvoiceUrl);
     add(remark.garageReportName || 'Garage Report', service?.serviceCompletionReport || remark.garageReportUrl);
@@ -1254,7 +1410,7 @@ export async function buildVehicleServiceDamageFineMail({
         ? `Vehicle Damage Fine Approval Required – ${vehicle} – ${fineNumber}`
         : `Vehicle Damage Fine Approval Required – ${vehicle}`;
     const documentLines = documents.length
-        ? documents.map((row) => `${row.name}: ${row.url}`)
+        ? documents.map((row) => row.name)
         : ['—'];
     const paragraphs = [
         `Dear ${approver},`,

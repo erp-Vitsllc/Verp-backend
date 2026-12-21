@@ -14922,6 +14922,10 @@ export const deleteAssetService = async (req, res) => {
             asset.markModified('activeServiceWorkflow');
         }
 
+        if (countVehicleServicePendingCompleted(asset).pendingServiceCount === 0) {
+            asset.onServiceActive = false;
+        }
+
         await asset.save();
 
         scheduleManagementAdminDeletionEmail(req, {

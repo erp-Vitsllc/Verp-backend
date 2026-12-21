@@ -23,8 +23,8 @@ test('completed service mail uses the completion card with live details', () => 
             { label: 'Service Completed', detail: 'Vehicle Admin — 17 Dec · 12:30 PM' },
         ],
         documents: [
-            { name: 'Garage Invoice.pdf', url: 'https://files.example/invoice.pdf' },
-            { name: 'Garage Service Report.pdf', url: 'https://files.example/report.pdf' },
+            { name: 'Delivery-Note-DO-260013.pdf', url: 'https://files.example/asset-service-invoices/2cd2e36f-fa34-4b58-bc4d-0e47718daa4a-Delivery-Note-DO-260013.pdf?X-Amz-Signature=abc' },
+            { name: 'https://files.example/asset-service-workflow-completion/38f98ce5-6306-4817-802b-36981bd40420-Garage-Service-Report.pdf', url: 'https://files.example/asset-service-workflow-completion/38f98ce5-6306-4817-802b-36981bd40420-Garage-Service-Report.pdf?X-Amz-Signature=abc' },
         ],
         detailsUrl: 'https://erp.example/service',
     });
@@ -47,8 +47,10 @@ test('completed service mail uses the completion card with live details', () => 
     assert.match(html, /HR Approved/);
     assert.match(html, /Accounts Approved/);
     assert.match(html, /Service Scheduled/);
-    assert.match(html, /Garage Invoice.pdf/);
-    assert.match(html, /Garage Service Report.pdf/);
+    assert.match(html, /Delivery-Note-DO-260013.pdf/);
+    assert.match(html, /Garage-Service-Report.pdf/);
+    assert.doesNotMatch(html, />https:\/\/files.example\/asset-service-invoices\//);
+    assert.doesNotMatch(html, /X-Amz-Signature=abc<\/a>/);
     assert.match(html, /View Complete Service Record/);
     assert.doesNotMatch(html, /VEHICLE OIL SERVICE COMPLETION/);
     assert.doesNotMatch(html, /Important reminder/);

@@ -6,6 +6,7 @@ import {
     buildVehicleServiceHrRejectionMail,
     buildVehicleServiceAccountsRejectionMail,
     buildVehicleServiceHrResubmitMail,
+    buildVehicleServiceAccountsApprovalMail,
     buildVehicleServiceAccountsResubmitMail,
     buildVehicleServiceScheduleMail,
     buildVehicleServicePaymentMail,
@@ -131,8 +132,10 @@ test('HR approval mail uses the new letter for every service type', async () => 
         assert.match(mail.html, /Estimated Service Cost: AED 450.00/);
         assert.match(mail.html, /Company Share: AED 450.00/);
         assert.match(mail.html, /Employee Share: AED 0.00/);
-        assert.match(mail.html, /quote-1.pdf/);
-        assert.match(mail.html, /https:\/\/files.example\/quote-1.pdf/);
+        assert.match(mail.html, /<a href="https:\/\/files.example\/quote-1.pdf">quote-1.pdf<\/a>/);
+        assert.match(mail.html, /<a href="https:\/\/files.example\/quote-2.pdf">quote-2.pdf<\/a>/);
+        assert.doesNotMatch(mail.html, />https:\/\/files.example\/quote-1.pdf</);
+        assert.doesNotMatch(mail.paragraphs.join('\n'), /https:\/\/files.example\/quote-1.pdf/);
         assert.match(mail.html, /Admin Remarks/);
         assert.match(mail.html, /Quotes checked/);
         assert.match(mail.html, /https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/mechanical-work\/svc-1/);
@@ -288,8 +291,9 @@ test('HR resubmit mail uses the corrected request letter for every service type'
         assert.match(mail.html, /Revised Estimated Cost: AED 450.00/);
         assert.match(mail.html, /Company Liability: AED 450.00/);
         assert.match(mail.html, /Employee Liability: AED 0.00/);
-        assert.match(mail.html, /quote-1.pdf/);
-        assert.match(mail.html, /https:\/\/files.example\/quote-1.pdf/);
+        assert.match(mail.html, /<a href="https:\/\/files.example\/quote-1.pdf">quote-1.pdf<\/a>/);
+        assert.doesNotMatch(mail.html, />https:\/\/files.example\/quote-1.pdf</);
+        assert.doesNotMatch(mail.paragraphs.join('\n'), /https:\/\/files.example\/quote-1.pdf/);
         assert.match(mail.html, /Resubmitted By: Raseel Muhmmad/);
         assert.match(mail.html, /Resubmitted Date: 21 Dec 2026/);
         assert.match(mail.html, /Review Resubmitted Request/);
@@ -351,8 +355,9 @@ test('Accounts resubmit mail uses the corrected request letter for every service
         assert.match(mail.html, /Revised Estimated Cost: AED 450.00/);
         assert.match(mail.html, /Company Liability: AED 450.00/);
         assert.match(mail.html, /Employee Liability: AED 0.00/);
-        assert.match(mail.html, /quote-1.pdf/);
-        assert.match(mail.html, /https:\/\/files.example\/quote-1.pdf/);
+        assert.match(mail.html, /<a href="https:\/\/files.example\/quote-1.pdf">quote-1.pdf<\/a>/);
+        assert.doesNotMatch(mail.html, />https:\/\/files.example\/quote-1.pdf</);
+        assert.doesNotMatch(mail.paragraphs.join('\n'), /https:\/\/files.example\/quote-1.pdf/);
         assert.match(mail.html, /Resubmitted By: Raseel Muhmmad/);
         assert.match(mail.html, /Resubmitted Date: 21 Dec 2026/);
         assert.match(mail.html, /Review Resubmitted Request/);
@@ -360,6 +365,71 @@ test('Accounts resubmit mail uses the corrected request letter for every service
         assert.match(mail.html, /VERP – Vehicle Management System/);
         assert.doesNotMatch(mail.html, /Dear HR Officer,/);
         assert.doesNotMatch(mail.html, /Resubmitted for HR Approval/);
+        assert.doesNotMatch(mail.html, /Hello <strong>/);
+        assert.match(mail.html, new RegExp(`Service Type: ${vehicleServiceEmailTypeLabel(serviceType)}`));
+    }
+});
+
+test('Accounts approval mail uses the HR-approved letter for every service type', async () => {
+    const types = ['Oil Service', 'Tire Change', 'Mechanical Work', 'Body Work', 'Accident Repair', 'Car Wash'];
+    for (const serviceType of types) {
+        const mail = await buildVehicleServiceAccountsApprovalMail({
+            asset: {
+                _id: 'asset-1',
+                name: 'Fortuner',
+                vehicleBrand: 'Toyota',
+                assetId: 'VEH-014',
+                plateEmirate: 'Dubai',
+                plateNumber: 'A 12345',
+            },
+            service: {
+                _id: 'svc-1',
+                serviceReqNo: 'VSR-1008',
+                serviceType,
+                attachment: 'https://files.example/quote-1.pdf',
+                remark: {
+                    problemDescription: 'Engine noise while accelerating',
+                    requestedByName: 'Priya Shah',
+                    vehicleDrivenByName: 'Ali Driver',
+                    estimatedCost: 450,
+                    companyName: 'VeRP Fleet',
+                    companyShare: 300,
+                    employeeShare: 150,
+                    attachmentName: 'quote-1.pdf',
+                    quotation1Amount: 450,
+                    initiatedAt: '2026-12-19T13:39:00.000Z',
+                    hrApprovedByName: 'HR Officer',
+                    hrApprovedAt: '2026-12-21T07:10:00.000Z',
+                    hrRemarks: 'Quote selected',
+                },
+            },
+            accountsName: 'Accounts Officer',
+            requesterName: 'Priya Shah',
+            serviceLink: 'https://erp.example/HRM/Asset/Vehicle/details/asset-1/mechanical-work/svc-1',
+            quoteLinks: [
+                { label: 'Quotation 1', name: 'quote-1.pdf', amount: 450, href: 'https://files.example/quote-1.pdf' },
+            ],
+        });
+        assert.equal(mail.subject, 'Seeking Accounts Approval for Vehicle Service – Toyota Fortuner – VSR-1008');
+        assert.match(mail.html, /Dear Accounts Officer,/);
+        assert.match(mail.html, /initiated by <strong>Priya Shah<\/strong>/);
+        assert.match(mail.html, /reviewed and approved by HR/);
+        assert.match(mail.html, /Please review the service cost, quotations and financial responsibility, and provide your approval/);
+        assert.match(mail.html, /Vehicle Service Details/);
+        assert.match(mail.html, /Vehicle Name: Toyota Fortuner/);
+        assert.match(mail.html, /Estimated Cost: AED 450.00/);
+        assert.match(mail.html, /Company Name: VeRP Fleet/);
+        assert.match(mail.html, /Company Liability: AED 300.00/);
+        assert.match(mail.html, /Responsible Employee: Ali Driver/);
+        assert.match(mail.html, /Employee Liability: AED 150.00/);
+        assert.match(mail.html, /<a href="https:\/\/files.example\/quote-1.pdf">quote-1.pdf<\/a>/);
+        assert.doesNotMatch(mail.html, />https:\/\/files.example\/quote-1.pdf</);
+        assert.match(mail.html, /Approved By: HR Officer/);
+        assert.match(mail.html, /Approved Date: 21 Dec 2026/);
+        assert.match(mail.html, /HR Remarks: Quote selected/);
+        assert.match(mail.html, /Review and Approve Service/);
+        assert.match(mail.html, /https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/mechanical-work\/svc-1/);
+        assert.match(mail.html, /VERP – Vehicle Management System/);
         assert.doesNotMatch(mail.html, /Hello <strong>/);
         assert.match(mail.html, new RegExp(`Service Type: ${vehicleServiceEmailTypeLabel(serviceType)}`));
     }
@@ -441,8 +511,8 @@ test('payment mail asks Accounts to complete the financial details', async () =>
                 serviceReqNo: 'VSR-0005',
                 serviceType,
                 value: 500,
-                shopInvoice: 'https://files.example/invoice.pdf',
-                serviceCompletionReport: 'https://files.example/report.pdf',
+                shopInvoice: 'https://files.example/asset-service-invoices/2cd2e36f-fa34-4b58-bc4d-0e47718daa4a-Delivery-Note-DO-260013.pdf',
+                serviceCompletionReport: 'https://files.example/asset-service-workflow-completion/38f98ce5-6306-4817-802b-36981bd40420-Garage-Service-Report.pdf',
                 remark: {
                     requestedByName: 'Priya Shah',
                     problemDescription: 'Engine noise',
@@ -455,8 +525,8 @@ test('payment mail asks Accounts to complete the financial details', async () =>
                     companyShare: 300,
                     employeeShare: 200,
                     vehicleDrivenByName: 'Ali Driver',
-                    garageInvoiceName: 'Garage Invoice.pdf',
-                    garageReportName: 'Garage Report.pdf',
+                    garageInvoiceName: 'Delivery-Note-DO-260013.pdf',
+                    garageReportName: 'Garage-Service-Report.pdf',
                 },
             },
             accountsName: 'Accounts Officer',
@@ -477,9 +547,10 @@ test('payment mail asks Accounts to complete the financial details', async () =>
         assert.match(mail.html, /Responsible Employee: Ali Driver/);
         assert.match(mail.html, /Employee Liability: AED 200.00/);
         assert.match(mail.html, /Insurance Contribution: Not applicable/);
-        assert.match(mail.html, /Garage Invoice/);
-        assert.match(mail.html, /https:\/\/files.example\/invoice.pdf/);
-        assert.match(mail.html, /Garage Report/);
+        assert.match(mail.html, /Garage Invoice: <a href="https:\/\/files.example\/asset-service-invoices\/2cd2e36f-fa34-4b58-bc4d-0e47718daa4a-Delivery-Note-DO-260013.pdf">Delivery-Note-DO-260013.pdf<\/a>/);
+        assert.doesNotMatch(mail.html, />https:\/\/files.example\/asset-service-invoices\//);
+        assert.doesNotMatch(mail.paragraphs.join('\n'), /https:\/\/files.example\/asset-service-invoices\//);
+        assert.match(mail.html, /Garage Report: <a href="https:\/\/files.example\/asset-service-workflow-completion\/38f98ce5-6306-4817-802b-36981bd40420-Garage-Service-Report.pdf">Garage-Service-Report.pdf<\/a>/);
         assert.match(mail.html, /Please update the vendor name, bill number, bill date, company, chart of accounts, invoice amount and payment information\./);
         assert.match(mail.html, /If employee liability is applicable, please initiate the Vehicle Damage Fine approval procedure\./);
         assert.match(mail.html, /Open Accounts &amp; Payment Section/);
