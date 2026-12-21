@@ -15,6 +15,7 @@ import {
     getWorkflowContextForService,
 } from './vehicleServiceWorkflowResolve.js';
 import { applyShopHrPayTotalsToRemark } from './vehicleShopHrReviewPay.js';
+import { assertServiceKmReading } from './vehicleServiceKmReading.js';
 import {
     notifyHrServiceResubmitted,
     returnShopWorkflowToHr,
@@ -689,6 +690,9 @@ export async function completeMechanicalWorkService(asset, serviceId, serviceUpd
     if (endKey && handOverKey < endKey) {
         throw new Error('Hand over date must be on or after the service end date.');
     }
+    assertServiceKmReading(asset, remarkForDates);
+    completedService.remark = JSON.stringify(remarkForDates);
+    asset.markModified('services');
 
     const actorName = await getRequesterName(req.user);
 

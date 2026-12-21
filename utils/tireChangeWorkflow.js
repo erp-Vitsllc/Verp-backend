@@ -20,6 +20,7 @@ import {
     notifyVehicleServiceRejectionReturn,
     returnShopWorkflowToHr,
 } from './vehicleServiceRejectionReturn.js';
+import { assertServiceKmReading } from './vehicleServiceKmReading.js';
 
 export const TIRE_CHANGE_STAGE = {
     HR: 'pending_hr',
@@ -716,6 +717,9 @@ export async function completeTireChangeService(asset, serviceId, serviceUpdates
     if (endKey && handOverKey < endKey) {
         throw new Error('Hand over date must be on or after the service end date.');
     }
+    assertServiceKmReading(asset, remarkForDates);
+    completedService.remark = JSON.stringify(remarkForDates);
+    asset.markModified('services');
 
     const actorName = await getRequesterName(req.user);
 

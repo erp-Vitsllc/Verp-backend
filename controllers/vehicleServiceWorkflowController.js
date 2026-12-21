@@ -15,6 +15,7 @@ import { isJwtSystemSuperUser } from '../utils/systemSuperUser.js';
 import { userIsFlowchartAdminOfficerEmployeeOnly } from '../utils/assetApprovalHelpers.js';
 import { isVehicleSold, SOLD_VEHICLE_LOCKED_MESSAGE } from '../utils/vehicleSoldGate.js';
 import { adminEnteredTheServiceDetails } from '../utils/vehicleServiceActors.js';
+import { assertServiceKmReading } from '../utils/vehicleServiceKmReading.js';
 import {
     actorMayManageOilService,
     userIsOilServiceAdminOfficer,
@@ -2173,6 +2174,11 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             const doneRemark = parseRemarkMeta(serviceSubCarWash?.remark);
             if (!doneRemark.returnDate || !doneRemark.handOverDate) {
                 return res.status(400).json({ message: 'Return date and handover date are required.' });
+            }
+            try {
+                assertServiceKmReading(asset, doneRemark);
+            } catch (kmErr) {
+                return res.status(400).json({ message: kmErr.message || 'KM reading during service is required.' });
             }
             doneRemark.vehicleServiceCompleted = 'live';
             doneRemark.vehicleServiceCompletedAt = new Date().toISOString();

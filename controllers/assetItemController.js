@@ -7,6 +7,7 @@ import AssetHistory from '../models/AssetHistory.js';
 import Company from '../models/Company.js';
 import User from '../models/User.js';
 import { signOrKeepAttachmentUrl, uploadDocumentToS3, persistStoredAttachmentValue, deleteDocumentFromS3, normalizeS3Key, s3ObjectExists } from '../utils/s3Upload.js';
+import { assertPdfAttachment } from './inventory/pdfAttachment.js';
 import { generatePdf } from '../utils/generatePdf.js';
 import { sendAssetAssignmentEmail } from '../utils/sendAssetAssignmentEmail.js';
 import { isToolsAssetItem, sendToolsHandoverReportWhatsApp } from '../utils/sendToolsAssetWhatsAppReport.js';
@@ -14444,6 +14445,17 @@ export const addAssetService = async (req, res) => {
             return res.status(403).json({ message: 'Access denied. Only Asset Controller/Admin, assigner, assigned user, or (if assignee has no company email) primary reportee can add service records.' });
         }
 
+        if (String(serviceType || '').trim() === 'Accident Repair') {
+            try {
+                assertPdfAttachment(attachment);
+                assertPdfAttachment(quotation2);
+                assertPdfAttachment(quotation3);
+                assertPdfAttachment(tireCondition);
+            } catch (error) {
+                return res.status(error.status || 400).json({ message: error.message || 'Only PDF files are allowed (max 5 MB).' });
+            }
+        }
+
         let invoiceUrl = null;
         if (invoice && invoice.data) {
             try {
@@ -15201,6 +15213,17 @@ export const updateAssetServiceDraft = async (req, res) => {
                 body.remark = JSON.stringify(parsed);
             } catch {
                 /* keep as sent */
+            }
+        }
+
+        if (String(service.serviceType || '').trim() === 'Accident Repair') {
+            try {
+                assertPdfAttachment(body.attachment);
+                assertPdfAttachment(body.quotation2);
+                assertPdfAttachment(body.quotation3);
+                assertPdfAttachment(body.tireCondition);
+            } catch (error) {
+                return res.status(error.status || 400).json({ message: error.message || 'Only PDF files are allowed (max 5 MB).' });
             }
         }
 

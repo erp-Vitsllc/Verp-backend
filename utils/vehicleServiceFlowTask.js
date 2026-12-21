@@ -414,6 +414,15 @@ export function promoteAdminEnteredService(asset, service) {
         asset.activeServiceWorkflow.stage = 'pending_hr';
         asset.markModified('activeServiceWorkflow');
     }
+    const snapshot = service.workflowSnapshot && typeof service.workflowSnapshot === 'object'
+        ? service.workflowSnapshot
+        : {};
+    service.workflowSnapshot = {
+        ...snapshot,
+        stage: 'pending_hr',
+        serviceRecordId: snapshot.serviceRecordId || service._id,
+        serviceTypeLabel: snapshot.serviceTypeLabel || service.serviceType || '',
+    };
     asset.markModified('services');
     return true;
 }
