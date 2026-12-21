@@ -1,7 +1,7 @@
 import DashboardAction from '../models/DashboardAction.js';
 import AssetItem from '../models/AssetItem.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
-import { sendVehicleServiceWorkflowEmail } from './sendVehicleServiceWorkflowEmail.js';
+import { sendVehicleServiceWorkflowEmail, sendVehicleServiceCreatedAdminEmail } from './sendVehicleServiceWorkflowEmail.js';
 import {
     vehicleServicePendingCopy,
     vehicleServiceActorName,
@@ -489,15 +489,33 @@ export async function notifyAdminOfficerOnVehicleServiceCreated({
     await closeDuplicateAdminVehicleServicePendingRows(asset._id, serviceRecordId);
 
     if (sendEmail) {
-        await sendVehicleServiceWorkflowEmail({
-            recipient: adminOfficer,
-            asset: populated || asset,
-            stageLabel: adminCopy.stageLabel,
-            actionLabel: adminCopy.actionLabel,
-            detailLine: adminCopy.detailLine,
-            linkPath,
+        const services = Array.isArray(populated?.services)
+            ? populated.services
+            : Array.isArray(asset?.services)
+                ? asset.services
+                : [];
+        const service = services.find((row) => String(row?._id) === String(serviceRecordId)) || {
+            _id: serviceRecordId,
+            serviceType: serviceTypeLabel,
             serviceReqNo: vsr,
-        });
+        };
+        if (!isInitiated) {
+            await sendVehicleServiceCreatedAdminEmail({
+                asset: populated || asset,
+                service,
+                requesterName: actorName,
+            });
+        } else {
+            await sendVehicleServiceWorkflowEmail({
+                recipient: adminOfficer,
+                asset: populated || asset,
+                stageLabel: adminCopy.stageLabel,
+                actionLabel: adminCopy.actionLabel,
+                detailLine: adminCopy.detailLine,
+                linkPath,
+                serviceReqNo: vsr,
+            });
+        }
     }
 
     // Assigned driver/user — independent of Admin Officer email (e.g. Admin Officer self-initiates).

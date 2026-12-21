@@ -1,7 +1,6 @@
 /**
- * Formal complete-service email — when Admin Officer submits Complete Service.
- * Combines the completion form + care/reminder page.
- * Omitted (red-lined): VEGA logo, page-2 header, signature boxes, thank-you footer, live.verp.cloud URL.
+ * Card sent when Complete Service is submitted.
+ * Details, workflow history, and documents are filled from the service record.
  */
 
 function esc(value) {
@@ -17,150 +16,68 @@ function display(value) {
     return text || '—';
 }
 
-function inputFieldHtml(label, value, widthPct = '50%') {
-    return `
-        <td width="${widthPct}" valign="top" style="padding:8px 10px;">
-            <div style="font-family:Arial,Helvetica,sans-serif;font-size:10px;letter-spacing:0.8px;text-transform:uppercase;color:#8aa0b5;font-weight:700;margin:0 0 7px;">${esc(label)}</div>
-            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px solid #d5dee8;border-radius:6px;">
-                <tr>
-                    <td style="padding:12px 14px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#1a2332;font-weight:500;line-height:1.35;">
-                        ${esc(display(value))}
-                    </td>
-                </tr>
-            </table>
-        </td>`;
+export function vehicleServiceCompletedSubject(vehicle = '', vsr = '') {
+    const name = String(vehicle || '').trim();
+    const number = String(vsr || '').trim();
+    if (name && number) return `Vehicle Service Completed – ${name} – ${number}`;
+    if (number) return `Vehicle Service Completed – ${number}`;
+    if (name) return `Vehicle Service Completed – ${name}`;
+    return 'Vehicle Service Completed';
 }
 
-function sectionBoxHtml(rowsHtml) {
-    const rows = Array.isArray(rowsHtml) ? rowsHtml : [rowsHtml];
-    return `
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef2f7;border:1px solid #e2e8ef;border-radius:0 0 8px 8px;">
-            <tr>
-                <td style="padding:10px 8px 12px;">
-                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-                        ${rows.map((row) => `<tr>${row}</tr>`).join('')}
-                    </table>
-                </td>
-            </tr>
-        </table>`;
-}
+export const VEHICLE_SERVICE_COMPLETED_SUBJECT = 'Vehicle Service Completed';
 
-function sectionBarHtml(title) {
-    return `
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:22px 0 0;background:#1b3a5f;border-radius:8px 8px 0 0;">
-            <tr>
-                <td style="padding:10px 16px;font-family:Arial,Helvetica,sans-serif;font-size:12px;font-weight:700;letter-spacing:1.1px;text-transform:uppercase;color:#ffffff;">
-                    ${esc(title)}
-                </td>
-            </tr>
-        </table>`;
-}
-
-function sectionHtml(title, rowsHtml) {
-    return `${sectionBarHtml(title)}${sectionBoxHtml(rowsHtml)}`;
-}
-
-function noticeBoxHtml({ title, body, bg, border, titleColor, bodyColor }) {
-    return `
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:18px 0 0;background:${bg};border:1px solid ${border};border-radius:8px;">
-            <tr>
-                <td style="padding:16px 18px;">
-                    <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;font-weight:700;letter-spacing:0.6px;text-transform:uppercase;color:${titleColor};margin:0 0 6px;">
-                        ${esc(title)}
-                    </div>
-                    <div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:1.55;color:${bodyColor};">
-                        ${esc(body)}
-                    </div>
-                </td>
-            </tr>
-        </table>`;
-}
-
-const REMINDER_ITEMS = [
-    'Coolant level',
-    'Tyre condition and air pressure',
-    'Engine oil level',
-    'Battery condition',
-    'Vehicle warning indicators',
-    'Unusual mechanical sounds or vibrations',
-    'Any other performance-related issues',
-];
-
-function reminderGridHtml() {
-    const cells = REMINDER_ITEMS.map(
-        (item) => `
-            <td width="50%" valign="top" style="padding:6px;">
-                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px solid #d5dee8;border-radius:6px;">
-                    <tr>
-                        <td style="padding:12px 14px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#1a2332;line-height:1.4;">
-                            ${esc(item)}
-                        </td>
-                    </tr>
-                </table>
-            </td>`,
-    );
-    const rows = [];
-    for (let i = 0; i < cells.length; i += 2) {
-        const second = cells[i + 1] || '<td width="50%" style="padding:6px;"></td>';
-        rows.push(`<tr>${cells[i]}${second}</tr>`);
+function historyRowsHtml(history = []) {
+    const rows = Array.isArray(history) ? history.filter((row) => row?.label) : [];
+    if (!rows.length) {
+        return `<p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#64748b;">—</p>`;
     }
-    return `
-        <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#334155;line-height:1.55;">
-            To maintain your vehicle in good operating condition and ensure safe driving, please continue to monitor the following regularly:
-        </p>
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-            ${rows.join('')}
-        </table>`;
-}
-
-export function vehicleServiceCompletedSubject(vehicleName) {
-    const name = String(vehicleName || '').trim() || 'vehicle';
-    return `complete service - ${name}`;
-}
-
-export const VEHICLE_SERVICE_COMPLETED_SUBJECT = 'Vehicle Service Completed Successfully';
-
-export function vehicleServiceCompletionTitle(serviceType) {
-    const type = String(serviceType || 'Service').trim() || 'Service';
-    return `VEHICLE ${type.toUpperCase()} COMPLETION`;
-}
-
-/**
- * @param {object} p
- * @param {string} [p.serviceType]
- * @param {string} [p.vehicleNumber]
- * @param {string} [p.vehicleAssetNumber]
- * @param {string} [p.assignedUser]
- * @param {string} [p.serviceCompletedDate]
- * @param {string} [p.vehicleReturnedDate]
- * @param {string} [p.currentKm]
- * @param {string} [p.companyPaidAmount]
- * @param {string} [p.employeePaidAmount]
- * @param {string} [p.serviceStatus]
- * @param {string} [p.adminOfficerName]
- * @param {string} [p.adminOfficerEmail]
- * @param {string} [p.detailsUrl]
- * @param {string} [p.fallbackNoteHtml]
- */
-export function buildVehicleServiceCompletedEmailHtml(p = {}) {
-    const serviceType = String(p.serviceType || 'Service').trim() || 'Service';
-    const title = vehicleServiceCompletionTitle(serviceType);
-    const detailsUrl = String(p.detailsUrl || '').trim();
-    const fallback = String(p.fallbackNoteHtml || '').trim();
-    const serviceStatus = String(p.serviceStatus || '').trim() || 'Completed - Vehicle Returned';
-
-    const openErp = detailsUrl
-        ? `
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:18px 0 0;background:#1b3a5f;border-radius:8px;">
+    return rows
+        .map((row, index) => {
+            const last = index === rows.length - 1;
+            return `
             <tr>
-                <td style="padding:16px 18px;text-align:center;">
-                    <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;color:#ffffff;margin:0 0 12px;">
-                        Access Vehicle ERP
-                    </div>
-                    <a href="${esc(detailsUrl)}" style="display:inline-block;background:#ffffff;color:#1b3a5f;text-decoration:none;font-family:Arial,Helvetica,sans-serif;font-size:12px;font-weight:700;letter-spacing:0.8px;padding:8px 22px;border-radius:4px;">OPEN ERP</a>
+                <td width="28" valign="top" style="padding:0 8px 14px 0;">
+                    <div style="width:18px;height:18px;border-radius:50%;background:#16a34a;color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:18px;text-align:center;">✓</div>
+                    ${last ? '' : '<div style="width:2px;height:22px;background:#86efac;margin:4px auto 0;"></div>'}
                 </td>
-            </tr>
-        </table>`
+                <td valign="top" style="padding:0 0 14px;">
+                    <div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#0f172a;">${esc(row.label)}</div>
+                    <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#64748b;margin-top:2px;">${esc(display(row.detail))}</div>
+                </td>
+            </tr>`;
+        })
+        .join('');
+}
+
+function documentRowsHtml(documents = []) {
+    const rows = Array.isArray(documents) ? documents.filter((row) => row?.name || row?.url) : [];
+    if (!rows.length) {
+        return `<p style="margin:12px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#64748b;">—</p>`;
+    }
+    return rows
+        .map((row) => {
+            const name = esc(display(row.name));
+            const href = String(row.url || '').trim();
+            const label = href
+                ? `<a href="${esc(href)}" style="color:#0f172a;text-decoration:none;">${name}</a>`
+                : name;
+            return `
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:8px 0 0;">
+                <tr>
+                    <td style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#0f172a;">📄 ${label}</td>
+                    <td align="right" style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#94a3b8;">📎</td>
+                </tr>
+            </table>`;
+        })
+        .join('');
+}
+
+export function buildVehicleServiceCompletedEmailHtml(p = {}) {
+    const detailsUrl = String(p.detailsUrl || '').trim();
+    const subtitle = [p.vehicleName, p.serviceType, p.serviceNumber].map((part) => String(part || '').trim()).filter(Boolean).join(' | ');
+    const button = detailsUrl
+        ? `<a href="${esc(detailsUrl)}" style="display:block;background:#2563eb;color:#ffffff;text-decoration:none;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;text-align:center;padding:14px 16px;border-radius:8px;">View Complete Service Record</a>`
         : '';
 
     return `<!DOCTYPE html>
@@ -168,78 +85,82 @@ export function buildVehicleServiceCompletedEmailHtml(p = {}) {
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>${esc(title)}</title>
+    <title>Vehicle Service Completed</title>
 </head>
-<body style="margin:0;padding:0;background:#f4f6f8;">
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6f8;padding:16px 0;">
+<body style="margin:0;padding:0;background:#f1f5f9;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9;padding:16px 0;">
         <tr>
             <td align="center">
-                <table role="presentation" width="640" cellpadding="0" cellspacing="0" style="width:640px;max-width:640px;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;">
+                <table role="presentation" width="560" cellpadding="0" cellspacing="0" style="width:560px;max-width:560px;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
                     <tr>
-                        <td style="background:#1b3a5f;padding:20px 24px 18px;">
-                            <div style="font-family:Arial,Helvetica,sans-serif;font-size:20px;line-height:1.3;font-weight:700;color:#ffffff;letter-spacing:0.4px;">
-                                ${esc(title)}
-                            </div>
-                            <div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#e2e8f0;margin:8px 0 0;">
-                                Service completed successfully - vehicle returned for normal use.
+                        <td style="background:#0f2744;padding:14px 20px;">
+                            <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                                <tr>
+                                    <td style="font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:700;letter-spacing:0.6px;color:#ffffff;">VEGA DIGITAL</td>
+                                    <td align="right" style="font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:700;letter-spacing:0.6px;color:#ffffff;">VERP</td>
+                                </tr>
+                            </table>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding:20px 22px 8px;">
+                            <table role="presentation" cellpadding="0" cellspacing="0">
+                                <tr>
+                                    <td valign="middle" style="padding-right:10px;">
+                                        <div style="width:28px;height:28px;border-radius:50%;border:2px solid #16a34a;color:#16a34a;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:26px;text-align:center;">✓</div>
+                                    </td>
+                                    <td valign="middle">
+                                        <div style="font-family:Arial,Helvetica,sans-serif;font-size:20px;font-weight:700;color:#0f172a;">Vehicle Service Completed</div>
+                                        <div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#64748b;margin-top:2px;">${esc(display(subtitle))}</div>
+                                    </td>
+                                </tr>
+                            </table>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding:12px 22px 4px;">
+                            <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                                <tr>
+                                    <td width="50%" valign="top" style="padding:8px 8px 8px 0;">
+                                        <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#64748b;">Actual Service Cost</div>
+                                        <div style="font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:700;color:#0f172a;margin-top:4px;">${esc(display(p.actualCost))}</div>
+                                    </td>
+                                    <td width="50%" valign="top" style="padding:8px 0 8px 8px;">
+                                        <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#64748b;">Current Status</div>
+                                        <div style="font-family:Arial,Helvetica,sans-serif;font-size:16px;font-weight:700;color:#ea580c;margin-top:4px;">${esc(display(p.currentStatus))}</div>
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <td width="50%" valign="top" style="padding:8px 8px 8px 0;">
+                                        <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#64748b;">Service Start Date</div>
+                                        <div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#0f172a;margin-top:4px;">${esc(display(p.serviceStart))}</div>
+                                    </td>
+                                    <td width="50%" valign="top" style="padding:8px 0 8px 8px;">
+                                        <div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#64748b;">Service Completed</div>
+                                        <div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#0f172a;margin-top:4px;">${esc(display(p.serviceCompleted))}</div>
+                                    </td>
+                                </tr>
+                            </table>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding:8px 22px 4px;">
+                            <div style="border-top:1px solid #e2e8f0;padding-top:14px;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#0f172a;">Workflow History</div>
+                            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:12px;">
+                                ${historyRowsHtml(p.history)}
+                            </table>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding:4px 22px 16px;">
+                            <div style="border-top:1px solid #e2e8f0;padding-top:12px;">
+                                ${documentRowsHtml(p.documents)}
                             </div>
                         </td>
                     </tr>
                     <tr>
-                        <td style="padding:24px 28px 28px;font-family:Arial,Helvetica,sans-serif;">
-                            ${fallback}
-                            ${noticeBoxHtml({
-                                title: 'Service completed',
-                                body: 'We are pleased to inform you that your vehicle service has been completed successfully, and the vehicle has been returned to you for normal use. Please find the service details below.',
-                                bg: '#ecfdf3',
-                                border: '#86efac',
-                                titleColor: '#15803d',
-                                bodyColor: '#166534',
-                            })}
-                            ${sectionHtml('Vehicle Service Information', [
-                                `${inputFieldHtml('Vehicle number', p.vehicleNumber)}${inputFieldHtml('Vehicle asset number', p.vehicleAssetNumber)}`,
-                                inputFieldHtml('Vehicle assigned users', p.assignedUser, '100%'),
-                                `${inputFieldHtml('Service completed date', p.serviceCompletedDate)}${inputFieldHtml('Vehicle returned date', p.vehicleReturnedDate)}`,
-                                `${inputFieldHtml('Current kilometer reading', p.currentKm)}${inputFieldHtml('Company paid amount', p.companyPaidAmount)}`,
-                                `${inputFieldHtml('Employee paid amount', p.employeePaidAmount)}${inputFieldHtml('Service status', serviceStatus)}`,
-                            ])}
-                            ${noticeBoxHtml({
-                                title: 'Return confirmation',
-                                body: 'The assigned user confirms receipt of the vehicle after service and acknowledges that it has been returned for normal official use.',
-                                bg: '#eef6fb',
-                                border: '#bfdbfe',
-                                titleColor: '#1d4ed8',
-                                bodyColor: '#1e3a5f',
-                            })}
-                            ${sectionBarHtml('Important reminder')}
-                            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef2f7;border:1px solid #e2e8ef;border-radius:0 0 8px 8px;">
-                                <tr>
-                                    <td style="padding:14px 16px 16px;">
-                                        ${reminderGridHtml()}
-                                    </td>
-                                </tr>
-                            </table>
-                            ${noticeBoxHtml({
-                                title: 'Report abnormal conditions immediately',
-                                body: 'If you notice any abnormal condition or mechanical issue, please contact the Administration Officer immediately and arrange the necessary inspection or maintenance. Prompt reporting can help prevent further damage and reduce repair costs.',
-                                bg: '#fff7ed',
-                                border: '#fdba74',
-                                titleColor: '#c2410c',
-                                bodyColor: '#7c2d12',
-                            })}
-                            ${noticeBoxHtml({
-                                title: 'Important note - GPS kilometer reading',
-                                body: 'The current kilometer reading shown in this document is automatically retrieved from the GPS tracking system. If it does not match the reading displayed on the vehicle odometer, please contact the Administration Officer and arrange for the correct kilometer reading to be updated in the GPS system.',
-                                bg: '#eff6ff',
-                                border: '#93c5fd',
-                                titleColor: '#1d4ed8',
-                                bodyColor: '#1e3a5f',
-                            })}
-                            ${sectionHtml('Administration Officer Details', [
-                                `${inputFieldHtml('Name', p.adminOfficerName)}${inputFieldHtml('Title', 'Administration Officer')}`,
-                                inputFieldHtml('Email', p.adminOfficerEmail, '100%'),
-                            ])}
-                            ${openErp}
+                        <td style="padding:0 22px 22px;">
+                            ${button}
                         </td>
                     </tr>
                 </table>

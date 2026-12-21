@@ -1182,48 +1182,20 @@ export async function advanceShopBillingAfterAccountsApprove(
         console.error('[ShopService] Close Admin Officer track failed:', closeErr?.message || closeErr);
     }
 
-    // Oil parity: after Make Payment / Zoho billed → Admin TO, HR + assignee CC.
     try {
-        const populated = await AssetItem.findById(asset._id)
-            .populate({
-                path: 'assignedTo',
-                select: 'firstName lastName employeeId companyEmail workEmail personalEmail email',
-                populate: {
-                    path: 'primaryReportee',
-                    select: 'firstName lastName employeeId companyEmail workEmail',
-                },
-            })
-            .select(
-                'assetId name plateEmirate plateNumber assignedTo services._id services.serviceReqNo services.serviceType services.remark',
-            )
-            .lean();
-        const adminOfficer = await getDepartmentHOD('admincontroller');
-        const hr = await getDepartmentHOD('hr');
-        const plate = [populated?.plateEmirate, populated?.plateNumber].filter(Boolean).join(' ').trim();
-        const detailLine = `${serviceTypeLabel || 'Service'} for ${populated?.assetId || ''}${plate ? ` (${plate})` : ''} is billed (Zoho). Service workflow is complete.`;
-        const adminTo = resolveRecipientEmail(adminOfficer);
-        if (adminOfficer?._id && adminTo) {
-            const cc = collectCcEmails([hr, populated?.assignedTo], adminTo);
-            await sendVehicleServiceWorkflowEmail({
-                recipient: adminOfficer,
-                asset: populated || asset,
-                stageLabel: `${serviceTypeLabel || 'Service'} completed`,
-                actionLabel: `${serviceTypeLabel || 'Service'} completed`,
-                detailLine,
-                detailRows: buildShopScheduleEmailDetailRows(remark, serviceTypeLabel || 'Vehicle Service'),
-                serviceReqNo: resolveServiceReqNo(service, remark),
-                linkPath:
-                    shopMakePaymentPath(serviceTypeLabel, populated?._id || asset._id, serviceId) ||
-                    vehicleServiceDetailsPath(populated?._id || asset._id, serviceId, serviceTypeLabel),
-                cc,
-            });
-        }
+        const closedService = asset.services.id(serviceRecordId) || service;
+        const { sendVehicleServiceClosedEmail } = await import('./sendVehicleServiceClosedEmail.js');
+        await sendVehicleServiceClosedEmail({
+            asset,
+            service: closedService,
+            remark: parseRemark(closedService),
+        });
     } catch (err) {
-        console.error('[ShopService] Post-billed completion email failed:', err?.message || err);
+        console.error('[ShopService] Closed email failed:', err?.message || err);
     }
 
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+    await syncVehicleServiceFlowFromAsset(asset, serviceRecordId, { email: false }).catch((error) => {
         console.error('[ShopService] Flow task handoff failed:', error?.message || error);
     });
     return { asset, zohoBillSync };

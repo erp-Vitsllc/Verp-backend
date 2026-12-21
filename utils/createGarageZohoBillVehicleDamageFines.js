@@ -660,12 +660,39 @@ export async function submitLinkedVehicleDamageFine(req, res) {
             return res.status(400).json({ message: result?.message || 'Could not submit the fine' });
         }
         const fresh = await AssetItem.findById(asset._id);
-        const remark = parseRemark(fresh?.services?.id?.(service._id) || service);
+        const freshService = fresh?.services?.id?.(service._id) || service;
+        const remark = parseRemark(freshService);
+        const fineIds = result.created?.length
+            ? result.created.map((row) => row.fineId)
+            : remark.serviceCompletionVehicleDamageFineIds || [];
+        if (fineIds.length) {
+            try {
+                const { sendVehicleServiceDamageFineApprovalEmails } = await import(
+                    './sendVehicleServiceWorkflowEmail.js'
+                );
+                const mailed = await sendVehicleServiceDamageFineApprovalEmails({
+                    asset: fresh || asset,
+                    service: freshService,
+                    remark,
+                    fines: result.created || [],
+                    fineIds,
+                    reqUser: req.user,
+                });
+                if (mailed?.ok && !mailed.skipped) {
+                    freshService.remark = JSON.stringify({
+                        ...parseRemark(freshService),
+                        vehicleDamageFineApprovalEmailAt: new Date().toISOString(),
+                    });
+                    fresh.markModified('services');
+                    await fresh.save();
+                }
+            } catch (mailErr) {
+                console.error('[VehicleDamageFine] Approver email failed:', mailErr?.message || mailErr);
+            }
+        }
         return res.json({
             message: result.message,
-            fineIds: result.created?.length
-                ? result.created.map((row) => row.fineId)
-                : remark.serviceCompletionVehicleDamageFineIds || [],
+            fineIds,
             asset: fresh,
         });
     } catch (error) {

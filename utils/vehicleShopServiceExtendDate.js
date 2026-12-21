@@ -106,6 +106,11 @@ export async function updateShopServiceExtendDate(asset, serviceId, { serviceEnd
 
     const remark = parseRemark(service);
     const prevEnd = String(remark.serviceEndDate || remark.serviceWindowEndDate || '').slice(0, 10);
+    const { rememberPreviousVehicleServiceSchedule } = await import('./vehicleServiceScheduleChange.js');
+    rememberPreviousVehicleServiceSchedule(remark, { ...remark, previousSchedule: undefined });
+    if (!String(remark.scheduleChangeReason || '').trim()) {
+        remark.scheduleChangeReason = 'Service end date extended';
+    }
     const actorName = await getRequesterName(reqUser);
 
     remark.serviceEndDate = endDate;

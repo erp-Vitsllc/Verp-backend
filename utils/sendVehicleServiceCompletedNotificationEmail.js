@@ -1,12 +1,13 @@
 import nodemailer from 'nodemailer';
 import mongoose from 'mongoose';
 import EmployeeBasic from '../models/EmployeeBasic.js';
+import Company from '../models/Company.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
 import {
-    resolveEmployeeEmail,
     resolveEmployeeEmailWithReporteeLoaded,
-    employeeDisplayName,
+    pickEffectiveEmail,
 } from './resolveEmployeeEmail.js';
+import { employeeHasActivePortalUser } from './vehicleHandoverApprovalFlow.js';
 import {
     buildVehicleServiceCompletedEmailHtml,
     vehicleServiceCompletedSubject,
@@ -14,35 +15,22 @@ import {
 import { withFrontendPath, resolveFrontendBaseUrl } from './resolveFrontendBaseUrl.js';
 import { vehicleServiceDetailsPath } from './vehicleServiceAdminOfficerNotification.js';
 import { buildEmailDedupeKey, sendErpEmail } from './emailDispatch.js';
+import { signOrKeepAttachmentUrl } from './s3Upload.js';
+import { vehicleServiceEmailName, vehicleServiceEmailTypeLabel } from './sendVehicleServiceWorkflowEmail.js';
+import { creatorEmployeeFromService } from './vehicleServiceFlowTask.js';
 
 const EMP_SELECT =
-    'firstName lastName employeeId companyEmail workEmail personalEmail email company mobileNumber phoneNumber contactNumber phone mobile';
+    'firstName lastName employeeId companyEmail workEmail personalEmail email company mobileNumber phoneNumber contactNumber phone mobile primaryReportee enablePortalAccess';
 
-function pickEmpEmail(emp) {
-    if (!emp) return null;
-    return resolveEmployeeEmail(emp).email || null;
-}
-
-function formatKm(value) {
-    if (value == null || value === '') return '';
-    const n = Number(value);
-    if (!Number.isFinite(n)) return String(value);
-    return `${n.toLocaleString()} KM`;
-}
-
-function formatMoney(value) {
-    if (value == null || value === '') return 'AED 0';
-    const n = Number(value);
-    if (!Number.isFinite(n)) return String(value);
-    return `AED ${n.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
-}
-
-function dayLabel(value) {
-    if (!value) return '';
-    if (value instanceof Date && !Number.isNaN(value.getTime())) {
-        return value.toISOString().slice(0, 10);
+function parseRemark(service, remark = {}) {
+    if (remark && typeof remark === 'object' && Object.keys(remark).length) return remark;
+    if (service?.remark && typeof service.remark === 'object') return service.remark;
+    try {
+        const parsed = service?.remark ? JSON.parse(service.remark) : {};
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
     }
-    return String(value).trim().slice(0, 10);
 }
 
 function firstFinite(...candidates) {
@@ -54,81 +42,135 @@ function firstFinite(...candidates) {
     return null;
 }
 
-function resolvePaidAmounts(remark = {}, service = null) {
-    const mode = String(remark.amountMode || '').toLowerCase().trim();
-    if (mode === 'warranty') {
-        return { companyPaid: 'Warranty', employeePaid: 'AED 0' };
-    }
+function moneyLabel(value) {
+    const n = firstFinite(value);
+    if (n == null) return 'AED 0.00';
+    return `AED ${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
 
-    const company = firstFinite(
-        remark.hrReviewCompanyPay,
-        remark.companyPay,
-        remark.companyPaidAmount,
-        remark.companyAmount,
-    );
-    const employee = firstFinite(
-        remark.hrReviewEmployeePay,
-        remark.employeePay,
-        remark.employeeLiabilityTotal,
-        remark.employeePaidAmount,
-        remark.employeeAmount,
-    );
-
-    if (company != null || employee != null) {
-        return {
-            companyPaid: formatMoney(company ?? 0),
-            employeePaid: formatMoney(employee ?? 0),
-        };
-    }
-
-    const total = firstFinite(
-        remark.totalServiceCharge,
-        service?.value,
-        remark.garageBillAmount,
-        remark.amount,
-    );
+function dubaiParts(value) {
+    if (!value) return null;
+    const date = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(date.getTime())) return null;
+    const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Dubai',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+    }).formatToParts(date);
+    const pick = (type) => parts.find((part) => part.type === type)?.value || '';
     return {
-        companyPaid: formatMoney(total ?? 0),
-        employeePaid: formatMoney(0),
+        day: pick('day'),
+        month: pick('month'),
+        year: pick('year'),
+        hour: pick('hour'),
+        minute: pick('minute'),
+        dayPeriod: String(pick('dayPeriod') || '').toUpperCase(),
     };
 }
 
-async function resolveEmployeeByIdOrCode(raw) {
-    const id = String(raw || '').trim();
-    if (!id) return null;
-    if (mongoose.Types.ObjectId.isValid(id)) {
-        return EmployeeBasic.findById(id).select(EMP_SELECT).populate('company', 'name').lean();
+function dateTimeLabel(value) {
+    const parts = dubaiParts(value);
+    if (!parts) return '';
+    return `${parts.day} ${parts.month} ${parts.year}, ${parts.hour}:${parts.minute} ${parts.dayPeriod}`;
+}
+
+function historyWhen(value) {
+    const parts = dubaiParts(value);
+    if (!parts) return '';
+    return `${parts.day} ${parts.month} · ${parts.hour}:${parts.minute} ${parts.dayPeriod}`;
+}
+
+function combineDateAndTime(dateValue, timeValue) {
+    const day = String(dateValue || '').trim().slice(0, 10);
+    const time = String(timeValue || '').trim();
+    if (day && time) return `${day}T${time.length === 5 ? `${time}:00` : time}`;
+    return dateValue || '';
+}
+
+function historyDetail(name, at) {
+    const who = String(name || '').trim();
+    const when = historyWhen(at);
+    if (who && when) return `${who} — ${when}`;
+    return who || when || '';
+}
+
+function completedHistory(remark = {}, service = null) {
+    const rows = [
+        {
+            label: 'Service Initiated',
+            name: remark.requestedByName || remark.createdByName || remark.initiatedByName,
+            at: remark.initiatedAt || remark.oilServiceInitiatedAt || remark.assignmentSubmittedAt || service?.createdAt,
+        },
+        {
+            label: 'Admin Review Completed',
+            name: remark.adminOfficerAcceptedByName || remark.detailsEnteredByName,
+            at: remark.adminOfficerAcceptedAt,
+        },
+        {
+            label: 'HR Approved',
+            name: remark.hrReviewApprovedByName || remark.hrApprovedByName || remark.hrScheduleApprovedByName,
+            at: remark.hrReviewApprovedAt || remark.hrApprovedAt || remark.hrScheduleApprovedAt,
+        },
+        {
+            label: 'Accounts Approved',
+            name: remark.accountsQuoteApprovedByName || remark.accountsGarageApprovedByName || remark.accountsApprovedByName,
+            at: remark.accountsQuoteApprovedAt || remark.accountsGarageApprovedAt || remark.accountsApprovedAt,
+        },
+        {
+            label: 'Service Scheduled',
+            name: remark.garageSubmittedByName,
+            at: remark.garageSubmittedAt || remark.oilServiceScheduledAt || remark.serviceScheduleCompletedAt,
+        },
+        {
+            label: 'Service Completed',
+            name: remark.serviceCompletedByName,
+            at: remark.vehicleServiceCompletedAt || remark.oilServiceEndedAt,
+        },
+    ];
+    return rows
+        .filter((row) => row.at || row.name)
+        .map((row) => ({ label: row.label, detail: historyDetail(row.name, row.at) }));
+}
+
+function currentStatus(remark = {}) {
+    const billing = String(remark.billingStatus || '').toLowerCase();
+    const stage = String(remark.workflowStage || '').toLowerCase();
+    if (billing === 'not_required' || String(remark.amountMode || '').toLowerCase() === 'warranty') {
+        return 'Completed';
     }
-    return EmployeeBasic.findOne({ employeeId: id }).select(EMP_SELECT).populate('company', 'name').lean();
-}
-
-async function loadEmployeeFull(emp) {
-    if (!emp) return null;
-    if (emp.firstName && pickEmpEmail(emp) && (emp.company?.name || !emp.company)) {
-        if (emp.company?.name || !emp.company) return emp;
+    if (['pending_accounts', 'pending_billing'].includes(stage) || billing === 'pending' || !billing) {
+        return 'Payment Pending';
     }
-    const id = emp._id || emp;
-    if (!id || !mongoose.Types.ObjectId.isValid(String(id))) return emp;
-    return EmployeeBasic.findById(id).select(EMP_SELECT).populate('company', 'name').lean();
+    return 'Completed';
 }
 
-function plateOf(asset) {
-    return [asset?.plateEmirate, asset?.plateNumber].filter(Boolean).join(' ').trim();
-}
-
-function assignedUserOf(asset, assignee) {
-    if (asset?.assignedToType === 'Company' && asset?.assignedCompany) {
-        const company = asset.assignedCompany;
-        if (company && typeof company === 'object') {
-            return String(company.name || company.nickName || 'Company').trim();
-        }
-        return 'Company';
+async function signedDocument(name, url) {
+    const href = String(url || '').trim();
+    if (!href) return null;
+    let signed = href;
+    try {
+        signed = String((await signOrKeepAttachmentUrl(href)) || href).trim();
+    } catch {
+        signed = href;
     }
-    return employeeDisplayName(assignee) || 'Unassigned';
+    return { name: String(name || 'Document').trim() || 'Document', url: signed };
 }
 
-function vehicleNameOf(asset) {
-    return String(asset?.name || '').trim() || plateOf(asset) || String(asset?.assetId || '').trim() || 'vehicle';
+async function completionDocuments(service, remark = {}) {
+    const invoice = await signedDocument(
+        remark.garageInvoiceName || remark.shopInvoiceName || 'Garage Invoice.pdf',
+        service?.shopInvoice || remark.garageInvoiceUrl || remark.shopInvoiceUrl,
+    );
+    const reportUrl = service?.serviceCompletionReport || remark.garageReportUrl || '';
+    const report = await signedDocument(
+        remark.garageReportName || 'Garage Service Report.pdf',
+        reportUrl && reportUrl !== (service?.shopInvoice || '') ? reportUrl : '',
+    );
+    return [invoice, report].filter(Boolean);
 }
 
 function serviceDetailsUrl(asset, service, serviceType) {
@@ -141,10 +183,94 @@ function serviceDetailsUrl(asset, service, serviceType) {
     return resolveFrontendBaseUrl();
 }
 
+async function loadEmployee(raw) {
+    if (!raw) return null;
+    if (typeof raw === 'object' && raw._id && (raw.companyEmail || raw.workEmail || raw.email || raw.firstName)) {
+        return raw;
+    }
+    const id = raw._id || raw;
+    if (!id || !mongoose.Types.ObjectId.isValid(String(id))) return null;
+    return EmployeeBasic.findById(id).select(EMP_SELECT).populate('primaryReportee', EMP_SELECT).lean();
+}
+
+async function employeeEmail(emp) {
+    const person = await loadEmployee(emp);
+    if (!person) return '';
+    const hasUser = await employeeHasActivePortalUser(person);
+    if (hasUser) {
+        const { email } = await resolveEmployeeEmailWithReporteeLoaded(person);
+        return String(email || '').trim();
+    }
+    const { email } = await resolveEmployeeEmailWithReporteeLoaded(person);
+    if (email) return String(email).trim();
+    return String(pickEffectiveEmail(person.primaryReportee) || '').trim();
+}
+
+async function ownerEmail(asset) {
+    if (asset?.assignedToType === 'Company' && asset?.assignedCompany) {
+        const companyId = asset.assignedCompany._id || asset.assignedCompany;
+        const company =
+            typeof asset.assignedCompany === 'object' && asset.assignedCompany.email !== undefined
+                ? asset.assignedCompany
+                : await Company.findById(companyId).select('name nickName email').lean();
+        return String(company?.email || '').trim();
+    }
+    return employeeEmail(asset?.assignedTo);
+}
+
+function escapeRegex(value) {
+    return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function employeeByExactName(name) {
+    const cleaned = String(name || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+    if (!cleaned) return null;
+    const parts = cleaned.split(/\s+/).filter(Boolean);
+    const query = parts.length === 1
+        ? { firstName: new RegExp(`^${escapeRegex(parts[0])}$`, 'i') }
+        : {
+            firstName: new RegExp(`^${escapeRegex(parts[0])}$`, 'i'),
+            lastName: new RegExp(`^${escapeRegex(parts.slice(1).join(' '))}$`, 'i'),
+        };
+    const matches = await EmployeeBasic.find(query).select(EMP_SELECT).limit(2).lean();
+    return matches.length === 1 ? matches[0] : null;
+}
+
+async function collectRecipientEmails(asset, service, remark) {
+    const emails = [];
+    const add = (value) => {
+        const email = String(value || '').trim().toLowerCase();
+        if (email && !emails.includes(email)) emails.push(email);
+    };
+
+    const requester = await creatorEmployeeFromService(service);
+    add(await employeeEmail(requester));
+    add(await ownerEmail(asset));
+
+    for (const department of ['admincontroller', 'hr', 'accounts']) {
+        add(await employeeEmail(await getDepartmentHOD(department)));
+    }
+
+    const named = [
+        remark.adminOfficerAcceptedByName,
+        remark.hrReviewApprovedByName || remark.hrApprovedByName,
+        remark.accountsQuoteApprovedByName || remark.accountsApprovedByName,
+        remark.garageSubmittedByName,
+        remark.serviceCompletedByName,
+        remark.vehicleDrivenByName,
+        remark.handedOverToName,
+    ];
+    for (const name of named) {
+        add(await employeeEmail(await employeeByExactName(name)));
+    }
+
+    add(await employeeEmail(remark.carDrivenByEmployeeId || remark.vehicleDrivenById));
+    add(await employeeEmail(remark.handedOverToId));
+    return emails;
+}
+
 /**
- * After Complete / End Service — formal completion & return email.
- * TO: Admin Officer
- * CC: vehicle assignee, HR, Accounts, car driven by
+ * After Complete Service — card email to everyone involved in the workflow.
  * One send per completed service (deduped).
  */
 export async function sendVehicleServiceCompletedNotificationEmail({
@@ -153,7 +279,6 @@ export async function sendVehicleServiceCompletedNotificationEmail({
     service = null,
     serviceTypeLabel = '',
     toOverride = null,
-    ccExtra = [],
 } = {}) {
     try {
         const emailUser = process.env.EMAIL_USER?.trim();
@@ -163,99 +288,51 @@ export async function sendVehicleServiceCompletedNotificationEmail({
             return { ok: false, reason: 'no-credentials' };
         }
 
-        let assignee = await loadEmployeeFull(asset?.assignedTo || null);
-        const [adminOfficer, hr, accounts, driver] = await Promise.all([
-            getDepartmentHOD('admincontroller'),
-            getDepartmentHOD('hr'),
-            getDepartmentHOD('accounts'),
-            resolveEmployeeByIdOrCode(remark.carDrivenByEmployeeId),
-        ]);
-
-        const paid = resolvePaidAmounts(remark, service);
-        const serviceType =
-            String(
-                serviceTypeLabel ||
-                    service?.serviceType ||
-                    remark.serviceTypeLabel ||
-                    remark.serviceType ||
-                    'Service',
-            ).trim() || 'Service';
-        const vehicleName = vehicleNameOf(asset);
-        const subject = vehicleServiceCompletedSubject(vehicleName);
-        const detailsUrl = serviceDetailsUrl(asset, service, serviceType);
-        const assignedUser = assignedUserOf(asset, assignee);
-
-        const completedDate =
-            dayLabel(remark.vehicleServiceCompletedAt) ||
-            dayLabel(remark.oilServiceEndedAt) ||
-            dayLabel(remark.serviceCompletedAt) ||
-            dayLabel(new Date());
-        const returnedDate =
-            dayLabel(remark.returnDate) ||
-            dayLabel(remark.serviceReturnDate) ||
-            dayLabel(remark.accidentReturnDate) ||
-            dayLabel(remark.handOverDate) ||
-            completedDate;
-
-        const currentKm = formatKm(
-            firstFinite(
-                remark.currentKm,
-                service?.currentKm,
-                service?.kilometer,
-                service?.odometer,
-                asset?.currentKilometer,
-            ),
+        const stored = parseRemark(service, remark);
+        const serviceType = vehicleServiceEmailTypeLabel(
+            String(serviceTypeLabel || service?.serviceType || stored.serviceType || 'Service').trim() || 'Service',
         );
-
+        const vehicleName = vehicleServiceEmailName(asset);
+        const vsr = String(service?.serviceReqNo || stored.serviceReqNo || '').trim();
+        const actualCost = moneyLabel(
+            firstFinite(stored.actualServiceCost, stored.totalServiceCharge, stored.garageBillAmount, service?.value),
+        );
+        const serviceStart = dateTimeLabel(
+            combineDateAndTime(stored.serviceStartDate || stored.scheduledServiceDate, stored.serviceStartTime),
+        ) || dateTimeLabel(stored.serviceStartDate || stored.scheduledServiceDate);
+        const serviceCompleted = dateTimeLabel(
+            stored.vehicleServiceCompletedAt || stored.oilServiceEndedAt || stored.actualCompletionDate,
+        );
+        const documents = await completionDocuments(service, stored);
         const html = buildVehicleServiceCompletedEmailHtml({
+            vehicleName,
             serviceType,
-            vehicleNumber: plateOf(asset),
-            vehicleAssetNumber: asset?.assetId || '',
-            assignedUser,
-            serviceCompletedDate: completedDate,
-            vehicleReturnedDate: returnedDate,
-            currentKm,
-            companyPaidAmount: paid.companyPaid,
-            employeePaidAmount: paid.employeePaid,
-            serviceStatus: 'Completed - Vehicle Returned',
-            adminOfficerName: employeeDisplayName(adminOfficer),
-            adminOfficerEmail: pickEmpEmail(adminOfficer) || '',
-            detailsUrl,
+            serviceNumber: vsr,
+            actualCost,
+            currentStatus: currentStatus(stored),
+            serviceStart,
+            serviceCompleted,
+            history: completedHistory(stored, service),
+            documents,
+            detailsUrl: serviceDetailsUrl(asset, service, serviceTypeLabel || service?.serviceType),
         });
 
-        const { email: assigneeEmail } = await resolveEmployeeEmailWithReporteeLoaded(assignee);
-        const adminEmail = pickEmpEmail(adminOfficer);
-
-        const ccSet = new Set();
-        for (const addr of [
-            assigneeEmail,
-            pickEmpEmail(hr),
-            pickEmpEmail(accounts),
-            pickEmpEmail(driver),
-        ]) {
-            if (addr) ccSet.add(addr.toLowerCase());
-        }
-        for (const extra of ccExtra || []) {
-            const addr = String(extra || '').trim();
-            if (addr) ccSet.add(addr.toLowerCase());
-        }
-
-        const primaryTo = String(toOverride || adminEmail || assigneeEmail || '').trim();
-        if (!primaryTo) {
-            console.warn('[VehicleServiceCompleted] No recipient email — skip.');
+        const recipients = toOverride
+            ? [String(toOverride).trim()].filter(Boolean)
+            : await collectRecipientEmails(asset, service, stored);
+        if (!recipients.length) {
+            console.warn('[VehicleServiceCompleted] No workflow recipient email — skip.');
             return { ok: false, reason: 'no-recipients' };
         }
 
-        ccSet.delete(primaryTo.toLowerCase());
-        const cc = [...ccSet];
-
+        const completedKey = String(stored.vehicleServiceCompletedAt || stored.oilServiceEndedAt || '').trim();
         const serviceId = String(service?._id || service?.id || '');
         const assetId = String(asset?._id || asset?.id || '');
         const dedupeKey = buildEmailDedupeKey([
             'VehicleServiceCompleted',
             assetId,
             serviceId,
-            completedDate,
+            completedKey,
         ]);
 
         const transporter = nodemailer.createTransport({
@@ -268,9 +345,8 @@ export async function sendVehicleServiceCompletedNotificationEmail({
         const result = await sendErpEmail({
             transporter,
             from: `"VeRP Portal" <${emailUser}>`,
-            to: primaryTo,
-            cc,
-            subject,
+            to: recipients,
+            subject: vehicleServiceCompletedSubject(vehicleName, vsr),
             html,
             dedupeKey,
             module: 'VehicleService',
@@ -286,10 +362,8 @@ export async function sendVehicleServiceCompletedNotificationEmail({
             return { ok: false, reason: result.reason || 'not-sent' };
         }
 
-        console.log(
-            `[VehicleServiceCompleted] Sent TO: ${primaryTo}${cc.length ? ` CC: ${cc.join(', ')}` : ''}`,
-        );
-        return { ok: true, to: [primaryTo], cc };
+        console.log(`[VehicleServiceCompleted] Sent TO: ${recipients.join(', ')}`);
+        return { ok: true, to: recipients };
     } catch (err) {
         console.error('[VehicleServiceCompleted] Email error:', err.message);
         return { ok: false, reason: err.message };

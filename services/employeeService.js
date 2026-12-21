@@ -55,7 +55,21 @@ export const findEmployeeBasicByRouteId = async (id) => {
  * @param {string|ObjectId} id - Employee _id or employeeId
  * @returns {Promise<Object|null>} Complete employee object or null if not found
  */
+const completeEmployeeInflight = new Map();
+
 export const getCompleteEmployee = async (id) => {
+    const key = String(id || "").trim();
+    if (!key) return loadCompleteEmployee(id);
+    const pending = completeEmployeeInflight.get(key);
+    if (pending) return pending;
+    const request = loadCompleteEmployee(id).finally(() => {
+        completeEmployeeInflight.delete(key);
+    });
+    completeEmployeeInflight.set(key, request);
+    return request;
+};
+
+const loadCompleteEmployee = async (id) => {
     try {
         // Query timeout options - prevent hanging queries
         const queryOptions = { maxTimeMS: 10000 }; // 10 second timeout per query

@@ -1352,10 +1352,7 @@ function clearAccountsApprovalStamps(remark) {
     delete remark.accountsApprovedByName;
 }
 
-/** Drop approvals that come after the stage a rejection returns to. */
-function clearLaterServiceApprovals(remark) {
-    clearHrApprovalStamps(remark);
-    clearAccountsApprovalStamps(remark);
+function clearScheduleAndCompletionStamps(remark) {
     delete remark.garageSubmittedAt;
     delete remark.garageSubmittedByName;
     delete remark.scheduleSubmitStatus;
@@ -1368,6 +1365,39 @@ function clearLaterServiceApprovals(remark) {
     delete remark.whatsAppCompletedMissingNumber;
     delete remark.whatsAppScheduleNotifiedAt;
     delete remark.whatsAppScheduleMissingNumber;
+}
+
+/** Drop approvals that come after the stage a rejection returns to. */
+function clearLaterServiceApprovals(remark) {
+    clearHrApprovalStamps(remark);
+    clearAccountsApprovalStamps(remark);
+    clearScheduleAndCompletionStamps(remark);
+}
+
+/** Accounts rejected after HR already approved. Keep HR approval so the admin can resubmit to Accounts. */
+function clearApprovalsAfterAccountsReturn(remark) {
+    clearAccountsApprovalStamps(remark);
+    delete remark.adminOfficerAcceptedAt;
+    delete remark.adminOfficerAcceptedByName;
+    clearScheduleAndCompletionStamps(remark);
+}
+
+function rejectedByAccounts(remark = {}) {
+    const from = String(remark.workflowRejectedFrom || '').toLowerCase();
+    return from === 'accounts' || from === 'pending_accounts';
+}
+
+function revisedAmountAfterAdminCorrection(remark = {}, service = {}) {
+    const choice = String(remark.approvedQuotationChoice || '').toLowerCase();
+    const amounts = {
+        q1: remark.quotation1Amount ?? remark.quotationAmounts?.q1,
+        q2: remark.quotation2Amount ?? remark.quotationAmounts?.q2,
+        q3: remark.quotation3Amount ?? remark.quotationAmounts?.q3,
+    };
+    const chosen = Number(amounts[choice]);
+    if (Number.isFinite(chosen) && chosen > 0) return chosen;
+    const existing = Number(remark.hrReviewApprovedAmount ?? remark.estimatedServiceCost ?? remark.estimatedCost ?? service?.value);
+    return Number.isFinite(existing) && existing > 0 ? existing : null;
 }
 
 function clearWorkflowReturnFlags(remark) {
@@ -1455,7 +1485,7 @@ async function returnWorkflowToPreviousStep(asset, { fromStage, actorName, comme
         nextStage = 'pending_admin_officer';
         resendStep = 'admin';
         message = 'Rejected — returned to Vehicle Admin Review';
-        clearLaterServiceApprovals(remark);
+        clearApprovalsAfterAccountsReturn(remark);
     } else if (from === STAGE.HR || from === 'pending_hr' || from === 'hr') {
         nextStage = 'pending_admin_officer';
         resendStep = 'admin';
@@ -1715,6 +1745,16 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             allowed = await isUserInFlowchart(req.user, 'admincontroller').catch(() => false);
         }
         if (!allowed && recallAllowed) allowed = true;
+        const adminReviewStage = ['pending_admin_officer', 'admin'].includes(String(stage || '').toLowerCase());
+        if (adminReviewStage && ['save', 'approve', 'reject'].includes(action)) {
+            const adminOfficerOnly = await userIsFlowchartAdminOfficerEmployeeOnly(req).catch(() => false);
+            if (!adminOfficerOnly) {
+                return res.status(403).json({
+                    message: 'Only the flowchart Admin Officer can edit, save a draft, submit, or cancel Vehicle Admin Review.',
+                });
+            }
+            allowed = true;
+        }
         if (!allowed && action === 'reject') {
             const rejectFrom = String(req.body?.rejectFrom || '').trim().toLowerCase();
             const adminCancel = rejectFrom === 'admin' || stage === 'pending_admin_officer' || stage === 'admin';
@@ -1772,8 +1812,28 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 gateRemark.assignmentSubmittedAt = gateRemark.assignmentSubmittedAt || new Date().toISOString();
                 delete gateRemark.recalledToAdmin;
                 gateRemark.serviceFlow = 'sequential';
+                const resubmitToAccounts = Boolean(gateRemark.awaitingResend) && rejectedByAccounts(gateRemark);
+                if (gateRemark.awaitingResend) {
+                    gateRemark.previousRejectionReason = String(gateRemark.workflowReturnNote || '').trim();
+                    if (resubmitToAccounts) {
+                        gateRemark.accountsResubmitEmailPending = true;
+                        gateRemark.accountsResubmittedByName = actorName;
+                        gateRemark.accountsResubmittedAt = new Date().toISOString();
+                        const revisedAmount = revisedAmountAfterAdminCorrection(gateRemark, gateService);
+                        if (revisedAmount != null) {
+                            gateRemark.hrReviewApprovedAmount = revisedAmount;
+                            gateRemark.estimatedServiceCost = revisedAmount;
+                            gateRemark.estimatedCost = revisedAmount;
+                            if (gateService) gateService.value = revisedAmount;
+                        }
+                    } else {
+                        gateRemark.hrResubmitEmailPending = true;
+                        gateRemark.hrResubmittedByName = actorName;
+                        gateRemark.hrResubmittedAt = new Date().toISOString();
+                    }
+                }
                 clearWorkflowReturnFlags(gateRemark);
-                const nextStage = STAGE.HR;
+                const nextStage = resubmitToAccounts ? STAGE.ACCOUNTS : STAGE.HR;
                 gateRemark.workflowStage = nextStage;
                 if (gateService) {
                     gateService.remark = JSON.stringify(gateRemark);
@@ -1783,7 +1843,9 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 await pushWorkflowHistory(asset, {
                     stage: 'pending_admin_officer',
                     action: 'approve',
-                    note: comment || 'Vehicle Admin Review submitted — sent to HR Approval',
+                    note: resubmitToAccounts
+                        ? 'Vehicle Admin Review submitted — sent to Accounts Approval'
+                        : (comment || 'Vehicle Admin Review submitted — sent to HR Approval'),
                     byName: actorName,
                     bySignatureUrl: actorSignatureUrl,
                 });
@@ -1801,7 +1863,9 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                     'firstName lastName employeeId',
                 );
                 return res.json({
-                    message: 'Submitted — sent to HR Approval',
+                    message: resubmitToAccounts
+                        ? 'Submitted — sent to Accounts Approval'
+                        : 'Submitted — sent to HR Approval',
                     asset: gateFresh,
                 });
             }
@@ -2028,11 +2092,25 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             Boolean(String(carWashRemark.vehicleServiceCompletedAt || '').trim());
 
         if (action === 'create-schedule' && isCarWashWf) {
+            const beforeSchedule = parseRemarkMeta(serviceSubCarWash?.remark);
+            const { vehicleServiceScheduleAlreadySaved, vehicleServiceScheduleSnapshot } = await import(
+                '../utils/vehicleServiceScheduleChange.js'
+            );
+            const previousSchedule = vehicleServiceScheduleAlreadySaved(beforeSchedule)
+                ? vehicleServiceScheduleSnapshot(beforeSchedule)
+                : null;
+            if (previousSchedule) {
+                const { scheduleChangeReasonFromUpdates } = await import('../utils/vehicleServiceScheduleChange.js');
+                if (!scheduleChangeReasonFromUpdates(serviceUpdates || {})) {
+                    return res.status(400).json({ message: 'Reason for schedule change is required.' });
+                }
+            }
             if (serviceUpdates && wf.serviceRecordId) {
                 await mergeWorkflowServiceRecord(asset, wf.serviceRecordId, serviceUpdates);
             }
             const scheduled = asset.services?.id?.(wf.serviceRecordId);
             const scheduledRemark = parseRemarkMeta(scheduled?.remark);
+            if (previousSchedule) scheduledRemark.previousSchedule = previousSchedule;
             const actor = actorName;
             scheduledRemark.garageSubmittedByName = actor;
             scheduledRemark.garageSubmittedAt = new Date().toISOString();
@@ -2049,6 +2127,18 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 await syncVehicleServiceFlowFromAsset(asset, wf.serviceRecordId, { email: false });
             } catch (flowErr) {
                 console.error('[CarWash] schedule handoff failed:', flowErr?.message || flowErr);
+            }
+            try {
+                const { sendFormalVehicleServiceScheduledAfterAdminSchedule } = await import(
+                    '../utils/vehicleShopServiceScheduled.js'
+                );
+                await sendFormalVehicleServiceScheduledAfterAdminSchedule({
+                    asset,
+                    serviceRecordId: wf.serviceRecordId,
+                    serviceTypeLabel: 'Car Wash',
+                });
+            } catch (mailErr) {
+                console.error('[CarWash] schedule email failed:', mailErr?.message || mailErr);
             }
             try {
                 const { maybeNotifyVehicleServiceScheduledWhatsApp } = await import('../utils/vehicleServiceAssigneeWhatsApp.js');
@@ -2082,6 +2172,29 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 await notifyAssignedVehicleServiceWhatsApp(asset, asset.services.id(wf.serviceRecordId), 'completed');
             } catch (waErr) {
                 console.error('[CarWash] completion WhatsApp failed:', waErr?.message || waErr);
+            }
+            try {
+                const populated = await AssetItem.findById(asset._id)
+                    .populate({
+                        path: 'assignedTo',
+                        select: 'firstName lastName employeeId companyEmail workEmail personalEmail email company',
+                        populate: { path: 'company', select: 'name' },
+                    })
+                    .lean();
+                const completedService = (populated?.services || []).find(
+                    (row) => String(row?._id) === String(wf.serviceRecordId),
+                ) || asset.services.id(wf.serviceRecordId);
+                const { sendVehicleServiceCompletedNotificationEmail } = await import(
+                    '../utils/sendVehicleServiceCompletedNotificationEmail.js'
+                );
+                await sendVehicleServiceCompletedNotificationEmail({
+                    asset: populated || asset,
+                    remark: parseRemarkMeta(completedService?.remark),
+                    service: completedService,
+                    serviceTypeLabel: 'Car Wash',
+                });
+            } catch (mailErr) {
+                console.error('[CarWash] completion email failed:', mailErr?.message || mailErr);
             }
             try {
                 const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
@@ -2185,6 +2298,18 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
             persistWorkflowSnapshotToServiceSubdoc(asset);
             asset.markModified('services');
             await asset.save();
+
+            try {
+                const closedService = asset.services?.id?.(wf.serviceRecordId);
+                const { sendVehicleServiceClosedEmail } = await import('../utils/sendVehicleServiceClosedEmail.js');
+                await sendVehicleServiceClosedEmail({
+                    asset,
+                    service: closedService,
+                    remark: parseRemarkMeta(closedService?.remark),
+                });
+            } catch (mailErr) {
+                console.error('[CarWash] Closed email failed:', mailErr?.message || mailErr);
+            }
 
             const zohoExpenseSync = carWashExpenseResult?.zohoExpenseSync || null;
             const fresh = await AssetItem.findById(asset._id).populate(

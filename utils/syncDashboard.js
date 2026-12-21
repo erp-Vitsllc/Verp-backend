@@ -546,7 +546,9 @@ export const syncDashboardAction = async (data) => {
                 assignee = await EmployeeBasic.findOne({ employeeId: user.employeeId }).select('employeeId firstName lastName');
                 if (assignee) {
                     actualAssignedTo = assignee._id;
-                    console.log(`[syncDashboardAction] Resolved UserID ${assignedTo} to EmployeeID ${actualAssignedTo} (${assignee.employeeId})`);
+                    if (process.env.NODE_ENV === "production") {
+                        console.log(`[syncDashboardAction] Resolved UserID ${assignedTo} to EmployeeID ${actualAssignedTo} (${assignee.employeeId})`);
+                    }
                 }
             }
         }

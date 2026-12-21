@@ -322,7 +322,11 @@ function startScheduledJobs() {
     const scheduledEmailTz = getScheduledEmailTimeZone();
     console.log(`[ScheduledEmail] daily jobs armed for ${scheduledEmailTz} midnight`);
 
-    const later = (ms, name, fn) => setTimeout(() => runJob(name, fn), ms);
+    // Local testing should stay responsive. Catch-up scans wait until the first
+    // pages have loaded, then the normal interval/midnight jobs continue.
+    const localDev = process.env.NODE_ENV !== "production";
+    const later = (ms, name, fn) =>
+        setTimeout(() => runJob(name, fn), localDev ? ms + 10 * 60 * 1000 : ms);
     const every = (ms, name, fn) => setInterval(() => runJob(name, fn), ms);
 
     // Parking lifecycle checks (reminders + auto-unassign).
@@ -419,11 +423,12 @@ async function startServer() {
         // Vehicle list/details must NOT call live Locator — they read ERP DB only.
         // The vehicle list Refresh GPS button calls the same sync on demand.
         const LOCATOR_ERP_SYNC_MS = 60 * 60 * 1000;
+        const locatorStartupDelayMs = process.env.NODE_ENV === "production" ? 45 * 1000 : 10 * 60 * 1000;
         setTimeout(() => {
             syncLocatorToErpDatabase().catch((e) =>
                 console.error('[LocatorSync] startup sync failed:', e?.message || e),
             );
-        }, 45 * 1000);
+        }, locatorStartupDelayMs);
         setInterval(() => {
             syncLocatorToErpDatabase().catch((e) =>
                 console.error('[LocatorSync] scheduled sync failed:', e?.message || e),

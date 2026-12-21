@@ -284,9 +284,20 @@ export async function submitMechanicalWorkGarage(asset, serviceId, serviceUpdate
     const allowed = await actorMayAdminScheduleShopService(req.user);
     if (!allowed) throw new Error('Only Admin / Admin Officer (or Asset Controller) can update Schedule / Reschedule.');
 
+    if (garageAlreadySubmitted) {
+        const { scheduleChangeReasonFromUpdates } = await import('./vehicleServiceScheduleChange.js');
+        if (!scheduleChangeReasonFromUpdates(serviceUpdates)) {
+            throw new Error('Reason for schedule change is required.');
+        }
+    }
+
     await mergeService(asset, serviceId, serviceUpdates);
 
     const remark = parseRemark(asset.services.id(serviceId));
+    if (garageAlreadySubmitted) {
+        const { rememberPreviousVehicleServiceSchedule } = await import('./vehicleServiceScheduleChange.js');
+        rememberPreviousVehicleServiceSchedule(remark, remarkBefore);
+    }
     const startRaw = remark.serviceStartDate || remark.scheduledServiceDate;
     const endRaw = remark.serviceEndDate || remark.serviceWindowEndDate;
     const { assertServiceScheduleDates } = await import('./vehicleServiceScheduleDates.js');

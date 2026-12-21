@@ -329,10 +329,21 @@ export async function submitAccidentRepairGarage(asset, serviceId, serviceUpdate
     const allowed = await actorMayAdminScheduleShopService(req.user);
     if (!allowed) throw new Error('Only Admin / Admin Officer (or Asset Controller) can update Schedule / Reschedule.');
 
+    if (garageAlreadySubmitted) {
+        const { scheduleChangeReasonFromUpdates } = await import('./vehicleServiceScheduleChange.js');
+        if (!scheduleChangeReasonFromUpdates(serviceUpdates)) {
+            throw new Error('Reason for schedule change is required.');
+        }
+    }
+
     await mergeService(asset, serviceId, serviceUpdates);
 
     const serviceRow = asset.services.id(serviceId);
     const remark = parseRemark(serviceRow);
+    if (garageAlreadySubmitted) {
+        const { rememberPreviousVehicleServiceSchedule } = await import('./vehicleServiceScheduleChange.js');
+        rememberPreviousVehicleServiceSchedule(remark, remarkBefore);
+    }
     if (isAccidentOtherParty(remark) && serviceRow) {
         serviceRow.value = 0;
         remark.hrReviewApprovedAmount = 0;

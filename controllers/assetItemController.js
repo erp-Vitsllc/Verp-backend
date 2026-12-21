@@ -5246,6 +5246,7 @@ export const updateAssetItem = async (req, res) => {
 // @route   GET /api/AssetItem/detail/:id
 // @access  Private
 export const getAssetItemDetail = async (req, res) => {
+    const detailStartedAt = Date.now();
     try {
         const { id } = req.params;
         const deferLightDetail =
@@ -5585,53 +5586,11 @@ export const getAssetItemDetail = async (req, res) => {
                 }));
             }
 
-            // Cache-only pay status for first paint (Mongo ZohoBill). Live Zoho must NOT
-            // block light responses — unpaid bill fan-out was stalling service detail pages.
-            try {
-                const paySyncDoc = await AssetItem.findById(item._id).select('services');
-                if (paySyncDoc) {
-                    const { updatedCount } = await syncVehicleServicePaymentStatusFromZoho(paySyncDoc, {
-                        fetchLive: false,
-                    });
-                    if (updatedCount > 0 && Array.isArray(itemObj.services)) {
-                        const remarkById = new Map(
-                            (paySyncDoc.services || []).map((s) => [String(s._id), s.remark]),
-                        );
-                        itemObj.services = itemObj.services.map((s) => {
-                            const freshRemark = remarkById.get(String(s._id));
-                            if (freshRemark == null) return s;
-                            let remark = freshRemark;
-                            if (typeof remark === 'string' && remark.length > 0) {
-                                try {
-                                    const parsed = JSON.parse(remark);
-                                    if (parsed && typeof parsed === 'object') {
-                                        const {
-                                            images,
-                                            photos,
-                                            attachments,
-                                            remarkImages,
-                                            garagePhotos,
-                                            beforePhotos,
-                                            afterPhotos,
-                                            ...rest
-                                        } = parsed;
-                                        remark = JSON.stringify(rest);
-                                    }
-                                } catch {
-                                    /* keep fresh remark as-is */
-                                }
-                            }
-                            return { ...s, remark };
-                        });
-                    }
-                }
-            } catch (paySyncErr) {
-                console.warn(
-                    '[getAssetItemDetail] Zoho pay cache sync (light) failed:',
-                    paySyncErr?.message || paySyncErr,
-                );
+            // Pay-status sync already runs in the background block below.
+            // Waiting on a second services read here kept the details spinner up.
+            if (process.env.NODE_ENV !== 'production') {
+                console.log(`[getAssetItemDetail] light ${id} ${Date.now() - detailStartedAt}ms`);
             }
-
             res.status(200).json(itemObj);
 
             const assetIdForBg = item._id;
@@ -14725,6 +14684,15 @@ export const addAssetService = async (req, res) => {
             });
         }
 
+        if (isVehicleAssetForServiceGate()) {
+            const creatorName = remarkObj.requestedByName || (await getRequesterName(req.user));
+            if (!String(remarkObj.requestedByName || '').trim()) remarkObj.requestedByName = creatorName;
+            if (!String(remarkObj.createdByName || '').trim()) remarkObj.createdByName = creatorName;
+            if (!String(remarkObj.initiatedByName || '').trim()) remarkObj.initiatedByName = creatorName;
+            if (!String(remarkObj.initiatedAt || '').trim()) remarkObj.initiatedAt = new Date().toISOString();
+            newService.remark = JSON.stringify(remarkObj);
+        }
+
         const isShopServicePendingCreate =
             isVehicleAssetForServiceGate() &&
             isVehicleServiceTabRequestType(serviceType) &&
@@ -14788,24 +14756,30 @@ export const addAssetService = async (req, res) => {
                 !isCarWashCreate &&
                 !isDraft &&
                 createStatus === 'submitted';
-            if (notifyAdminOnCreate && lastServiceDoc?._id) {
+            if (lastServiceDoc?._id) {
                 try {
                     const creatorName =
                         remarkObj.requestedByName || (await getRequesterName(req.user));
-                    // Skip Admin email only when the flowchart Admin Officer themselves created it
-                    // (portal Super User still triggers Admin email).
-                    const creatorIsAdminOfficer =
-                        await userIsFlowchartAdminOfficerEmployeeOnly(req).catch(() => false);
-                    await notifyAdminOfficerOnVehicleServiceCreated({
+                    const { sendVehicleServiceCreatedAdminEmail } = await import(
+                        '../utils/sendVehicleServiceWorkflowEmail.js'
+                    );
+                    await sendVehicleServiceCreatedAdminEmail({
                         asset,
-                        serviceRecordId: lastServiceDoc._id,
-                        serviceType,
-                        requestedByName: creatorName,
-                        sendEmail: !creatorIsAdminOfficer,
-                        notifyAssignee: false,
-                        event: 'created',
-                        serviceReqNo: lastServiceDoc.serviceReqNo || '',
+                        service: lastServiceDoc,
+                        requesterName: creatorName,
                     });
+                    if (notifyAdminOnCreate) {
+                        await notifyAdminOfficerOnVehicleServiceCreated({
+                            asset,
+                            serviceRecordId: lastServiceDoc._id,
+                            serviceType,
+                            requestedByName: creatorName,
+                            sendEmail: false,
+                            notifyAssignee: false,
+                            event: 'created',
+                            serviceReqNo: lastServiceDoc.serviceReqNo || '',
+                        });
+                    }
                 } catch (notifyErr) {
                     console.error('[addAssetService] Admin officer create notify failed:', notifyErr);
                 }
@@ -15134,6 +15108,20 @@ export const updateAssetServiceDraft = async (req, res) => {
             isUserInFlowchart(req.user, 'hr').catch(() => false),
             isUserInFlowchart(req.user, 'accounts').catch(() => false),
         ]);
+        const resendStep = String(remarkObj?.awaitingResendStep || '').toLowerCase().trim();
+        const adminReviewOpen =
+            Boolean(remarkObj?.recalledToAdmin) ||
+            (Boolean(remarkObj?.awaitingResend) && (!resendStep || resendStep === 'admin' || resendStep === 'pending_admin_officer')) ||
+            (
+                !remarkObj?.awaitingResend &&
+                !['pending_hr', 'pending_accounts', 'scheduled_service', 'pending_admin_return', 'pending_billing', 'billed', 'complete', 'rejected'].includes(workflowStage) &&
+                (!String(remarkObj?.adminOfficerAcceptedAt || '').trim() || workflowStage === 'pending_admin_officer' || workflowStage === 'admin')
+            );
+        if (!mayUpdateDraft && !adminReviewOpen && !isHr && !isAccounts) {
+            return res.status(403).json({
+                message: 'Vehicle Admin Review is read-only after it is submitted to HR.',
+            });
+        }
         // Closed or view-only services: HR may still change amounts and attachments.
         // Accounts may still change amounts. Other fields stay as saved.
         let roleFieldOverride = '';

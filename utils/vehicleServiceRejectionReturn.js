@@ -3,7 +3,7 @@ import EmployeeBasic from '../models/EmployeeBasic.js';
 import DashboardAction from '../models/DashboardAction.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
 import { syncDashboardAction } from './syncDashboard.js';
-import { sendVehicleServiceWorkflowEmail } from './sendVehicleServiceWorkflowEmail.js';
+import { sendVehicleServiceWorkflowEmail, buildVehicleServiceHrResubmitMail } from './sendVehicleServiceWorkflowEmail.js';
 import { applyVehicleServiceNotificationCopy } from './vehicleServiceNotificationCopy.js';
 import { vehicleServiceDetailsPath } from './vehicleServiceAdminOfficerNotification.js';
 import { finishWorkflowTasksForActions } from './employeeWorkflowTask.js';
@@ -299,12 +299,39 @@ export async function notifyHrServiceResubmitted(asset, {
         extra2: `${who} updated this ${type} after rejection and sent it back for HR approval.`,
         extra3: vehicleServiceOpenMeta(asset, serviceRecordId, type),
     });
+    const service = asset.services?.id?.(serviceRecordId) || (Array.isArray(asset.services)
+        ? asset.services.find((row) => String(row?._id) === String(serviceRecordId))
+        : null);
+    const remark = parseRemark(service);
+    if (!String(remark.previousRejectionReason || '').trim() && String(remark.workflowReturnNote || '').trim()) {
+        remark.previousRejectionReason = String(remark.workflowReturnNote).trim();
+    }
+    remark.hrResubmittedByName = who;
+    remark.hrResubmittedAt = remark.hrResubmittedAt || new Date().toISOString();
+    const hrName = [hr.firstName, hr.lastName].filter(Boolean).join(' ').trim() || 'HR Officer';
+    const mail = await buildVehicleServiceHrResubmitMail({
+        asset,
+        service: service || { _id: serviceRecordId, serviceType: type },
+        remark,
+        hrName,
+        adminName: who,
+    });
     await sendVehicleServiceWorkflowEmail({
         recipient: hr,
         asset,
         stageLabel: 'HR Approval',
-        actionLabel: `${type} sent back for HR approval`,
-        detailLine: `${who} updated the service after it was rejected and sent it back to you for HR approval.`,
+        actionLabel: mail.subject,
+        detailLine: mail.paragraphs[1],
         linkPath: vehicleServiceDetailsPath(asset._id, serviceRecordId, type),
+        serviceReqNo: service?.serviceReqNo || '',
+        subject: mail.subject,
+        paragraphs: mail.paragraphs,
+        html: mail.html,
     });
+    try {
+        const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+        await syncVehicleServiceFlowFromAsset(asset, serviceRecordId, { email: false });
+    } catch (flowErr) {
+        console.error('[VehicleService] HR resubmit task handoff failed:', flowErr?.message || flowErr);
+    }
 }

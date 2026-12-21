@@ -2717,6 +2717,18 @@ export async function advanceOilCashAfterAccountsApprove(asset, wf, actorName) {
         );
     }
 
+    try {
+        const closedService = asset.services.id(serviceId);
+        const { sendVehicleServiceClosedEmail } = await import('./sendVehicleServiceClosedEmail.js');
+        await sendVehicleServiceClosedEmail({
+            asset,
+            service: closedService,
+            remark: parseOilServiceRemark(closedService),
+        });
+    } catch (mailErr) {
+        console.error('[OilService] Closed email failed:', mailErr?.message || mailErr);
+    }
+
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
     await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
         console.error('[OilService] Billed handoff failed:', error?.message || error);
@@ -2780,6 +2792,13 @@ export async function updateOilServiceDates(
 
     const prevStart = remark.serviceStartDate || '';
     const prevEnd = remark.serviceEndDate || '';
+    const { vehicleServiceScheduleAlreadySaved, rememberPreviousVehicleServiceSchedule } = await import(
+        './vehicleServiceScheduleChange.js'
+    );
+    const scheduleChange = vehicleServiceScheduleAlreadySaved(remark);
+    if (scheduleChange) {
+        rememberPreviousVehicleServiceSchedule(remark, { ...remark, previousSchedule: undefined });
+    }
     const actorName = await getRequesterName(reqUser);
     if (reopenRejectedOil && wf) {
         returnShopWorkflowToHr(wf, actorName);
@@ -2863,9 +2882,12 @@ export async function updateOilServiceDates(
             remark.scheduleDescription = String(remarkPatch.scheduleDescription || '').trim();
             remark.garageScheduleDescription = remark.scheduleDescription;
         }
-        for (const key of ['garageContactPerson', 'serviceStartTime', 'serviceEndTime', 'garageMapLink', 'serviceInstructions']) {
+        for (const key of ['garageContactPerson', 'serviceStartTime', 'serviceEndTime', 'garageMapLink', 'serviceInstructions', 'scheduleChangeReason']) {
             if (remarkPatch[key] != null) remark[key] = String(remarkPatch[key] || '').trim();
         }
+    }
+    if (scheduleChange && !String(remark.scheduleChangeReason || '').trim()) {
+        throw new Error('Reason for schedule change is required.');
     }
 
     service.remark = JSON.stringify(remark);
@@ -3055,6 +3077,11 @@ export async function updateOilServiceEndDateExtend(asset, serviceId, { serviceE
     const remark = parseOilServiceRemark(service);
     const prevEnd = remark.serviceEndDate || '';
     const actorName = await getRequesterName(reqUser);
+    const { rememberPreviousVehicleServiceSchedule } = await import('./vehicleServiceScheduleChange.js');
+    rememberPreviousVehicleServiceSchedule(remark, { ...remark, previousSchedule: undefined });
+    if (!String(remark.scheduleChangeReason || '').trim()) {
+        remark.scheduleChangeReason = 'Service end date extended';
+    }
 
     remark.serviceEndDate = endDate;
     remark.nextChangeMonth = String(endDate).slice(0, 7);

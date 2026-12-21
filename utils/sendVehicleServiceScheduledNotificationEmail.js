@@ -2,9 +2,7 @@ import nodemailer from 'nodemailer';
 import mongoose from 'mongoose';
 import EmployeeBasic from '../models/EmployeeBasic.js';
 import Company from '../models/Company.js';
-import { getDepartmentHOD } from './getDepartmentHOD.js';
 import {
-    resolveEmployeeEmail,
     resolveEmployeeEmailWithReporteeLoaded,
     pickEffectiveEmail,
     employeeDisplayName,
@@ -14,47 +12,25 @@ import {
     buildVehicleServiceScheduledEmailHtml,
     vehicleServiceScheduledSubject,
 } from './buildVehicleServiceScheduledEmailHtml.js';
+import {
+    buildVehicleServiceScheduleChangedEmailHtml,
+    vehicleServiceScheduleChangedSubject,
+} from './buildVehicleServiceScheduleChangedEmailHtml.js';
 import { withFrontendPath, resolveFrontendBaseUrl } from './resolveFrontendBaseUrl.js';
 import { vehicleServiceDetailsPath } from './vehicleServiceAdminOfficerNotification.js';
 import { buildEmailDedupeKey, sendErpEmail } from './emailDispatch.js';
+import { signOrKeepAttachmentUrl } from './s3Upload.js';
+import {
+    vehicleServiceEmailName,
+    vehicleServiceEmailTypeLabel,
+    formatVehicleServiceRequestedAt,
+} from './sendVehicleServiceWorkflowEmail.js';
+import { requesterNameFromService } from './vehicleServiceNotificationCopy.js';
 
 const EMP_SELECT =
     'firstName lastName employeeId companyEmail workEmail personalEmail email company mobileNumber phoneNumber contactNumber phone mobile primaryReportee enablePortalAccess';
 const REPORTEE_SELECT =
     'firstName lastName employeeId companyEmail workEmail status profileStatus enablePortalAccess';
-
-function pickEmpEmail(emp) {
-    if (!emp) return null;
-    return resolveEmployeeEmail(emp).email || null;
-}
-
-function formatKm(value) {
-    if (value == null || value === '') return '';
-    const n = Number(value);
-    if (!Number.isFinite(n)) return String(value);
-    return `${n.toLocaleString()} KM`;
-}
-
-function formatMoney(value) {
-    if (value == null || value === '') return '';
-    const n = Number(value);
-    if (!Number.isFinite(n)) return String(value);
-    return `AED ${n.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
-}
-
-function formatPaymentMethod(remark = {}) {
-    const mode = String(remark.amountMode || '').toLowerCase().trim();
-    if (mode === 'warranty') return 'Warranty';
-    const method = String(remark.paymentMethod || '').toLowerCase().trim();
-    if (method === 'acc_pay' || method === 'accpay' || method === 'account_pay') return 'Acc Pay';
-    if (method === 'bank_transfer' || method === 'banktransfer' || method === 'bank transfer') {
-        return 'Bank Transfer';
-    }
-    if (method === 'cash' || method === 'amount' || mode === 'amount' || mode === 'cash') return 'Cash';
-    if (method) return String(remark.paymentMethod).trim();
-    if (mode) return mode;
-    return '';
-}
 
 function reporteeLooksPopulated(reportee) {
     if (reportee == null) return true;
@@ -138,24 +114,75 @@ async function resolveScheduledToRecipient(asset, assignee) {
 function dayLabel(value) {
     if (!value) return '';
     if (value instanceof Date && !Number.isNaN(value.getTime())) {
-        return value.toISOString().slice(0, 10);
+        return value.toLocaleDateString('en-GB', {
+            timeZone: 'Asia/Dubai',
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+        });
     }
-    return String(value).trim().slice(0, 10);
+    const raw = String(value).trim();
+    const date = new Date(raw.length <= 10 ? `${raw.slice(0, 10)}T00:00:00` : raw);
+    if (Number.isNaN(date.getTime())) return raw.slice(0, 10);
+    return date.toLocaleDateString('en-GB', {
+        timeZone: 'Asia/Dubai',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+    });
+}
+
+function dateTimeLabel(dateValue, timeValue) {
+    const date = dayLabel(dateValue);
+    const time = String(timeValue || '').trim();
+    if (date && time) return `${date}, ${time}`;
+    return date || time || '';
 }
 
 function plateOf(asset) {
     return [asset?.plateEmirate, asset?.plateNumber].filter(Boolean).join(' ').trim();
 }
 
-function assignedUserOf(asset, assignee) {
-    if (asset?.assignedToType === 'Company' && asset?.assignedCompany) {
-        const company = asset.assignedCompany;
-        if (company && typeof company === 'object') {
-            return String(company.name || company.nickName || 'Company').trim();
-        }
-        return 'Company';
+function mapLinkOf(remark = {}) {
+    const mapLink = String(remark.garageMapLink || '').trim();
+    if (/^https?:\/\//i.test(mapLink)) return mapLink;
+    const location = String(remark.garageLocation || mapLink || '').trim();
+    if (!location) return '';
+    if (/^https?:\/\//i.test(location)) return location;
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(location)}`;
+}
+
+function parseRemark(service, remark = {}) {
+    if (remark && typeof remark === 'object' && Object.keys(remark).length) return remark;
+    if (service?.remark && typeof service.remark === 'object') return service.remark;
+    try {
+        const parsed = service?.remark ? JSON.parse(service.remark) : {};
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
     }
-    return employeeDisplayName(assignee) || 'Unassigned';
+}
+
+async function signedDocument(name, url) {
+    const href = String(url || '').trim();
+    if (!href) return null;
+    let signed = href;
+    try {
+        signed = String((await signOrKeepAttachmentUrl(href)) || href).trim();
+    } catch {
+        signed = href;
+    }
+    return { name: String(name || 'Service document').trim() || 'Service document', url: signed };
+}
+
+async function scheduleDocuments(service, remark = {}) {
+    const rows = [];
+    const scheduleDoc = await signedDocument(
+        remark.garageAttachmentName || 'Service document',
+        remark.garageAttachmentUrl || remark.garageBillAttachmentUrl,
+    );
+    if (scheduleDoc) rows.push(scheduleDoc);
+    return rows;
 }
 
 function serviceDetailsUrl(asset, service, serviceType) {
@@ -189,51 +216,60 @@ export async function sendVehicleServiceScheduledNotificationEmail({
             return { ok: false, reason: 'no-credentials' };
         }
 
+        const stored = parseRemark(service, remark);
+        if (stored.previousSchedule) {
+            return sendVehicleServiceScheduleChangedNotificationEmail({
+                asset,
+                remark: stored,
+                service,
+                serviceTypeLabel,
+                toOverride,
+            });
+        }
         const assignee = await loadAssigneeWithReportee(asset?.assignedTo || null);
-        const adminOfficer = await getDepartmentHOD('admincontroller');
-        const adminEmail = pickEmpEmail(adminOfficer);
         const toRecipient = await resolveScheduledToRecipient(asset, assignee);
 
-        const serviceType =
-            String(serviceTypeLabel || service?.serviceType || remark.serviceType || 'service').trim() ||
-            'service';
+        const serviceType = vehicleServiceEmailTypeLabel(
+            String(serviceTypeLabel || service?.serviceType || stored.serviceType || 'service').trim() ||
+            'service',
+        );
+        const vehicleName = vehicleServiceEmailName(asset);
+        const vsr = String(service?.serviceReqNo || stored.serviceReqNo || '').trim();
 
         const start =
-            dayLabel(remark.serviceStartDate) ||
-            dayLabel(remark.scheduledServiceDate) ||
+            dayLabel(stored.serviceStartDate) ||
+            dayLabel(stored.scheduledServiceDate) ||
             dayLabel(asset?.activeServiceWorkflow?.scheduledServiceDate);
         const end =
-            dayLabel(remark.serviceEndDate) ||
-            dayLabel(remark.serviceWindowEndDate) ||
+            dayLabel(stored.serviceEndDate) ||
+            dayLabel(stored.serviceWindowEndDate) ||
             dayLabel(asset?.activeServiceWorkflow?.serviceWindowEndDate);
-
-        const amountRaw =
-            service?.value != null && service.value !== ''
-                ? service.value
-                : remark.amount ?? remark.quotationAmount ?? remark.estimatedAmount ?? '';
+        const documents = await scheduleDocuments(service, stored);
 
         const html = buildVehicleServiceScheduledEmailHtml({
             employeeName: toRecipient.greetingName || 'Employee',
             serviceType,
-            garageName: remark.garageName || remark.vendorName || '',
-            garageLocation: [remark.garageLocation, remark.garageMapLink && remark.garageMapLink !== remark.garageLocation ? remark.garageMapLink : ''].filter(Boolean).join(' '),
-            garageContact: remark.garageContact || '',
-            serviceStartDate: start,
-            serviceEndDate: end,
-            paymentMethod: formatPaymentMethod(remark),
-            amountToPay:
-                String(remark.amountMode || '').toLowerCase() === 'warranty'
-                    ? 'Warranty (N/A)'
-                    : formatMoney(amountRaw) || 'AED 0',
+            vehicleName,
             vehicleNumber: plateOf(asset),
-            vehicleModelYear: asset?.modelYear || '',
-            vehicleAssetNumber: asset?.assetId || '',
-            assignedUser: assignedUserOf(asset, assignee),
-            currentKm: formatKm(asset?.currentKilometer),
-            adminOfficerName: employeeDisplayName(adminOfficer),
-            adminOfficerEmail: adminEmail || '',
-            detailsUrl: serviceDetailsUrl(asset, service, serviceType),
-            portalUrl: resolveFrontendBaseUrl(),
+            serviceNumber: vsr,
+            assetNumber: asset?.assetId || '',
+            requestedBy: stored.requestedByName || requesterNameFromService(service) || '',
+            requestedDate: formatVehicleServiceRequestedAt(
+                stored.initiatedAt || stored.requestedAt || service?.createdAt || service?.date,
+            ),
+            problemDescription: stored.problemDescription || stored.serviceIssue || service?.description || '',
+            garageName: stored.garageName || stored.vendorName || '',
+            garageLocation: stored.garageLocation || '',
+            mapLink: mapLinkOf(stored),
+            contactPerson: stored.garageContactPerson || '',
+            contactNumber: stored.garageContact || '',
+            serviceStartDate: start,
+            serviceStartTime: stored.serviceStartTime || '',
+            serviceEndDate: end,
+            serviceEndTime: stored.serviceEndTime || '',
+            instructions: stored.serviceInstructions || stored.scheduleDescription || '',
+            documents,
+            detailsUrl: serviceDetailsUrl(asset, service, serviceTypeLabel || service?.serviceType),
             fallbackNoteHtml: toRecipient.fallbackNoteHtml || '',
         });
 
@@ -243,14 +279,22 @@ export async function sendVehicleServiceScheduledNotificationEmail({
             return { ok: false, reason: 'no-recipients' };
         }
 
+        const startKey =
+            String(stored.serviceStartDate || stored.scheduledServiceDate || asset?.activeServiceWorkflow?.scheduledServiceDate || '')
+                .trim()
+                .slice(0, 10);
+        const endKey =
+            String(stored.serviceEndDate || stored.serviceWindowEndDate || asset?.activeServiceWorkflow?.serviceWindowEndDate || '')
+                .trim()
+                .slice(0, 10);
         const serviceId = String(service?._id || service?.id || asset?.activeServiceWorkflow?.serviceRecordId || '');
         const assetId = String(asset?._id || asset?.id || '');
         const dedupeKey = buildEmailDedupeKey([
             'VehicleServiceScheduled',
             assetId,
             serviceId,
-            start,
-            end,
+            startKey,
+            endKey,
             serviceType,
         ]);
 
@@ -265,7 +309,7 @@ export async function sendVehicleServiceScheduledNotificationEmail({
             transporter,
             from: `"VeRP Portal" <${emailUser}>`,
             to: primaryTo,
-            subject: vehicleServiceScheduledSubject(serviceType),
+            subject: vehicleServiceScheduledSubject(serviceType, vehicleName, vsr),
             html,
             dedupeKey,
             module: 'VehicleService',
@@ -285,6 +329,114 @@ export async function sendVehicleServiceScheduledNotificationEmail({
         return { ok: true, to: primaryTo };
     } catch (err) {
         console.error('[VehicleServiceScheduled] Email error:', err.message);
+        return { ok: false, reason: err.message };
+    }
+}
+
+/** Assigned-employee letter when an already saved schedule is changed. */
+export async function sendVehicleServiceScheduleChangedNotificationEmail({
+    asset,
+    remark = {},
+    service = null,
+    serviceTypeLabel = '',
+    toOverride = null,
+} = {}) {
+    try {
+        const emailUser = process.env.EMAIL_USER?.trim();
+        const emailPass = process.env.EMAIL_PASS?.trim();
+        if (!emailUser || !emailPass) {
+            console.warn('[VehicleServiceScheduleChanged] EMAIL_USER/EMAIL_PASS missing — skip.');
+            return { ok: false, reason: 'no-credentials' };
+        }
+
+        const stored = parseRemark(service, remark);
+        const previous = stored.previousSchedule && typeof stored.previousSchedule === 'object'
+            ? stored.previousSchedule
+            : {};
+        const assignee = await loadAssigneeWithReportee(asset?.assignedTo || null);
+        const toRecipient = await resolveScheduledToRecipient(asset, assignee);
+        const serviceType = vehicleServiceEmailTypeLabel(
+            String(serviceTypeLabel || service?.serviceType || stored.serviceType || 'service').trim() || 'service',
+        );
+        const vehicleName = vehicleServiceEmailName(asset);
+        const vsr = String(service?.serviceReqNo || stored.serviceReqNo || '').trim();
+        const documents = await scheduleDocuments(service, stored);
+        const html = buildVehicleServiceScheduleChangedEmailHtml({
+            employeeName: toRecipient.greetingName || 'Employee',
+            serviceType,
+            vehicleName,
+            vehicleNumber: plateOf(asset),
+            serviceNumber: vsr,
+            assetNumber: asset?.assetId || '',
+            requestedBy: stored.requestedByName || requesterNameFromService(service) || '',
+            requestedDate: formatVehicleServiceRequestedAt(
+                stored.initiatedAt || stored.requestedAt || service?.createdAt || service?.date,
+            ),
+            problemDescription: stored.problemDescription || stored.serviceIssue || service?.description || '',
+            previousGarage: previous.garageName || '',
+            newGarage: stored.garageName || stored.vendorName || '',
+            previousStart: dateTimeLabel(previous.startDate, previous.startTime),
+            newStart: dateTimeLabel(stored.serviceStartDate || stored.scheduledServiceDate, stored.serviceStartTime),
+            previousEnd: dateTimeLabel(previous.endDate, previous.endTime),
+            newEnd: dateTimeLabel(stored.serviceEndDate || stored.serviceWindowEndDate, stored.serviceEndTime),
+            garageLocation: stored.garageLocation || '',
+            contactPerson: stored.garageContactPerson || '',
+            contactNumber: stored.garageContact || '',
+            reason: stored.scheduleChangeReason || '',
+            instructions: stored.serviceInstructions || stored.scheduleDescription || '',
+            documents,
+            detailsUrl: serviceDetailsUrl(asset, service, serviceTypeLabel || service?.serviceType),
+            fallbackNoteHtml: toRecipient.fallbackNoteHtml || '',
+        });
+        const primaryTo = String(toOverride || toRecipient.email || '').trim();
+        if (!primaryTo) {
+            console.warn('[VehicleServiceScheduleChanged] No assigned user / primary reportee email — skip.');
+            return { ok: false, reason: 'no-recipients' };
+        }
+        const serviceId = String(service?._id || service?.id || asset?.activeServiceWorkflow?.serviceRecordId || '');
+        const assetId = String(asset?._id || asset?.id || '');
+        const dedupeKey = buildEmailDedupeKey([
+            'VehicleServiceScheduleChanged',
+            assetId,
+            serviceId,
+            previous.startDate || '',
+            previous.startTime || '',
+            stored.serviceStartDate || '',
+            stored.serviceStartTime || '',
+            stored.serviceEndDate || '',
+            stored.serviceEndTime || '',
+            stored.garageName || '',
+            stored.scheduleChangeReason || '',
+            String(stored.scheduleResubmitCount || ''),
+        ]);
+        const transporter = nodemailer.createTransport({
+            host: 'smtp.office365.com',
+            port: 587,
+            secure: false,
+            auth: { user: emailUser, pass: emailPass },
+        });
+        const result = await sendErpEmail({
+            transporter,
+            from: `"VeRP Portal" <${emailUser}>`,
+            to: primaryTo,
+            subject: vehicleServiceScheduleChangedSubject(vehicleName, vsr),
+            html,
+            dedupeKey,
+            module: 'VehicleService',
+            emailType: 'schedule-changed',
+            recordId: serviceId || assetId,
+            metadata: { subjectCategory: 'information' },
+        });
+        if (!result.sent) {
+            if (result.reason === 'duplicate') {
+                console.log('[VehicleServiceScheduleChanged] Duplicate schedule change suppressed.');
+            }
+            return { ok: false, reason: result.reason || 'not-sent' };
+        }
+        console.log(`[VehicleServiceScheduleChanged] Sent TO: ${primaryTo} (${serviceType})`);
+        return { ok: true, to: primaryTo };
+    } catch (err) {
+        console.error('[VehicleServiceScheduleChanged] Email error:', err.message);
         return { ok: false, reason: err.message };
     }
 }

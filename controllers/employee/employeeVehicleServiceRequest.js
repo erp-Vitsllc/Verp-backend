@@ -17,7 +17,7 @@ import {
     getLatestOccupiedCarWashMonth,
 } from '../../utils/carWashWorkflow.js';
 import { notifyAdminOfficerOnVehicleServiceCreated } from '../../utils/vehicleServiceAdminOfficerNotification.js';
-import { userIsFlowchartAdminOfficerEmployeeOnly } from '../../utils/assetApprovalHelpers.js';
+import { sendVehicleServiceCreatedAdminEmail } from '../../utils/sendVehicleServiceWorkflowEmail.js';
 import {
     FLEET_VEHICLE_ASSET_ID_PREFIX,
     TOOLS_ASSET_ID_PREFIX,
@@ -261,6 +261,12 @@ export async function createEmployeeVehicleServiceRequest(req, res) {
         const creatorName = await getRequesterName(req.user);
         remark.requestedByName = creatorName;
         remark.createdByName = creatorName;
+        remark.initiatedByName = creatorName;
+        remark.initiatedAt = new Date().toISOString();
+        if (description && !String(remark.problemDescription || '').trim()) {
+            remark.problemDescription = description;
+            remark.serviceIssue = description;
+        }
 
         const newService = {
             _id: new mongoose.Types.ObjectId(),
@@ -312,13 +318,17 @@ export async function createEmployeeVehicleServiceRequest(req, res) {
         await asset.save();
 
         try {
-            const creatorIsAdminOfficer = await userIsFlowchartAdminOfficerEmployeeOnly(req).catch(() => false);
+            await sendVehicleServiceCreatedAdminEmail({
+                asset,
+                service: saved,
+                requesterName: creatorName,
+            });
             await notifyAdminOfficerOnVehicleServiceCreated({
                 asset,
                 serviceRecordId: saved._id,
                 serviceType,
                 requestedByName: creatorName,
-                sendEmail: !creatorIsAdminOfficer,
+                sendEmail: false,
                 notifyAssignee: false,
                 event: 'created',
                 serviceReqNo: saved.serviceReqNo || '',
