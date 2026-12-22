@@ -17,6 +17,7 @@ import {
 import {
     getEmployeeAttendanceProfile,
     getEmployeeAttendanceProfileAccess,
+    getEmployeeMonthPay,
 } from '../controllers/leave/getEmployeeAttendanceProfile.js';
 
 const router = express.Router();
@@ -90,6 +91,7 @@ router.get(
 );
 router.get('/employees/:id/attendance-profile/access', getEmployeeAttendanceProfileAccess);
 router.get('/employees/:id/attendance-profile', getEmployeeAttendanceProfile);
+router.get('/employees/:id/month-pay', getEmployeeMonthPay);
 router.get('/employees/:id/annual-eligibility', getEmployeeAnnualLeaveEligibility);
 router.get('/', checkPermission('hrm_leave', 'view'), getEmployeeLeaveDirectory);
 

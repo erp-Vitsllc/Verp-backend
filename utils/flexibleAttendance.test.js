@@ -141,6 +141,31 @@ describe('flexibleOtFieldsFromDuration', () => {
         assert.equal(fields.flexibleRequiredHours, 0);
     });
 
+    it('keeps holiday and weekly off punches as overtime when the day is still marked off', () => {
+        const holiday = flexibleOtFieldsFromDuration({
+            isFlexible: false,
+            nonWorking: true,
+            date: '2026-10-05',
+            timeIn: '09:00',
+            timeOut: '17:00',
+            requiredHours: 0,
+            statusKey: 'holiday',
+        });
+        const weeklyOff = flexibleOtFieldsFromDuration({
+            isFlexible: true,
+            nonWorking: false,
+            date: '2026-10-04',
+            timeIn: '08:00',
+            timeOut: '18:30',
+            requiredHours: 0,
+            statusKey: 'weekly_off',
+        });
+        assert.equal(holiday.flexibleOtHours, 8);
+        assert.equal(holiday.flexibleRequiredHours, 0);
+        assert.equal(weeklyOff.flexibleOtHours, 10.5);
+        assert.equal(weeklyOff.flexibleRequiredHours, 0);
+    });
+
     it('keeps overtime when a mispunch day still has check-in and next-day check-out', () => {
         const fields = flexibleOtFieldsFromDuration({
             isFlexible: true,

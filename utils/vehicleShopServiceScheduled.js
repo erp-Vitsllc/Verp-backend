@@ -408,7 +408,13 @@ export async function routeShopServiceToAccountsApproveAfterGarage(
         stageNow === SHOP_SERVICE_BILLED
     ) {
         const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+        const accountsMailMissing =
+            !String(remark.accountsApprovalEmailAt || '').trim()
+            && !String(remark.accountsApprovedAt || '').trim()
+            && !remark.awaitingResend
+            && String(wf.stage || remark.workflowStage || '').toLowerCase() === SHOP_SERVICE_PENDING_ACCOUNTS;
+        const liveRetry = await AssetItem.findById(asset._id);
+        await syncVehicleServiceFlowFromAsset(liveRetry || asset, serviceId, { email: accountsMailMissing }).catch((error) => {
             console.error('[ShopService] Flow task handoff failed:', error?.message || error);
         });
         return asset;
@@ -491,7 +497,8 @@ export async function routeShopServiceToAccountsApproveAfterGarage(
     });
 
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: true }).catch((error) => {
+    const liveForAccountsMail = await AssetItem.findById(asset._id);
+    await syncVehicleServiceFlowFromAsset(liveForAccountsMail || asset, serviceId, { email: true }).catch((error) => {
         console.error('[ShopService] Flow task handoff failed:', error?.message || error);
     });
     return asset;

@@ -567,6 +567,7 @@ async function openOilAdminOfficerGate(asset, service, serviceId, remark, byName
         actionLabel: 'Oil service — Admin Officer review',
         detailLine: `${byName} initiated an oil service for ${populated?.assetId || ''}${plate ? ` (${plate})` : ''}. Review it, then Schedule can open.`,
         oilStage: 'admin_officer_review',
+        skipEmail: true,
     });
     return populated;
 }
@@ -720,6 +721,7 @@ export async function bootstrapOilCashAfterInitiate(asset, serviceId, { byName =
         actionLabel: skipAdmin ? 'Oil service — HR approval' : 'Oil service — Admin Officer review',
         detailLine,
         oilStage: skipAdmin ? 'hr_approval' : 'admin_officer_review',
+        skipEmail: true,
     });
 
     if (!skipAdmin) {
@@ -2609,7 +2611,8 @@ export async function advanceOilCashAfterHrApprove(asset, wf, actorName) {
     });
 
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: true }).catch((error) => {
+    const liveForAccountsMail = await AssetItem.findById(asset._id);
+    await syncVehicleServiceFlowFromAsset(liveForAccountsMail || asset, serviceId, { email: true }).catch((error) => {
         console.error('[OilService] Flow task handoff failed:', error?.message || error);
     });
 

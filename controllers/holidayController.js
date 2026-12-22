@@ -48,11 +48,18 @@ async function markHolidayAttendance(date, name, staffTypes, markedBy) {
             date,
             employeeMongoId: { $in: ids },
         })
-            .select('employeeMongoId statusKey')
+            .select('employeeMongoId statusKey timeIn timeOut flexibleOtStatus')
             .lean();
         const skip = new Set(
             existing
-                .filter((row) => PROTECT_FROM_HOLIDAY_OVERWRITE.has(String(row.statusKey || '')))
+                .filter((row) => {
+                    if (PROTECT_FROM_HOLIDAY_OVERWRITE.has(String(row.statusKey || ''))) return true;
+                    const punchIn = String(row.timeIn || '').trim();
+                    const punchOut = String(row.timeOut || '').trim();
+                    if (punchIn && punchIn !== 'OT') return true;
+                    if (punchOut && punchOut !== 'OT') return true;
+                    return String(row.flexibleOtStatus || '') === 'approved';
+                })
                 .map((row) => String(row.employeeMongoId)),
         );
         const attendanceOpenFrom = await loadAttendanceOpenStartByMongoId(employees);

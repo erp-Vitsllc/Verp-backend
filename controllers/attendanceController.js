@@ -57,6 +57,7 @@ import {
     isCompanyShellEmployee,
     REAL_EMPLOYEE_MONGO_FILTER,
 } from '../utils/attendanceEmployeeFilters.js';
+import { canAccessEmployeeAttendanceProfile } from './leave/getEmployeeAttendanceProfile.js';
 import {
     bestDayRecord,
     employeeAttendanceMatch,
@@ -2025,14 +2026,17 @@ export async function getMyAttendanceMonth(req, res) {
         const self = await resolveLinkedEmployee(req);
         const forEmployeeId = String(req.query.forEmployeeId || '').trim();
         const hrOverride = forEmployeeId ? await canViewHrEmployeeAttendance(req) : false;
+        const profileOverride = forEmployeeId
+            ? await canAccessEmployeeAttendanceProfile(req, forEmployeeId)
+            : false;
 
-        if (!self && !hrOverride) {
+        if (!self && !hrOverride && !profileOverride) {
             return res.status(404).json({ message: 'No linked employee profile found for this user.' });
         }
 
         let employee = self;
         if (forEmployeeId && (!self || forEmployeeId !== String(self._id))) {
-            if (self && !hrOverride) {
+            if (self && !hrOverride && !profileOverride) {
                 const allowed = await isEmployeeInTeamTree(self._id, forEmployeeId);
                 if (!allowed) {
                     return res.status(403).json({ message: 'You can only view attendance for your team.' });
@@ -3506,6 +3510,27 @@ export async function checkOutMyAttendance(req, res) {
         existing.approvalStatus = isApprovedPartialLeave(existing)
             ? existing.approvalStatus || 'approved'
             : approvalStatusForMark(existing.statusKey);
+
+        try {
+            const nonWorking = Boolean(await nonWorkingAttendanceMark(employee, existing.date));
+            if (nonWorking) {
+                const otFields = flexibleOtFieldsFromDuration({
+                    isFlexible: false,
+                    nonWorking: true,
+                    date: existing.date,
+                    timeIn: existing.timeIn,
+                    timeOut: existing.timeOut,
+                    timeOutDate: existing.timeOutDate,
+                    requiredHours: 0,
+                    statusKey: existing.statusKey,
+                });
+                existing.flexibleWorkedHours = otFields.flexibleWorkedHours;
+                existing.flexibleRequiredHours = otFields.flexibleRequiredHours;
+                existing.flexibleOtHours = otFields.flexibleOtHours;
+            }
+        } catch (otErr) {
+            console.error('[checkOutMyAttendance] off-day overtime store failed:', otErr);
+        }
 
         await existing.save();
         try {

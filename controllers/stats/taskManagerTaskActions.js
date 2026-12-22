@@ -42,6 +42,7 @@ import {
     documentLabelFromExpiryText,
     emailBelongsToDocumentExpiry,
     emailBelongsToVehicleService,
+    emailShownOnVehicleServiceTask,
     attachStoredEmailsToAction,
     findEmailsForTask,
     serviceTypeFromTaskText,
@@ -1584,36 +1585,49 @@ async function buildDetail(target, viewer) {
             for (const row of changeActions) exactIds.push(row._id);
         }
     }
-    if (mailAction?._id) await attachStoredEmailsToAction(mailAction);
-    const taskEmails = await findEmailsForTask({ ids: exactIds });
     let recordEmails = [];
     let serviceRecordId = serviceRecordIdForMail;
     let serviceReqNo = "";
+    let serviceType = "";
+    let exactAssetCode = "";
+    let vehicleName = "";
+    let vehiclePlate = "";
+    let activeServiceRecordId = "";
+    const vehicleAssetId = String(mailAction?.requestId || action?.requestId || "").trim();
     if (vehicleService) {
         const meta = readActionMeta(mailAction?.extra3);
-        const assetId = String(mailAction?.requestId || "").trim();
         serviceRecordId = String(meta.serviceRecordId || serviceRecordIdForMail || "").trim();
-        let serviceType = String(meta.serviceType || "").trim() || serviceTypeFromTaskText(`${taskTitle} ${mailAction?.extra1 || ""} ${mailAction?.extra2 || ""}`);
-        let exactAssetCode = "";
-        if (isObjectId(assetId) && serviceRecordId) {
-            const asset = await AssetItem.findById(assetId)
-                .select("assetId services._id services.serviceReqNo services.serviceType")
+        serviceType = String(meta.serviceType || "").trim() || serviceTypeFromTaskText(`${taskTitle} ${mailAction?.extra1 || ""} ${mailAction?.extra2 || ""}`);
+        if (isObjectId(vehicleAssetId)) {
+            const asset = await AssetItem.findById(vehicleAssetId)
+                .select("assetId name plateEmirate plateNumber activeServiceWorkflow.serviceRecordId services._id services.serviceReqNo services.serviceType")
                 .lean();
             const service = (asset?.services || []).find((row) => String(row?._id || "") === serviceRecordId);
             serviceReqNo = String(service?.serviceReqNo || "").trim();
             if (!serviceType) serviceType = String(service?.serviceType || "").trim();
             if (asset?.assetId) exactAssetCode = String(asset.assetId).trim();
+            vehicleName = String(asset?.name || "").trim();
+            vehiclePlate = [asset?.plateEmirate, asset?.plateNumber].filter(Boolean).join(" ").trim();
+            activeServiceRecordId = String(asset?.activeServiceWorkflow?.serviceRecordId || "").trim();
         }
+    }
+    const vehicleMailScope = {
+        serviceRecordId,
+        serviceReqNo,
+        serviceType,
+        assetId: vehicleAssetId,
+        assetCode: exactAssetCode,
+        plate: vehiclePlate,
+        vehicleName,
+        activeServiceRecordId,
+    };
+    if (mailAction?._id) await attachStoredEmailsToAction(mailAction, vehicleService ? vehicleMailScope : {});
+    const taskEmails = await findEmailsForTask({ ids: exactIds });
+    if (vehicleService) {
         const candidates = await findEmailsForTask({
-            ids: [serviceRecordId, serviceReqNo].filter(Boolean),
+            ids: [serviceRecordId, serviceReqNo, vehicleAssetId, exactAssetCode].filter(Boolean),
         });
-        recordEmails = candidates.filter((row) => emailBelongsToVehicleService(row, {
-            serviceRecordId,
-            serviceReqNo,
-            serviceType,
-            assetId,
-            assetCode: exactAssetCode,
-        }));
+        recordEmails = candidates.filter((row) => emailBelongsToVehicleService(row, vehicleMailScope));
     } else if (documentExpiry) {
         const recordId = String(mailAction?.requestId || mailMeta.vehicleMongoId || "").trim();
         const candidates = recordId
@@ -1646,17 +1660,8 @@ async function buildDetail(target, viewer) {
     const seenBody = new Set();
     const emails = [];
     const allowedMailIds = new Set(exactIds.map((id) => String(id || "")).filter(Boolean));
-    const serviceMailNo = vehicleService ? String(serviceReqNo || "").trim().toLowerCase() : "";
-    const serviceMailId = vehicleService ? String(serviceRecordId || "").trim() : "";
     const rowsForThisTask = vehicleService
-        ? [...taskEmails, ...recordEmails].filter((row) => {
-            const recordId = String(row?.recordId || "").trim();
-            if (recordId && allowedMailIds.has(recordId)) return true;
-            if (serviceMailId && recordId === serviceMailId) return true;
-            if (!serviceMailNo) return false;
-            const blob = `${row?.subject || ""} ${row?.html || ""} ${recordId}`.toLowerCase();
-            return recordId.toLowerCase() === serviceMailNo || blob.includes(serviceMailNo);
-        })
+        ? [...taskEmails, ...recordEmails].filter((row) => emailShownOnVehicleServiceTask(row, vehicleMailScope, allowedMailIds))
         : [...taskEmails, ...recordEmails];
     for (const row of rowsForThisTask) {
         const id = String(row?.id || "");

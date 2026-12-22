@@ -110,6 +110,7 @@ export async function notifyAccidentRepairStakeholder({
     requestedByName = 'System',
     actionLabel = 'Accident repair workflow',
     stageLabel = 'Action required',
+    skipEmail = false,
 }) {
     if (!recipient?._id) return;
     const linkPath = accidentRepairDetailsPath(asset._id, serviceRecordId);
@@ -131,6 +132,7 @@ export async function notifyAccidentRepairStakeholder({
         extra2: copy.extra2,
         extra3: accidentRepairDashboardMeta(asset, serviceRecordId),
     });
+    if (skipEmail) return;
     await sendTireEmail({
         recipient,
         asset,
@@ -537,11 +539,16 @@ export async function submitAccidentRepairGarage(asset, serviceId, serviceUpdate
                     stageLabel: 'Accounts Approve',
                     actionLabel: 'Accident repair — Schedule updated',
                     detailLine: `${actorName} completed Schedule/garage for accident repair. Review and approve so Ready / On Service can start.`,
+                    skipEmail: true,
                 });
             }
         }
         const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+        const accountsMailMissing =
+            !accountsAlreadyDone
+            && !String(remark.accountsApprovalEmailAt || '').trim()
+            && !remark.awaitingResend;
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: accountsMailMissing }).catch((error) => {
             console.error('[AccidentRepair] Flow task handoff failed:', error?.message || error);
         });
         return asset;

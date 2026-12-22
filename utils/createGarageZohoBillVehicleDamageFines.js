@@ -44,6 +44,31 @@ function money(value) {
     return Number.isFinite(n) ? n : 0;
 }
 
+function remarkHasVehicleDamageFine(remark = {}) {
+    const ids = [];
+    const push = (value) => {
+        const id = String(value || '').trim();
+        if (id) ids.push(id);
+    };
+    for (const id of Array.isArray(remark.serviceCompletionVehicleDamageFineIds)
+        ? remark.serviceCompletionVehicleDamageFineIds
+        : []) {
+        push(id);
+    }
+    for (const row of Array.isArray(remark.zohoBillVehicleDamageFines) ? remark.zohoBillVehicleDamageFines : []) {
+        for (const id of Array.isArray(row?.fineIds) ? row.fineIds : []) push(id);
+    }
+    return ids.length > 0 || Boolean(String(remark.vehicleDamageFinesCreatedAt || '').trim());
+}
+
+function isCarWashPaymentRemark(remark = {}) {
+    return Boolean(
+        String(remark.carWashMonth || '').trim()
+        || String(remark.carWashType || '').trim()
+        || String(remark.carWashPaymentStatus || '').trim(),
+    );
+}
+
 /** Stop a payment that raises the employee share or does not add up to the invoice. */
 export function assertVehicleServicePaymentReady(remark = {}) {
     const hasFinal =
@@ -66,6 +91,9 @@ export function assertVehicleServicePaymentReady(remark = {}) {
         throw new Error(
             'Employee liability is above the approved share. Additional financial approval is required before payment can be finalized.',
         );
+    }
+    if (!isCarWashPaymentRemark(remark) && employee > 0 && !remarkHasVehicleDamageFine(remark)) {
+        throw new Error('Add the Vehicle Damage Fine before finalizing this service.');
     }
 }
 

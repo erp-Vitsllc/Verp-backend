@@ -35,7 +35,7 @@ export async function sendVehicleServiceWorkflowEmail({
             await resolveEmployeeEmailWithReporteeLoaded(recipient);
         if (!to) {
             console.warn('[VehicleServiceWorkflow] No email for recipient', recipient?.employeeId);
-            return;
+            return { sent: false, reason: 'no_email' };
         }
         const full = employee || recipient;
         const greetingName =
@@ -51,7 +51,7 @@ export async function sendVehicleServiceWorkflowEmail({
                 : '';
         const emailUser = process.env.EMAIL_USER?.trim();
         const emailPass = process.env.EMAIL_PASS?.trim();
-        if (!emailUser || !emailPass) return;
+        if (!emailUser || !emailPass) return { sent: false, reason: 'no_credentials' };
 
         const transporter = nodemailer.createTransport({
             host: 'smtp.office365.com',
@@ -161,8 +161,10 @@ export async function sendVehicleServiceWorkflowEmail({
         if (!result.sent && result.reason === 'duplicate') {
             console.log(`[VehicleServiceWorkflow] Duplicate suppressed for ${to} (${actionLabel})`);
         }
+        return result;
     } catch (e) {
         console.error('[VehicleServiceWorkflow] Email error:', e.message);
+        return { sent: false, reason: 'error' };
     }
 }
 

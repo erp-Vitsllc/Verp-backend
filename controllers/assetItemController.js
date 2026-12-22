@@ -5313,17 +5313,29 @@ export const getAssetItemDetail = async (req, res) => {
 
         if (focusServiceId) {
             try {
-                const { promoteAdminEnteredService, syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
+                const {
+                    promoteAdminEnteredService,
+                    focusedServiceNeedsApprovalEmailRetry,
+                    syncVehicleServiceFlowFromAsset,
+                } = await import('../utils/vehicleServiceFlowTask.js');
                 const live = await AssetItem.findById(id);
                 const liveService = live?.services?.id?.(focusServiceId);
-                if (live && liveService && promoteAdminEnteredService(live, liveService)) {
-                    await live.save();
+                const promoted = Boolean(live && liveService && promoteAdminEnteredService(live, liveService));
+                if (promoted) await live.save();
+                const retryApprovalMail = Boolean(
+                    live && liveService && focusedServiceNeedsApprovalEmailRetry(live, liveService),
+                );
+                if (promoted || retryApprovalMail) {
                     await syncVehicleServiceFlowFromAsset(live, focusServiceId, { email: true });
                     const shown = Array.isArray(item.services)
                         ? item.services.find((row) => String(row?._id) === String(focusServiceId))
                         : null;
                     if (shown) shown.remark = liveService.remark;
-                    if (item.activeServiceWorkflow && String(item.activeServiceWorkflow.serviceRecordId) === String(focusServiceId)) {
+                    if (
+                        promoted
+                        && item.activeServiceWorkflow
+                        && String(item.activeServiceWorkflow.serviceRecordId) === String(focusServiceId)
+                    ) {
                         item.activeServiceWorkflow.stage = 'pending_hr';
                     }
                 }
@@ -15381,7 +15393,9 @@ export const updateAssetServiceDraft = async (req, res) => {
                                 initiatorIsAdminOfficer: creatorIsAdminOfficer,
                             });
                             const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
-                            await syncVehicleServiceFlowFromAsset(freshForBootstrap, serviceId, { email: false });
+                            const initiateStage = String(freshForBootstrap.activeServiceWorkflow?.stage || '').toLowerCase();
+                            const emailOnInitiate = initiateStage === 'pending_hr' || initiateStage === 'pending_admin_officer';
+                            await syncVehicleServiceFlowFromAsset(freshForBootstrap, serviceId, { email: emailOnInitiate });
                             asset.activeServiceWorkflow = freshForBootstrap.activeServiceWorkflow;
                             asset.services = freshForBootstrap.services;
                         }
@@ -15497,7 +15511,8 @@ export const submitAssetServiceDraft = async (req, res) => {
 
         try {
             const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
-            await syncVehicleServiceFlowFromAsset(asset, service._id, { email: false });
+            const liveSubmitted = await AssetItem.findById(asset._id);
+            await syncVehicleServiceFlowFromAsset(liveSubmitted || asset, service._id, { email: true });
         } catch (flowErr) {
             console.error('[submitAssetServiceRequest] Flow task handoff failed:', flowErr);
         }

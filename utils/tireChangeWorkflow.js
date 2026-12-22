@@ -130,6 +130,7 @@ export async function notifyTireChangeStakeholder({
     requestedByName = 'System',
     actionLabel = 'Tire change workflow',
     stageLabel = 'Action required',
+    skipEmail = false,
 }) {
     if (!recipient?._id) return;
     const linkPath = tireChangeDetailsPath(asset._id, serviceRecordId);
@@ -151,6 +152,7 @@ export async function notifyTireChangeStakeholder({
         extra2: copy.extra2,
         extra3: tireChangeDashboardMeta(asset, serviceRecordId),
     });
+    if (skipEmail) return;
     await sendTireEmail({
         recipient,
         asset,
@@ -495,11 +497,16 @@ export async function submitTireChangeGarage(asset, serviceId, serviceUpdates, r
                     stageLabel: 'Accounts Approve',
                     actionLabel: 'Tire change — Schedule updated',
                     detailLine: `${actorName} completed Schedule/garage for tire change. Review and approve so Ready / On Service can start.`,
+                    skipEmail: true,
                 });
             }
         }
         const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+        const accountsMailMissing =
+            !accountsAlreadyDone
+            && !String(remark.accountsApprovalEmailAt || '').trim()
+            && !remark.awaitingResend;
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: accountsMailMissing }).catch((error) => {
             console.error('[TireChange] Flow task handoff failed:', error?.message || error);
         });
         return asset;

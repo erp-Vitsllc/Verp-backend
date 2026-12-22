@@ -53,6 +53,8 @@ import {
 } from '../../utils/employeeFinancialVisibility.js';
 import { ATTENDANCE_CHANGE_OPEN_STAGES } from '../../utils/attendanceChangeApproval.js';
 import { buildSalaryPreparationPending, leaveCardMatchesOpenRequest } from '../../utils/salaryPreparationPending.js';
+import { loadEmployeeMonthPayFigures } from '../../utils/employeeMonthPayFigures.js';
+import { SalarySlipError } from '../../utils/buildSalarySlipPayload.js';
 import { getDepartmentHOD } from '../../utils/getDepartmentHOD.js';
 import {
     loadUtilityPortionContext,
@@ -826,6 +828,45 @@ export async function getEmployeeAttendanceProfileAccess(req, res) {
     } catch (error) {
         console.error('[getEmployeeAttendanceProfileAccess]', error);
         return res.status(500).json({ message: error.message || 'Failed to check access.' });
+    }
+}
+
+/**
+ * GET /api/Leave/employees/:id/month-pay?month=YYYY-MM
+ * Same slip figures and running total for every account that can open this employee.
+ */
+export async function getEmployeeMonthPay(req, res) {
+    try {
+        if (mongoose.connection.readyState !== 1) {
+            return res.status(503).json({ message: 'Database not connected.' });
+        }
+
+        const id = String(req.params.id || '').trim();
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ message: 'Invalid employee id.' });
+        }
+
+        const allowed = await canAccessEmployeeAttendanceProfile(req, id);
+        if (!allowed) {
+            return res.status(403).json({ message: 'Only HR or the primary reportee can view this profile.' });
+        }
+
+        const employee = await EmployeeBasic.findById(id)
+            .select('_id employeeId dateOfJoining joiningDate')
+            .lean();
+        if (!employee || isCompanyShellEmployee(employee)) {
+            return res.status(404).json({ message: 'Employee not found.' });
+        }
+
+        const payload = await loadEmployeeMonthPayFigures(employee, req.query.month || req.query.monthKey);
+        if (!payload.monthKey) {
+            return res.status(400).json({ message: 'Salary month is required.' });
+        }
+        return res.json(payload);
+    } catch (error) {
+        const status = error instanceof SalarySlipError ? error.statusCode : 500;
+        console.error('[getEmployeeMonthPay]', error);
+        return res.status(status).json({ message: error.message || 'Failed to load month pay.' });
     }
 }
 

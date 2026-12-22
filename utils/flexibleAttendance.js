@@ -235,14 +235,16 @@ export function flexibleOtFieldsFromDuration({
     const out = String(timeOut || '').trim();
     const punches = Boolean(inn && out && inn !== 'OT' && out !== 'OT');
     if (!punches) return cleared;
+    // A finished punch on a holiday or weekly off is overtime, even when the day is still marked off.
+    const offDay = Boolean(nonWorking) || key === 'holiday' || key === 'weekly_off';
     // A mispunch label can remain after the missing punch is filled in.
     // Both clocks are a finished shift, so the extra hours can still be OT or comp off.
-    if (key !== 'mispunch' && FLEXIBLE_OT_SKIP_KEYS.has(key)) return cleared;
+    if (!offDay && key !== 'mispunch' && FLEXIBLE_OT_SKIP_KEYS.has(key)) return cleared;
     // A holiday or weekly off is not a working day, so the time they worked is overtime.
     const spanMinutes = Number.isFinite(workedMinutes)
         ? workedMinutes
         : workedMinutesAcross({ date, timeIn: inn, timeOut: out, timeOutDate });
-    if (nonWorking) {
+    if (offDay) {
         const workedHours = Math.round((Math.max(0, spanMinutes) / 60) * 100) / 100;
         return {
             flexibleWorkedHours: workedHours,

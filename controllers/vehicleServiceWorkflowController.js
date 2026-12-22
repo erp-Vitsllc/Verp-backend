@@ -1871,7 +1871,12 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 await asset.save();
                 try {
                     const { syncVehicleServiceFlowFromAsset } = await import('../utils/vehicleServiceFlowTask.js');
-                    await syncVehicleServiceFlowFromAsset(asset, gateService?._id || wf.serviceRecordId, { email: true });
+                    const liveAfterAdminSend = await AssetItem.findById(asset._id);
+                    await syncVehicleServiceFlowFromAsset(
+                        liveAfterAdminSend || asset,
+                        gateService?._id || wf.serviceRecordId,
+                        { email: true },
+                    );
                 } catch (flowErr) {
                     console.error('[VehicleServiceWorkflow] Admin accept handoff failed:', flowErr);
                 }

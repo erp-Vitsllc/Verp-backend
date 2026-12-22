@@ -526,7 +526,7 @@ export function buildWeeklySalaryAddition({
                 markOverDay(nextDay, date, coveredHours);
             } else if (fromDay && approved > 0) {
                 day.payable = roundHours(day.payable + approved);
-            } else if (legacyDay) {
+            } else if (legacyDay && !infoOf(date).holiday && !infoOf(date).weeklyOff) {
                 const split = splitNextDayHours(granted, requiredField || 0);
                 const coveredHours = split.dayHours > 0 ? split.dayHours : granted;
                 day.nextDayHours = roundHours(day.nextDayHours + coveredHours);

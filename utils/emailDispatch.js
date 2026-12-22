@@ -153,14 +153,68 @@ function readActionMeta(extra3) {
     }
 }
 
+function vsrFromActionText(action) {
+    const text = `${action?.extra1 || ''} ${action?.extra2 || ''} ${action?.extra3 || ''}`;
+    const match = text.match(/\bVSR-\d+\b/i);
+    return match ? match[0].toUpperCase() : '';
+}
+
+async function vehicleServiceScopeForAction(action, scope = {}) {
+    const meta = readActionMeta(action?.extra3);
+    const next = {
+        serviceRecordId: String(scope.serviceRecordId || meta.serviceRecordId || '').trim(),
+        serviceReqNo: String(scope.serviceReqNo || meta.serviceReqNo || vsrFromActionText(action) || '').trim(),
+        serviceType: String(scope.serviceType || meta.serviceType || '').trim(),
+        assetId: String(scope.assetId || action?.requestId || meta.vehicleId || '').trim(),
+        assetCode: String(scope.assetCode || '').trim(),
+        plate: String(scope.plate || '').trim(),
+        vehicleName: String(scope.vehicleName || '').trim(),
+        activeServiceRecordId: String(scope.activeServiceRecordId || '').trim(),
+    };
+    if (String(action?.requestType || '') !== 'Vehicle Service Request') return next;
+    if (!/^[a-f0-9]{24}$/i.test(next.assetId)) return next;
+    if (next.assetCode && next.vehicleName && next.serviceReqNo && next.activeServiceRecordId) return next;
+
+    const AssetItem = (await import('../models/AssetItem.js')).default;
+    const asset = await AssetItem.findById(next.assetId)
+        .select('assetId name plateEmirate plateNumber activeServiceWorkflow.serviceRecordId services._id services.serviceReqNo services.serviceType')
+        .lean()
+        .catch(() => null);
+    if (!asset) return next;
+    next.assetCode = next.assetCode || String(asset.assetId || '').trim();
+    next.vehicleName = next.vehicleName || String(asset.name || '').trim();
+    next.plate = next.plate || [asset.plateEmirate, asset.plateNumber].filter(Boolean).join(' ').trim();
+    next.activeServiceRecordId = next.activeServiceRecordId || String(asset.activeServiceWorkflow?.serviceRecordId || '').trim();
+    const service = (asset.services || []).find((row) => String(row?._id || '') === next.serviceRecordId);
+    if (service) {
+        next.serviceReqNo = next.serviceReqNo || String(service.serviceReqNo || '').trim();
+        next.serviceType = next.serviceType || String(service.serviceType || '').trim();
+    }
+    return next;
+}
+
 /** True when this dashboard action is the task the email was sent for. */
-export function actionOwnsEmail(action, email, actions = []) {
+export function actionOwnsEmail(action, email, actions = [], scope = {}) {
     const recordId = String(email?.recordId || '').trim();
     if (!recordId) return false;
     const actionId = String(action?._id || '');
+    const requestType = String(action?.requestType || '');
+    const meta = readActionMeta(action?.extra3);
+
+    if (requestType === 'Vehicle Service Request') {
+        return emailBelongsToVehicleService(email, {
+            serviceRecordId: scope.serviceRecordId || meta.serviceRecordId || '',
+            serviceReqNo: scope.serviceReqNo || meta.serviceReqNo || vsrFromActionText(action),
+            serviceType: scope.serviceType || meta.serviceType || '',
+            assetId: scope.assetId || action?.requestId || meta.vehicleId || '',
+            assetCode: scope.assetCode || '',
+            plate: scope.plate || '',
+            vehicleName: scope.vehicleName || '',
+        });
+    }
+
     if (actionId && actionId === recordId) return true;
 
-    const meta = readActionMeta(action?.extra3);
     const serviceRecordId = String(meta.serviceRecordId || '').trim();
     const serviceReqNo = String(meta.serviceReqNo || '').trim();
     const hay = `${email?.subject || ''} ${email?.html || ''} ${email?.emailType || ''} ${recordId}`.toLowerCase();
@@ -168,12 +222,7 @@ export function actionOwnsEmail(action, email, actions = []) {
     if (serviceReqNo && (recordId.toLowerCase() === serviceReqNo.toLowerCase() || hay.includes(serviceReqNo.toLowerCase()))) return true;
 
     const requestId = String(action?.requestId || '');
-    const requestType = String(action?.requestType || '');
     if (requestId && requestId === recordId) {
-        if (requestType === 'Vehicle Service Request') {
-            const serviceType = String(meta.serviceType || '').trim().toLowerCase();
-            return Boolean(serviceType && hay.includes(serviceType));
-        }
         const docType = String(meta.vehicleDocType || meta.docType || '').trim().toLowerCase();
         if (docType) return hay.includes(docType) || recordId.toLowerCase().includes(docType);
         const title = String(action?.extra1 || '').trim().toLowerCase();
@@ -194,11 +243,12 @@ export function actionOwnsEmail(action, email, actions = []) {
 }
 
 /** Older sends were stored on the business record. Copy them onto this task when it is opened. */
-export async function attachStoredEmailsToAction(action) {
+export async function attachStoredEmailsToAction(action, scope = {}) {
     const actionId = String(action?._id || '').trim();
     if (!/^[a-f0-9]{24}$/i.test(actionId)) return;
     const meta = readActionMeta(action?.extra3);
-    const ids = [action.requestId, meta.serviceRecordId, meta.serviceReqNo, meta.attendanceId, meta.leaveRequestGroupId, meta.groupId]
+    const mailScope = await vehicleServiceScopeForAction(action, scope);
+    const ids = [action.requestId, mailScope.serviceRecordId, mailScope.serviceReqNo, meta.attendanceId, meta.leaveRequestGroupId, meta.groupId]
         .map((value) => String(value || '').trim())
         .filter((value) => value && value !== actionId);
     if (!ids.length) return;
@@ -214,7 +264,7 @@ export async function attachStoredEmailsToAction(action) {
         .catch(() => []);
 
     for (const row of rows) {
-        if (!actionOwnsEmail(action, row, [action])) continue;
+        if (!actionOwnsEmail(action, row, [action], mailScope)) continue;
         await recordErpEmailSent({
             dedupeKey: buildEmailDedupeKey(['task-link', actionId, row.dedupeKey || row.subject, normalizeRecipientList(row.to).join(',')]),
             module: row.module,
@@ -250,7 +300,10 @@ async function linkSentEmailToTasks(email) {
 
     for (const action of actions) {
         const actionId = String(action?._id || '');
-        if (!actionId || actionId === recordId || !actionOwnsEmail(action, email, actions)) continue;
+        const mailScope = action?.requestType === 'Vehicle Service Request'
+            ? await vehicleServiceScopeForAction(action)
+            : {};
+        if (!actionId || actionId === recordId || !actionOwnsEmail(action, email, actions, mailScope)) continue;
         await recordErpEmailSent({
             dedupeKey: buildEmailDedupeKey(['task-link', actionId, email.dedupeKey || email.subject, normalizeRecipientList(email.to).join(',')]),
             module: email.module,
@@ -343,40 +396,152 @@ function emailIdentityText(row) {
     return `${row?.subject || ''} ${row?.emailType || ''} ${row?.module || ''}`.toLowerCase();
 }
 
+function plainEmailText(row) {
+    return `${row?.subject || ''} ${row?.emailType || ''} ${row?.module || ''} ${row?.recordId || ''} ${String(row?.html || '').replace(/<[^>]+>/g, ' ')}`
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function vsrTokensIn(text) {
+    return [...String(text || '').matchAll(/\bVSR-\d+\b/gi)].map((match) => match[0].toUpperCase());
+}
+
+function assetCodesIn(text) {
+    return [...String(text || '').matchAll(/\bVEGA-[A-Z]+-\d+\b/gi)].map((match) => match[0].toUpperCase());
+}
+
+function servicePathIds(text) {
+    const assetIds = [];
+    const serviceIds = [];
+    const source = String(text || '');
+    const re = /\/HRM\/Asset\/Vehicle\/details\/([a-f0-9]{24})\/[a-z0-9-]+\/([a-f0-9]{24})/gi;
+    let match = re.exec(source);
+    while (match) {
+        assetIds.push(match[1].toLowerCase());
+        serviceIds.push(match[2].toLowerCase());
+        match = re.exec(source);
+    }
+    return { assetIds, serviceIds };
+}
+
+function emailNamesThisVehicle(hay, { plate = '', vehicleName = '', assetCode = '' } = {}) {
+    const plateNumber = String(plate || '').match(/\d{3,}/);
+    if (plateNumber && hay.includes(plateNumber[0])) return true;
+    const code = String(assetCode || '').trim().toLowerCase();
+    if (code && hay.includes(code)) return true;
+    const skip = new Set(['toyota', 'nissan', 'vehicle', 'service', 'dubai']);
+    const tokens = String(vehicleName || '').toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length >= 4 && !skip.has(token));
+    if (!tokens.length) return false;
+    const hits = tokens.filter((token) => hay.includes(token));
+    return hits.length >= Math.min(2, tokens.length);
+}
+
+function vehicleLabelConflicts(subject, { vehicleName = '', plate = '', assetCode = '' } = {}) {
+    const labeled = String(subject || '').match(/[–-]\s*([^–\n-]{2,80}?)\s*[–-]\s*VSR-\d+/i);
+    if (!labeled) return false;
+    const label = labeled[1].trim();
+    const scope = `${vehicleName} ${plate} ${assetCode}`.toLowerCase();
+    if (!scope.trim()) return false;
+    if (/^VEGA-[A-Z]+-\d+$/i.test(label)) {
+        return Boolean(assetCode) && label.toUpperCase() !== String(assetCode).trim().toUpperCase();
+    }
+    const skip = new Set(['toyota', 'nissan', 'the', 'and', 'for', 'vehicle', 'service']);
+    const tokens = label.toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length >= 3 && !skip.has(token));
+    if (!tokens.length) return false;
+    return !tokens.some((token) => scope.includes(token));
+}
+
+/** Task reassignment, update, and comment mail belongs to the task itself. */
+export function isTaskActivityEmail(row) {
+    const type = String(row?.emailType || '');
+    const subject = String(row?.subject || '');
+    const moduleName = String(row?.module || '');
+    return /^task\b/i.test(type) || /^task\b/i.test(subject) || /^task manager$/i.test(moduleName);
+}
+
 /**
  * A vehicle-service task must not list every email for the vehicle.
  * Workflow mail is often stored on the asset id, so tire change, oil service,
  * and document expiry would otherwise appear on the same task.
  */
-export function emailBelongsToVehicleService(row, { serviceRecordId = '', serviceReqNo = '', serviceType = '', assetId = '', assetCode = '' } = {}) {
+export function emailBelongsToVehicleService(row, {
+    serviceRecordId = '',
+    serviceReqNo = '',
+    serviceType = '',
+    assetId = '',
+    assetCode = '',
+    plate = '',
+    vehicleName = '',
+    activeServiceRecordId = '',
+} = {}) {
+    if (isTaskActivityEmail(row)) return false;
+
     const recordId = String(row?.recordId || '').trim();
     const identity = emailIdentityText(row);
     if (/document expiry|expiry reminder|expiry follow-up/.test(identity)) return false;
 
-    const blob = `${identity} ${String(row?.html || '').toLowerCase()}`;
-    const reqNo = String(serviceReqNo || '').trim().toLowerCase();
+    const text = plainEmailText(row);
+    const hay = text.toLowerCase();
     const serviceId = String(serviceRecordId || '').trim().toLowerCase();
-    if (serviceRecordId && recordId === serviceRecordId) return true;
-    if (serviceId && blob.includes(serviceId)) return true;
-    if (reqNo && (recordId.toLowerCase() === reqNo || blob.includes(reqNo))) return true;
+    const asset = String(assetId || '').trim().toLowerCase();
+    const code = String(assetCode || '').trim().toUpperCase();
+    const reqNo = String(serviceReqNo || '').trim().toUpperCase();
+    const paths = servicePathIds(`${row?.html || ''} ${row?.subject || ''}`);
+
+    if (serviceId && paths.serviceIds.length && !paths.serviceIds.includes(serviceId)) return false;
+    if (asset && paths.assetIds.length && !paths.assetIds.includes(asset)) return false;
+
+    const codes = assetCodesIn(text);
+    if (code && codes.length && !codes.includes(code)) return false;
+
+    const vsrs = vsrTokensIn(text);
+    if (reqNo && vsrs.length && !vsrs.includes(reqNo)) return false;
+    if (vehicleLabelConflicts(row?.subject || '', { vehicleName, plate, assetCode: code })) return false;
+
+    const plateNumber = String(plate || '').match(/\d{3,}/);
+    const emailPlate = hay.match(/vehicle number:\s*([a-z0-9 ]{3,40})/i);
+    if (plateNumber && emailPlate && !emailPlate[1].includes(plateNumber[0])) return false;
+
+    if (serviceId && (recordId.toLowerCase() === serviceId || paths.serviceIds.includes(serviceId) || hay.includes(serviceId))) {
+        return true;
+    }
+    if (reqNo && (recordId.toUpperCase() === reqNo || vsrs.includes(reqNo))) return true;
 
     const type = String(serviceType || '').trim().toLowerCase();
-    if (!type || !identity.includes(type)) return false;
-    const subject = String(row?.subject || '').toLowerCase();
-    if (serviceReqNo && /vsr-\d+/i.test(subject) && !subject.includes(String(serviceReqNo).trim().toLowerCase())) {
-        return false;
+    const mentionedTypes = VEHICLE_SERVICE_TYPES.filter((name) => hay.includes(name.toLowerCase()));
+    if (type && mentionedTypes.length && !mentionedTypes.some((name) => name.toLowerCase() === type)) return false;
+    if (emailNamesThisVehicle(hay, { plate, vehicleName, assetCode: code })) {
+        if (type && hay.includes(type)) return true;
+        const unidentified = !mentionedTypes.length && !vsrs.length && !paths.serviceIds.length;
+        const activeId = String(activeServiceRecordId || '').trim().toLowerCase();
+        if (unidentified && activeId && activeId === serviceId) return true;
     }
-    const mine = identity.indexOf(type);
+    if (!type || !hay.includes(type)) return false;
+    const mine = hay.indexOf(type);
     const otherFirst = VEHICLE_SERVICE_TYPES.some((name) => {
         const key = name.toLowerCase();
         if (key === type) return false;
-        const at = identity.indexOf(key);
+        const at = hay.indexOf(key);
         return at >= 0 && at < mine;
     });
     if (otherFirst) return false;
-    const asset = String(assetId || '').trim();
-    const code = String(assetCode || '').trim();
-    return !recordId || recordId === asset || recordId === serviceRecordId || (code && recordId === code);
+    return !recordId
+        || recordId.toLowerCase() === asset
+        || recordId.toLowerCase() === serviceId
+        || (code && recordId.toUpperCase() === code)
+        || (reqNo && recordId.toUpperCase() === reqNo);
+}
+
+/** Vehicle-service tasks keep this service's mail, plus task activity stored on the task. */
+export function emailShownOnVehicleServiceTask(row, scope = {}, allowedMailIds = []) {
+    const allowed = allowedMailIds instanceof Set
+        ? allowedMailIds
+        : new Set((allowedMailIds || []).map((id) => String(id || '')).filter(Boolean));
+    if (isTaskActivityEmail(row)) {
+        const recordId = String(row?.recordId || '').trim();
+        return Boolean(recordId && allowed.has(recordId));
+    }
+    return emailBelongsToVehicleService(row, scope);
 }
 
 const EXPIRY_RECORD_TYPES = [

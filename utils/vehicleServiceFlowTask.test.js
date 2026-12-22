@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decideVehicleServiceFlowRole, vehicleServiceStepDepartment } from "./vehicleServiceFlowTask.js";
+import {
+    decideVehicleServiceFlowRole,
+    focusedServiceNeedsApprovalEmailRetry,
+    vehicleServiceStepDepartment,
+} from "./vehicleServiceFlowTask.js";
 
 test("the department follows the current step", () => {
     assert.equal(vehicleServiceStepDepartment("pending_hr"), "HR");
@@ -82,4 +86,63 @@ test("a rejection resend target wins over the previous stage", () => {
         ),
         "complete",
     );
+});
+
+function serviceAsset(stage, remark) {
+    const service = {
+        _id: "svc-1",
+        remark: JSON.stringify(remark),
+        workflowSnapshot: { stage, serviceRecordId: "svc-1" },
+    };
+    return {
+        asset: {
+            activeServiceWorkflow: { serviceRecordId: "svc-1", stage },
+            services: { id: () => service },
+        },
+        service,
+    };
+}
+
+test("a recent HR handoff retries when the HR approval mail stamp is missing", () => {
+    const { asset, service } = serviceAsset("pending_hr", {
+        requestStatus: "submitted",
+        workflowStage: "pending_hr",
+        adminOfficerAcceptedAt: new Date().toISOString(),
+    });
+    assert.equal(focusedServiceNeedsApprovalEmailRetry(asset, service), true);
+});
+
+test("a recent Accounts handoff retries when the Accounts approval mail stamp is missing", () => {
+    const { asset, service } = serviceAsset("pending_accounts", {
+        requestStatus: "submitted",
+        workflowStage: "pending_accounts",
+        hrApprovedAt: new Date().toISOString(),
+    });
+    assert.equal(focusedServiceNeedsApprovalEmailRetry(asset, service), true);
+});
+
+test("an already stamped approval step does not retry the mail", () => {
+    const hr = serviceAsset("pending_hr", {
+        requestStatus: "submitted",
+        workflowStage: "pending_hr",
+        adminOfficerAcceptedAt: new Date().toISOString(),
+        hrApprovalEmailAt: new Date().toISOString(),
+    });
+    const accounts = serviceAsset("pending_accounts", {
+        requestStatus: "submitted",
+        workflowStage: "pending_accounts",
+        hrApprovedAt: new Date().toISOString(),
+        accountsApprovalEmailAt: new Date().toISOString(),
+    });
+    assert.equal(focusedServiceNeedsApprovalEmailRetry(hr.asset, hr.service), false);
+    assert.equal(focusedServiceNeedsApprovalEmailRetry(accounts.asset, accounts.service), false);
+});
+
+test("an old waiting HR step does not retry the approval mail", () => {
+    const { asset, service } = serviceAsset("pending_hr", {
+        requestStatus: "submitted",
+        workflowStage: "pending_hr",
+        assignmentSubmittedAt: "2026-08-18T06:24:22.889Z",
+    });
+    assert.equal(focusedServiceNeedsApprovalEmailRetry(asset, service), false);
 });

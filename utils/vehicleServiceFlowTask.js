@@ -399,7 +399,9 @@ export function promoteAdminEnteredService(asset, service) {
     const remark = parseRemark(service);
     const wf = asset.activeServiceWorkflow || {};
     const same = wf.serviceRecordId && String(wf.serviceRecordId) === String(service._id);
-    const stage = String((same && wf.stage) || remark.workflowStage || '').toLowerCase();
+    const stage = String(
+        (same && wf.stage) || remark.workflowStage || service.workflowSnapshot?.stage || '',
+    ).toLowerCase();
     if (stage !== 'pending_admin_officer' && stage !== 'admin') return false;
     if (!adminEnteredTheServiceDetails(remark)) return false;
     remark.workflowStage = 'pending_hr';
@@ -425,6 +427,56 @@ export function promoteAdminEnteredService(asset, service) {
     };
     asset.markModified('services');
     return true;
+}
+
+const APPROVAL_EMAIL_RETRY_MS = 45 * 24 * 60 * 60 * 1000;
+
+function recentWorkflowStamp(...values) {
+    return values.some((value) => {
+        const at = Date.parse(String(value || ''));
+        return Number.isFinite(at) && Date.now() - at <= APPROVAL_EMAIL_RETRY_MS;
+    });
+}
+
+/** Retry a missed HR or Accounts approval letter for a request that is still waiting on that step. */
+export function focusedServiceNeedsApprovalEmailRetry(asset, service) {
+    if (!asset || !service) return false;
+    const remark = parseRemark(service);
+    const ctx = getWorkflowContextForService(asset, service._id);
+    const role = decideVehicleServiceFlowRole(remark, ctx?.wf || {});
+    if (role === 'hr' && remark.hrResubmitEmailPending) {
+        return recentWorkflowStamp(remark.hrResubmittedAt, remark.adminOfficerAcceptedAt, remark.assignmentSubmittedAt);
+    }
+    if (role === 'accounts' && remark.accountsResubmitEmailPending) {
+        return recentWorkflowStamp(remark.accountsResubmittedAt, remark.hrApprovedAt, remark.hrScheduleApprovedAt);
+    }
+    if (
+        role === 'hr'
+        && !remark.awaitingResend
+        && !String(remark.hrApprovalEmailAt || '').trim()
+    ) {
+        return recentWorkflowStamp(
+            remark.adminOfficerAcceptedAt,
+            remark.assignmentSubmittedAt,
+            remark.oilServiceInitiatedAt,
+            remark.hrResubmittedAt,
+        );
+    }
+    if (
+        role === 'accounts'
+        && !remark.awaitingResend
+        && !String(remark.accountsApprovalEmailAt || '').trim()
+        && !String(remark.accountsApprovedAt || '').trim()
+    ) {
+        return recentWorkflowStamp(
+            remark.hrApprovedAt,
+            remark.hrScheduleApprovedAt,
+            remark.hrOnServiceApprovedAt,
+            remark.accountsOpenedAt,
+            remark.accountsResubmittedAt,
+        );
+    }
+    return false;
 }
 
 export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email = true } = {}) {
@@ -720,106 +772,115 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                 console.error('[VehicleService] Create email failed:', error?.message || error);
             });
         } else {
-            const mail = sendHrResubmitMail
-                ? await buildVehicleServiceHrResubmitMail({
-                    asset,
-                    service,
-                    remark: holder.remark || {},
-                    hrName: assigneeName,
-                    adminName: holder.remark?.hrResubmittedByName || '',
-                })
-                : sendAccountsResubmitMail
-                ? await buildVehicleServiceAccountsResubmitMail({
-                    asset,
-                    service,
-                    remark: holder.remark || {},
-                    accountsName: assigneeName,
-                    adminName: holder.remark?.accountsResubmittedByName || '',
-                })
-                : sendHrApprovalMail
-                ? await buildVehicleServiceHrApprovalMail({
-                    asset,
-                    service,
-                    remark: holder.remark || {},
-                    requesterName,
-                })
-                : sendAccountsApprovalMail
-                ? await buildVehicleServiceAccountsApprovalMail({
-                    asset,
-                    service,
-                    remark: holder.remark || {},
-                    accountsName: assigneeName,
-                    requesterName,
-                })
-                : sendHrRejectionMail
-                  ? buildVehicleServiceHrRejectionMail({
-                      asset,
-                      service,
-                      remark: holder.remark || {},
-                      adminName: assigneeName,
-                  })
-                : sendAccountsRejectionMail
-                  ? buildVehicleServiceAccountsRejectionMail({
-                      asset,
-                      service,
-                      remark: holder.remark || {},
-                      adminName: assigneeName,
-                  })
-                : sendPaymentMail || holder.role === 'payment'
-                  ? await buildVehicleServicePaymentMail({
-                      asset,
-                      service,
-                      remark: holder.remark || {},
-                      accountsName: assigneeName,
-                      requesterName,
-                  })
-                  : buildVehicleServiceStepMail({
-                      role: holder.role,
-                      asset,
-                      service,
-                      remark: holder.remark || {},
-                      requesterName,
-                      assigneeName,
-                  });
-            await sendVehicleServiceWorkflowEmail({
-                recipient: holder.assignee,
-                asset,
-                stageLabel: copy.stageLabel,
-                actionLabel: mail.subject,
-                detailLine: copy.detailLine,
-                detailRows,
-                linkPath,
-                serviceReqNo: service.serviceReqNo || '',
-                cc,
-                subject: mail.subject,
-                paragraphs: mail.paragraphs,
-                html: mail.html || '',
-                dedupeKey: sendAccountsRejectionMail
-                    ? buildEmailDedupeKey([
-                        'VehicleServiceAccountsRejection',
-                        String(asset._id || ''),
-                        String(service._id || ''),
-                        String(holder.remark?.workflowRejectedAt || ''),
-                    ])
+            let mail = null;
+            try {
+                mail = sendHrResubmitMail
+                    ? await buildVehicleServiceHrResubmitMail({
+                        asset,
+                        service,
+                        remark: holder.remark || {},
+                        hrName: assigneeName,
+                        adminName: holder.remark?.hrResubmittedByName || '',
+                    })
                     : sendAccountsResubmitMail
-                    ? buildEmailDedupeKey([
-                        'VehicleServiceAccountsResubmit',
-                        String(asset._id || ''),
-                        String(service._id || ''),
-                        String(holder.remark?.accountsResubmittedAt || ''),
-                    ])
-                    : sendPaymentMail
-                    ? buildEmailDedupeKey([
-                        'VehicleServicePayment',
-                        String(asset._id || ''),
-                        String(service._id || ''),
-                        String(holder.remark?.vehicleServiceCompletedAt || holder.remark?.oilServiceEndedAt || ''),
-                    ])
-                    : '',
-            }).catch((error) => {
-                console.error('[VehicleService] Flow task email failed:', error?.message || error);
-            });
-            if (sendHrApprovalMail || sendHrResubmitMail || sendAccountsApprovalMail || sendAccountsResubmitMail || sendPaymentMail) {
+                    ? await buildVehicleServiceAccountsResubmitMail({
+                        asset,
+                        service,
+                        remark: holder.remark || {},
+                        accountsName: assigneeName,
+                        adminName: holder.remark?.accountsResubmittedByName || '',
+                    })
+                    : sendHrApprovalMail
+                    ? await buildVehicleServiceHrApprovalMail({
+                        asset,
+                        service,
+                        remark: holder.remark || {},
+                        requesterName,
+                    })
+                    : sendAccountsApprovalMail
+                    ? await buildVehicleServiceAccountsApprovalMail({
+                        asset,
+                        service,
+                        remark: holder.remark || {},
+                        accountsName: assigneeName,
+                        requesterName,
+                    })
+                    : sendHrRejectionMail
+                      ? buildVehicleServiceHrRejectionMail({
+                          asset,
+                          service,
+                          remark: holder.remark || {},
+                          adminName: assigneeName,
+                      })
+                    : sendAccountsRejectionMail
+                      ? buildVehicleServiceAccountsRejectionMail({
+                          asset,
+                          service,
+                          remark: holder.remark || {},
+                          adminName: assigneeName,
+                      })
+                    : sendPaymentMail || holder.role === 'payment'
+                      ? await buildVehicleServicePaymentMail({
+                          asset,
+                          service,
+                          remark: holder.remark || {},
+                          accountsName: assigneeName,
+                          requesterName,
+                      })
+                    : buildVehicleServiceStepMail({
+                          role: holder.role,
+                          asset,
+                          service,
+                          remark: holder.remark || {},
+                          requesterName,
+                          assigneeName,
+                      });
+            } catch (error) {
+                console.error('[VehicleService] Flow task mail build failed:', error?.message || error);
+            }
+            const mailResult = mail
+                ? await sendVehicleServiceWorkflowEmail({
+                    recipient: holder.assignee,
+                    asset,
+                    stageLabel: copy.stageLabel,
+                    actionLabel: mail.subject,
+                    detailLine: copy.detailLine,
+                    detailRows,
+                    linkPath,
+                    serviceReqNo: service.serviceReqNo || '',
+                    cc,
+                    subject: mail.subject,
+                    paragraphs: mail.paragraphs,
+                    html: mail.html || '',
+                    dedupeKey: sendAccountsRejectionMail
+                        ? buildEmailDedupeKey([
+                            'VehicleServiceAccountsRejection',
+                            String(asset._id || ''),
+                            String(service._id || ''),
+                            String(holder.remark?.workflowRejectedAt || ''),
+                        ])
+                        : sendAccountsResubmitMail
+                        ? buildEmailDedupeKey([
+                            'VehicleServiceAccountsResubmit',
+                            String(asset._id || ''),
+                            String(service._id || ''),
+                            String(holder.remark?.accountsResubmittedAt || ''),
+                        ])
+                        : sendPaymentMail
+                        ? buildEmailDedupeKey([
+                            'VehicleServicePayment',
+                            String(asset._id || ''),
+                            String(service._id || ''),
+                            String(holder.remark?.vehicleServiceCompletedAt || holder.remark?.oilServiceEndedAt || ''),
+                        ])
+                        : '',
+                }).catch((error) => {
+                    console.error('[VehicleService] Flow task email failed:', error?.message || error);
+                    return { sent: false, reason: 'error' };
+                })
+                : { sent: false, reason: 'build_failed' };
+            const mailDelivered = Boolean(mailResult?.sent || mailResult?.reason === 'duplicate');
+            if (mailDelivered && (sendHrApprovalMail || sendHrResubmitMail || sendAccountsApprovalMail || sendAccountsResubmitMail || sendPaymentMail)) {
                 const stored = parseRemark(service);
                 if (sendHrApprovalMail || sendHrResubmitMail) {
                     stored.hrApprovalEmailAt = stored.hrApprovalEmailAt || new Date().toISOString();

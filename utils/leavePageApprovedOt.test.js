@@ -37,6 +37,49 @@ test('the leave page total uses the noted approved hours', () => {
     assert.equal(hours, 2);
 });
 
+test('approved holiday and weekend overtime stays in the leave page total', async () => {
+    const week = { ...defaultWeek(), timingMode: 'flexible' };
+    const hours = await leavePageApprovedOtHours({
+        records: [
+            {
+                date: '2026-11-08',
+                statusKey: 'on_office',
+                timeIn: '08:00',
+                timeOut: '20:00',
+                flexibleRequiredHours: 0,
+                flexibleOtStatus: 'approved',
+                flexibleOtApprovedHours: 12,
+            },
+            {
+                date: '2026-11-09',
+                statusKey: 'on_office',
+                timeIn: '08:00',
+                timeOut: '20:00',
+                flexibleRequiredHours: 10,
+                flexibleOtStatus: 'approved',
+                flexibleOtApprovedHours: 2,
+            },
+            {
+                date: '2026-11-13',
+                statusKey: 'on_office',
+                timeIn: '09:00',
+                timeOut: '18:00',
+                flexibleRequiredHours: 0,
+                flexibleOtStatus: 'approved',
+                flexibleOtApprovedHours: 9,
+                flexibleOtNextDayDate: '2026-11-14',
+            },
+        ],
+        monthKey: '2026-11',
+        countTo: '2026-11-30',
+        daily: 50,
+        week,
+        holidayDates: new Set(['2026-11-13']),
+        monthlySalary: 1500,
+    });
+    assert.equal(hours, 14);
+});
+
 test('a finished month pays the same approved overtime the leave page shows', async () => {
     const hours = await leavePageApprovedOtHours({
         records: [{

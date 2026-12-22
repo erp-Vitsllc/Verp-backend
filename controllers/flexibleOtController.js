@@ -294,7 +294,7 @@ export async function requestFlexibleOvertime(req, res) {
             date: record.date,
         });
         if (
-            compensable?.kind === 'sunday' &&
+            compensable &&
             String(record.flexibleOtStatus || '') !== 'approved' &&
             !(Number(record.flexibleOtHours) > 0)
         ) {
