@@ -46,7 +46,8 @@ test('schedule change mail compares the previous and revised schedule', () => {
     assert.match(html, /21 Dec 2026, 09:00/);
     assert.match(html, /22 Dec 2026, 10:00/);
     assert.match(html, /Reason for Schedule Change: Garage was closed/);
-    assert.match(html, /authorization.pdf/);
+    assert.match(html, /<a href="https:\/\/files.example\/authorization.pdf">authorization.pdf<\/a>/);
+    assert.doesNotMatch(html, />https:\/\/files.example\/authorization.pdf</);
     assert.match(html, /View Updated Service Schedule/);
     assert.match(html, /VERP – Vehicle Management System/);
 });

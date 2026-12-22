@@ -44,8 +44,8 @@ test('scheduled service mail uses the assigned employee letter', () => {
     assert.match(html, /Service Start Time: 09:00/);
     assert.match(html, /Expected Completion Time: 12:00/);
     assert.match(html, /Bring the service card/);
-    assert.match(html, /authorization.pdf/);
-    assert.match(html, /https:\/\/files.example\/authorization.pdf/);
+    assert.match(html, /<a href="https:\/\/files.example\/authorization.pdf">authorization.pdf<\/a>/);
+    assert.doesNotMatch(html, />https:\/\/files.example\/authorization.pdf</);
     assert.match(html, /Please ensure the vehicle is delivered to the garage as scheduled\./);
     assert.match(html, /View Service Schedule/);
     assert.match(html, /VERP – Vehicle Management System/);

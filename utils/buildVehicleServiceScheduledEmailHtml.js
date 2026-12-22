@@ -65,7 +65,7 @@ export function buildVehicleServiceScheduledEmailHtml(p = {}) {
                 const name = esc(display(row.name));
                 const href = String(row.url || '').trim();
                 return href
-                    ? `${name} — <a href="${esc(href)}">${esc(href)}</a>`
+                    ? `<a href="${esc(href)}">${name}</a>`
                     : name;
             })
             .join('<br/>')

@@ -366,6 +366,38 @@ export function vehicleServiceQuoteEntries(service, remark = {}) {
     ].filter((row) => row.name || row.url || (row.amount != null && String(row.amount).trim() !== ''));
 }
 
+const APPROVED_QUOTE_LABELS = {
+    q1: 'Quotation 1',
+    q2: 'Quotation 2',
+    q3: 'Quotation 3',
+};
+
+/** Accounts letters show only the HR-approved quotation. */
+export function vehicleServiceApprovedQuoteEntries(service, remark = {}, quotes = null) {
+    const stored = parseServiceRemark(service, remark);
+    const list = (Array.isArray(quotes) ? quotes : vehicleServiceQuoteEntries(service, stored)).filter(Boolean);
+    if (!list.length) return [];
+
+    const choice = String(stored.approvedQuotationChoice || '').trim().toLowerCase();
+    const wantedLabel = APPROVED_QUOTE_LABELS[choice];
+    if (wantedLabel) {
+        const chosen = list.filter((quote) => String(quote.label || '') === wantedLabel);
+        if (chosen.length) return chosen;
+    }
+
+    if (list.length === 1) return list;
+
+    const approvedAmount = Number(
+        stored.hrReviewApprovedAmount ?? stored.estimatedServiceCost ?? stored.estimatedCost ?? service?.value,
+    );
+    if (Number.isFinite(approvedAmount) && approvedAmount > 0) {
+        const matched = list.filter((quote) => Number(quote.amount) === approvedAmount);
+        if (matched.length === 1) return matched;
+    }
+
+    return list.slice(0, 1);
+}
+
 async function signedQuoteLink(url) {
     const raw = String(url || '').trim();
     if (!raw) return '';
@@ -767,7 +799,9 @@ async function buildVehicleServiceResubmitMail({
         (toAccounts ? stored.accountsResubmittedAt : stored.hrResubmittedAt) || stored.hrResubmittedAt || stored.accountsResubmittedAt || new Date(),
     );
     const link = String(serviceLink || vehicleServiceCreatedLink(asset, service)).trim();
-    const quotes = Array.isArray(quoteLinks) ? quoteLinks : vehicleServiceQuoteEntries(service, stored);
+    const quotes = toAccounts
+        ? vehicleServiceApprovedQuoteEntries(service, stored, Array.isArray(quoteLinks) ? quoteLinks : null)
+        : (Array.isArray(quoteLinks) ? quoteLinks : vehicleServiceQuoteEntries(service, stored));
     const resolvedQuotes = [];
     for (const quote of quotes) {
         resolvedQuotes.push({
@@ -775,9 +809,10 @@ async function buildVehicleServiceResubmitMail({
             href: quote.href || (await signedQuoteLink(quote.url)),
         });
     }
+    const quoteHeading = toAccounts ? 'Approved Quotation' : 'Updated Quotations';
     const quoteParagraphs = resolvedQuotes.length
         ? resolvedQuotes.map((quote) => quotePlainLine(quote))
-        : ['Updated Quotations: —'];
+        : [`${quoteHeading}: —`];
     const subject = toAccounts
         ? `Vehicle Service Request Resubmitted for Accounts Approval – ${vehicle} – ${vsr}`
         : `Vehicle Service Request Resubmitted for HR Approval – ${vehicle} – ${vsr}`;
@@ -801,7 +836,7 @@ async function buildVehicleServiceResubmitMail({
         `Revised Estimated Cost: ${estimated}`,
         `Company Liability: ${companyShare}`,
         `Employee Liability: ${employeeShare}`,
-        ...(resolvedQuotes.length ? ['Updated Quotations:', ...quoteParagraphs] : quoteParagraphs),
+        ...(resolvedQuotes.length ? [`${quoteHeading}:`, ...quoteParagraphs] : quoteParagraphs),
         `Resubmitted By: ${admin}`,
         `Resubmitted Date: ${resubmittedAt}`,
         `Review Resubmitted Request: ${link}`,
@@ -834,7 +869,7 @@ async function buildVehicleServiceResubmitMail({
                 <li>Revised Estimated Cost: ${escapeEmailHtml(estimated)}</li>
                 <li>Company Liability: ${escapeEmailHtml(companyShare)}</li>
                 <li>Employee Liability: ${escapeEmailHtml(employeeShare)}</li>
-                <li>Updated Quotations:<br/>${quoteHtml}</li>
+                <li>${quoteHeading}:<br/>${quoteHtml}</li>
                 <li>Resubmitted By: ${escapeEmailHtml(admin)}</li>
                 <li>Resubmitted Date: ${escapeEmailHtml(resubmittedAt)}</li>
             </ul>
@@ -913,7 +948,11 @@ export async function buildVehicleServiceAccountsApprovalMail({
     const hrAt = hrAtRaw ? formatVehicleServiceRequestedAt(hrAtRaw) : '—';
     const hrRemarks = textOrDash(stored.hrRemarks || stored.hrReviewRemarks || hrHistory?.note);
     const link = String(serviceLink || vehicleServiceCreatedLink(asset, service)).trim();
-    const quotes = Array.isArray(quoteLinks) ? quoteLinks : vehicleServiceQuoteEntries(service, stored);
+    const quotes = vehicleServiceApprovedQuoteEntries(
+        service,
+        stored,
+        Array.isArray(quoteLinks) ? quoteLinks : null,
+    );
     const resolvedQuotes = [];
     for (const quote of quotes) {
         resolvedQuotes.push({
@@ -923,12 +962,12 @@ export async function buildVehicleServiceAccountsApprovalMail({
     }
     const quoteParagraphs = resolvedQuotes.length
         ? resolvedQuotes.map((quote) => quotePlainLine(quote))
-        : ['Quotations: —'];
+        : ['Approved Quotation: —'];
     const subject = `Seeking Accounts Approval for Vehicle Service – ${vehicle} – ${vsr}`;
     const paragraphs = [
         `Dear ${accounts},`,
         `The following vehicle service request initiated by ${requester} has been reviewed and approved by HR.`,
-        'Please review the service cost, quotations and financial responsibility, and provide your approval.',
+        'Please review the service cost, approved quotation and financial responsibility, and provide your approval.',
         'Vehicle Service Details',
         `Vehicle Name: ${vehicle}`,
         `Vehicle Number: ${plate}`,
@@ -945,7 +984,7 @@ export async function buildVehicleServiceAccountsApprovalMail({
         `Company Liability: ${companyShare}`,
         `Responsible Employee: ${responsibleEmployee}`,
         `Employee Liability: ${employeeShare}`,
-        ...(resolvedQuotes.length ? ['Quotations:', ...quoteParagraphs] : quoteParagraphs),
+        ...(resolvedQuotes.length ? ['Approved Quotation:', ...quoteParagraphs] : quoteParagraphs),
         'HR Approval Information',
         `Approved By: ${hrBy}`,
         `Approved Date: ${hrAt}`,
@@ -961,7 +1000,7 @@ export async function buildVehicleServiceAccountsApprovalMail({
         <div style="font-family:Segoe UI,sans-serif;color:#1e293b;line-height:1.6;max-width:640px;">
             <p>Dear ${escapeEmailHtml(accounts)},</p>
             <p>The following vehicle service request initiated by <strong>${escapeEmailHtml(requester)}</strong> has been reviewed and approved by HR.</p>
-            <p>Please review the service cost, quotations and financial responsibility, and provide your approval.</p>
+            <p>Please review the service cost, approved quotation and financial responsibility, and provide your approval.</p>
             <p><strong>Vehicle Service Details</strong></p>
             <p>
                 Vehicle Name: ${escapeEmailHtml(vehicle)}<br/>
@@ -980,7 +1019,7 @@ export async function buildVehicleServiceAccountsApprovalMail({
                 <li>Company Liability: ${escapeEmailHtml(companyShare)}</li>
                 <li>Responsible Employee: ${escapeEmailHtml(responsibleEmployee)}</li>
                 <li>Employee Liability: ${escapeEmailHtml(employeeShare)}</li>
-                <li>Quotations:<br/>${quoteHtml}</li>
+                <li>Approved Quotation:<br/>${quoteHtml}</li>
             </ul>
             <p><strong>HR Approval Information</strong></p>
             <ul>

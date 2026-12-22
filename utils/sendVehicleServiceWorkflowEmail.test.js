@@ -355,6 +355,7 @@ test('Accounts resubmit mail uses the corrected request letter for every service
         assert.match(mail.html, /Revised Estimated Cost: AED 450.00/);
         assert.match(mail.html, /Company Liability: AED 450.00/);
         assert.match(mail.html, /Employee Liability: AED 0.00/);
+        assert.match(mail.html, /Approved Quotation:/);
         assert.match(mail.html, /<a href="https:\/\/files.example\/quote-1.pdf">quote-1.pdf<\/a>/);
         assert.doesNotMatch(mail.html, />https:\/\/files.example\/quote-1.pdf</);
         assert.doesNotMatch(mail.paragraphs.join('\n'), /https:\/\/files.example\/quote-1.pdf/);
@@ -414,7 +415,8 @@ test('Accounts approval mail uses the HR-approved letter for every service type'
         assert.match(mail.html, /Dear Accounts Officer,/);
         assert.match(mail.html, /initiated by <strong>Priya Shah<\/strong>/);
         assert.match(mail.html, /reviewed and approved by HR/);
-        assert.match(mail.html, /Please review the service cost, quotations and financial responsibility, and provide your approval/);
+        assert.match(mail.html, /Please review the service cost, approved quotation and financial responsibility, and provide your approval/);
+        assert.match(mail.html, /Approved Quotation:/);
         assert.match(mail.html, /Vehicle Service Details/);
         assert.match(mail.html, /Vehicle Name: Toyota Fortuner/);
         assert.match(mail.html, /Estimated Cost: AED 450.00/);
@@ -682,4 +684,144 @@ test('closed service mail uses the Accounts closure letter', () => {
     assert.match(mail.html, /View Complete Service History/);
     assert.match(mail.html, /VERP – Vehicle Management System/);
     assert.doesNotMatch(mail.html, /financially closed/);
+});
+
+const THREE_QUOTES = [
+    { label: 'Quotation 1', name: 'quote-1.pdf', amount: 500, href: 'https://files.example/quote-1.pdf' },
+    { label: 'Quotation 2', name: 'quote-2.pdf', amount: 450, href: 'https://files.example/quote-2.pdf' },
+    { label: 'Quotation 3', name: 'quote-3.pdf', amount: 600, href: 'https://files.example/quote-3.pdf' },
+];
+
+test('Accounts approval mail shows only the HR-approved quotation', async () => {
+    const mail = await buildVehicleServiceAccountsApprovalMail({
+        asset: {
+            _id: 'asset-1',
+            name: 'Fortuner',
+            vehicleBrand: 'Toyota',
+            assetId: 'VEGA-VHCL-003',
+            plateEmirate: 'Dubai',
+            plateNumber: 'L 87926',
+        },
+        service: {
+            _id: 'svc-1',
+            serviceReqNo: 'VSR-092',
+            serviceType: 'Body Work',
+            attachment: 'https://files.example/quote-1.pdf',
+            quotation2: 'https://files.example/quote-2.pdf',
+            quotation3: 'https://files.example/quote-3.pdf',
+            remark: {
+                problemDescription: 'painting',
+                requestedByName: 'SHAMEEM ABDUL KAREEM',
+                estimatedCost: 600,
+                hrReviewApprovedAmount: 600,
+                companyName: 'VEGA DxB',
+                companyShare: 600,
+                employeeShare: 0,
+                attachmentName: 'quote-1.pdf',
+                quotation1Amount: 500,
+                quotation2Name: 'quote-2.pdf',
+                quotation2Amount: 450,
+                quotation3Name: 'quote-3.pdf',
+                quotation3Amount: 600,
+                approvedQuotationChoice: 'q3',
+                hrApprovedByName: 'Raseel Muhammad',
+                hrApprovedAt: '2026-12-21T13:51:00.000Z',
+                hrRemarks: 'HR approved',
+            },
+        },
+        accountsName: 'Accounts Officer',
+        requesterName: 'SHAMEEM ABDUL KAREEM',
+        quoteLinks: THREE_QUOTES,
+    });
+    assert.match(mail.html, /Approved Quotation:/);
+    assert.match(mail.html, /quote-3.pdf/);
+    assert.match(mail.html, /AED 600.00/);
+    assert.doesNotMatch(mail.html, /quote-1.pdf/);
+    assert.doesNotMatch(mail.html, /quote-2.pdf/);
+    assert.doesNotMatch(mail.html, /Quotation 1:/);
+    assert.doesNotMatch(mail.html, /Quotation 2:/);
+});
+
+test('Accounts resubmit mail shows only the approved quotation', async () => {
+    const mail = await buildVehicleServiceAccountsResubmitMail({
+        asset: {
+            _id: 'asset-1',
+            name: 'Fortuner',
+            vehicleBrand: 'Toyota',
+            assetId: 'VEGA-VHCL-003',
+            plateEmirate: 'Dubai',
+            plateNumber: 'L 87926',
+        },
+        service: {
+            _id: 'svc-1',
+            serviceReqNo: 'VSR-088',
+            serviceType: 'Body Work',
+            attachment: 'https://files.example/quote-1.pdf',
+            quotation2: 'https://files.example/quote-2.pdf',
+            quotation3: 'https://files.example/quote-3.pdf',
+            remark: {
+                previousRejectionReason: 'return the amount',
+                problemDescription: 'testing',
+                requestedByName: 'Raseel Muhammad',
+                hrReviewApprovedAmount: 100,
+                estimatedCost: 100,
+                companyShare: 100,
+                employeeShare: 0,
+                attachmentName: 'quote-1.pdf',
+                quotation1Amount: 100,
+                quotation2Name: 'quote-2.pdf',
+                quotation2Amount: 199,
+                quotation3Name: 'quote-3.pdf',
+                quotation3Amount: 300,
+                approvedQuotationChoice: 'q1',
+                accountsResubmittedByName: 'NESMI SHAMSUDEEN',
+                accountsResubmittedAt: '2026-12-21T11:45:00.000Z',
+            },
+        },
+        accountsName: 'Accounts Officer',
+        adminName: 'NESMI SHAMSUDEEN',
+        quoteLinks: [
+            { label: 'Quotation 1', name: 'quote-1.pdf', amount: 100, href: 'https://files.example/quote-1.pdf' },
+            { label: 'Quotation 2', name: 'quote-2.pdf', amount: 199, href: 'https://files.example/quote-2.pdf' },
+            { label: 'Quotation 3', name: 'quote-3.pdf', amount: 300, href: 'https://files.example/quote-3.pdf' },
+        ],
+    });
+    assert.match(mail.html, /Approved Quotation:/);
+    assert.match(mail.html, /quote-1.pdf/);
+    assert.doesNotMatch(mail.html, /quote-2.pdf/);
+    assert.doesNotMatch(mail.html, /quote-3.pdf/);
+    assert.doesNotMatch(mail.html, /Updated Quotations:/);
+});
+
+test('HR resubmit mail still lists every quotation', async () => {
+    const mail = await buildVehicleServiceHrResubmitMail({
+        asset: {
+            _id: 'asset-1',
+            name: 'Corolla',
+            vehicleBrand: 'Toyota',
+            assetId: 'VEH-014',
+            plateEmirate: 'Dubai',
+            plateNumber: '24936',
+        },
+        service: {
+            _id: 'svc-1',
+            serviceReqNo: 'VSR-0005',
+            serviceType: 'Body Work',
+            remark: {
+                previousRejectionReason: 'add amount',
+                problemDescription: 'Engine noise after correction',
+                quotation1Amount: 500,
+                quotation2Amount: 450,
+                quotation3Amount: 600,
+                approvedQuotationChoice: 'q3',
+            },
+        },
+        hrName: 'HR Officer',
+        adminName: 'Raseel Muhmmad',
+        quoteLinks: THREE_QUOTES,
+    });
+    assert.match(mail.html, /Updated Quotations:/);
+    assert.match(mail.html, /quote-1.pdf/);
+    assert.match(mail.html, /quote-2.pdf/);
+    assert.match(mail.html, /quote-3.pdf/);
 });
