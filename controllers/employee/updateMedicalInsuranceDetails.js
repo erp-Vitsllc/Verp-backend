@@ -173,7 +173,7 @@ export const updateMedicalInsuranceDetails = async (req, res) => {
             targetIndex: null,
             isRenewal,
             previousData: previousMedicalInsurance || null,
-            proposedData: medicalInsurancePayload,
+            proposedData: { ...medicalInsurancePayload, isRenewal },
         };
         if (skipLive) {
             await queueOrTriggerProfileChange({

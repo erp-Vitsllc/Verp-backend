@@ -351,7 +351,7 @@ export const updateLabourCardDetails = async (req, res) => {
             targetIndex: null,
             isRenewal,
             previousData: previousLabourCard || null,
-            proposedData: labourCardPayload,
+            proposedData: { ...labourCardPayload, isRenewal },
         };
 
         if (skipLive) {

@@ -19,6 +19,7 @@ import {
     buildProfileActivationHoldMessage,
     employeeProfileDisplayName,
 } from "../../utils/employeeProfileNotificationMessages.js";
+import { mergeEmployeeOldDocumentsFromDatabase } from "../../utils/archiveEmployeeDocument.js";
 
 /**
  * Partial HR review: keep profile submitted + inactive; record which change cards need employee fixes.
@@ -171,6 +172,7 @@ export const holdProfile = async (req, res) => {
             ...(rowNotesByEntryId ? { rowNotesByEntryId } : {}),
         };
 
+        await mergeEmployeeOldDocumentsFromDatabase(doc);
         await doc.save();
 
         const subjectLean = await EmployeeBasic.findOne({ employeeId })

@@ -8,7 +8,7 @@ import { closePendingProbationChangeTasks } from "./sendProbationWorkflowEmail.j
 const SYNCABLE_STATUSES = new Set(["Probation", "Permanent"]);
 
 /**
- * Sync Probation ↔ Permanent from employment-visa start date + probation months.
+ * Sync Probation ↔ Permanent from contract joining date + probation months.
  * Runs on every employee profile load (refresh / login / get by id).
  */
 export const syncProbationStatusFromEmploymentVisa = async (employeeBasic, visaRecord = null) => {
@@ -17,7 +17,7 @@ export const syncProbationStatusFromEmploymentVisa = async (employeeBasic, visaR
     const currentStatus = String(employeeBasic.status || "").trim();
     if (!SYNCABLE_STATUSES.has(currentStatus)) return employeeBasic;
 
-    const startDate = resolveProbationStartDate(employeeBasic, visaRecord);
+    const startDate = resolveProbationStartDate(employeeBasic);
     if (!startDate) return employeeBasic;
 
     const probationPeriod =
@@ -63,7 +63,7 @@ export const syncProbationStatusFromEmploymentVisa = async (employeeBasic, visaR
             .lean();
 
         console.log(
-            `[ProbationSync] Employee ${employeeBasic.employeeId}: ${currentStatus} → ${nextStatus} (visa start ${startDate.toISOString().slice(0, 10)}, ${probationPeriod}mo)`,
+            `[ProbationSync] Employee ${employeeBasic.employeeId}: ${currentStatus} → ${nextStatus} (contract joining ${startDate.toISOString().slice(0, 10)}, ${probationPeriod}mo)`,
         );
 
         if (nextStatus === "Permanent") {
@@ -76,6 +76,17 @@ export const syncProbationStatusFromEmploymentVisa = async (employeeBasic, visaR
     } catch (error) {
         console.error(`[ProbationSync] Failed for ${employeeBasic.employeeId}:`, error);
         return employeeBasic;
+    }
+};
+
+/** Promote every Probation employee whose contract joining date + probation months is complete. */
+export const promoteCompletedProbationEmployees = async () => {
+    const employees = await EmployeeBasic.find({ status: "Probation" })
+        .select("_id employeeId status probationPeriod contractJoiningDate dateOfJoining probationChangeRequest")
+        .lean();
+
+    for (const employee of employees) {
+        await syncProbationStatusFromEmploymentVisa(employee);
     }
 };
 

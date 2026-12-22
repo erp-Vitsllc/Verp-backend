@@ -16,8 +16,12 @@ import {
     archiveQueuedEmployeeSectionPreviousIfNeeded,
     archiveEmployeeSignaturePreviousIfNeeded,
     employeeDocumentWasSuperseded,
+    mergeEmployeeOldDocumentsFromDatabase,
 } from "../../utils/archiveEmployeeDocument.js";
-import { shouldArchiveEmployeeDocumentOnRenewal } from "../../utils/employeeDocumentRenewal.js";
+import {
+    pendingEmployeeChangeIsRenewal,
+    shouldArchiveEmployeeDocumentOnRenewal,
+} from "../../utils/employeeDocumentRenewal.js";
 import { setContractJoiningDateFromFirstVisa } from "../../utils/contractJoiningDateHelper.js";
 import {
     documentStorageFingerprint,
@@ -259,7 +263,7 @@ export const approveProfile = async (req, res) => {
                             plainCurrent?.expiryDate,
                     );
                     const shouldArchivePrevious =
-                        change?.isRenewal === true &&
+                        pendingEmployeeChangeIsRenewal(change) &&
                         Boolean(plainCurrent?.expiryDate) &&
                         shouldArchiveEmployeeDocumentOnRenewal({
                             isRenewal: true,
@@ -302,8 +306,10 @@ export const approveProfile = async (req, res) => {
                 continue;
             }
             if (!["medicalinsurance", "drivinglicense", "emiratesid", "labourcard", "passport", "visa", "basicdetails", "workdetails", "education", "experience", "training", "emergencycontact", "signature"].includes(section)) continue;
-            const proposedData = change?.proposedData || null;
+            const proposedData = change?.proposedData ? { ...change.proposedData } : null;
             if (!proposedData) continue;
+            delete proposedData.isRenewal;
+            delete proposedData.isRenewalModal;
 
             if (section === "medicalinsurance") {
                 await archiveQueuedEmployeeSectionPreviousIfNeeded({
@@ -311,7 +317,7 @@ export const approveProfile = async (req, res) => {
                     section,
                     previousData: change.previousData,
                     proposedData,
-                    isRenewal: change?.isRenewal === true,
+                    isRenewal: pendingEmployeeChangeIsRenewal(change),
                 });
                 await EmployeeMedicalInsurance.findOneAndUpdate(
                     { employeeId },
@@ -326,7 +332,7 @@ export const approveProfile = async (req, res) => {
                     section,
                     previousData: change.previousData,
                     proposedData,
-                    isRenewal: change?.isRenewal === true,
+                    isRenewal: pendingEmployeeChangeIsRenewal(change),
                 });
                 await EmployeeDrivingLicense.findOneAndUpdate(
                     { employeeId },
@@ -341,7 +347,7 @@ export const approveProfile = async (req, res) => {
                     section,
                     previousData: change.previousData,
                     proposedData,
-                    isRenewal: change?.isRenewal === true,
+                    isRenewal: pendingEmployeeChangeIsRenewal(change),
                 });
                 await EmployeeEmiratesId.findOneAndUpdate(
                     { employeeId },
@@ -356,7 +362,7 @@ export const approveProfile = async (req, res) => {
                     section,
                     previousData: change.previousData,
                     proposedData,
-                    isRenewal: change?.isRenewal === true,
+                    isRenewal: pendingEmployeeChangeIsRenewal(change),
                 });
                 await EmployeeLabourCard.findOneAndUpdate(
                     { employeeId },
@@ -371,7 +377,7 @@ export const approveProfile = async (req, res) => {
                     section,
                     previousData: change.previousData,
                     proposedData,
-                    isRenewal: change?.isRenewal === true,
+                    isRenewal: pendingEmployeeChangeIsRenewal(change),
                 });
                 await EmployeePassport.findOneAndUpdate(
                     { employeeId },
@@ -388,7 +394,7 @@ export const approveProfile = async (req, res) => {
                         section,
                         previousData: change.previousData,
                         proposedData,
-                        isRenewal: change?.isRenewal === true,
+                        isRenewal: pendingEmployeeChangeIsRenewal(change),
                     });
                     const visaPayload = { ...proposedData };
                     delete visaPayload.visaType;
@@ -404,7 +410,7 @@ export const approveProfile = async (req, res) => {
                         await EmployeeVisa.updateOne({ employeeId }, { $unset: { [replacedVisaType]: "" } });
                     }
                     await setContractJoiningDateFromFirstVisa(employeeId, proposedData?.issueDate, {
-                        isRenewal: change?.isRenewal === true,
+                        isRenewal: pendingEmployeeChangeIsRenewal(change),
                         visaType,
                     });
                 }
@@ -427,7 +433,10 @@ export const approveProfile = async (req, res) => {
                         change?.previousData || null,
                     );
                 }
-                await saveEmployeeData(employeeId, proposedData);
+                const safeProposedData = { ...proposedData };
+                delete safeProposedData.oldDocuments;
+                delete safeProposedData.documents;
+                await saveEmployeeData(employeeId, safeProposedData);
                 if (section === "workdetails") {
                     for (const key of [
                         "zohoCategoryOrganizationId",
@@ -646,6 +655,7 @@ export const approveProfile = async (req, res) => {
         }
         const activationSubmitterId = updated.profileActivationSubmittedBy || null;
 
+        await mergeEmployeeOldDocumentsFromDatabase(updated);
         await updated.save();
         await EmployeeBasic.updateOne(
             { employeeId },

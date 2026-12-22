@@ -216,7 +216,7 @@ const loadCompleteEmployee = async (id) => {
         const passport = passportResult.status === 'fulfilled' ? passportResult.value : null;
         const visa = visaResult.status === 'fulfilled' ? visaResult.value : null;
 
-        // AUTO-UPDATE: Sync Probation ↔ Permanent from first employment visa start date
+        // AUTO-UPDATE: Sync Probation ↔ Permanent from contract joining date
         employeeBasic = await syncProbationStatusFromEmploymentVisa(employeeBasic, visa);
 
         const emiratesId = emiratesIdResult.status === 'fulfilled' ? emiratesIdResult.value : null;

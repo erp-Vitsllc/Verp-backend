@@ -124,6 +124,13 @@ export function stripPendingReactivationForNotRenew(employee, entry) {
     });
 }
 
+/** Queued renewals must keep this flag; Old Documents archive only on explicit renew. */
+export function pendingEmployeeChangeIsRenewal(change = {}) {
+    if (change?.isRenewal === true) return true;
+    const proposed = change?.proposedData;
+    return proposed?.isRenewal === true || proposed?.isRenewalModal === true;
+}
+
 export function isEmployeeProfileLiveActive(employee = {}) {
     const profileStatus = String(employee?.profileStatus || "inactive").toLowerCase();
     const profileApprovalStatus = String(employee?.profileApprovalStatus || "draft").toLowerCase();

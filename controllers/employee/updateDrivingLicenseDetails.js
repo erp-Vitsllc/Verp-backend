@@ -171,7 +171,7 @@ export const updateDrivingLicenseDetails = async (req, res) => {
             targetIndex: null,
             isRenewal,
             previousData: previousDrivingLicense || null,
-            proposedData: drivingLicensePayload,
+            proposedData: { ...drivingLicensePayload, isRenewal },
         };
         if (skipLive) {
             await queueOrTriggerProfileChange({

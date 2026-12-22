@@ -186,7 +186,7 @@ export const updatePassportDetails = async (req, res) => {
             targetIndex: null,
             isRenewal,
             previousData: passportSnapshot(existingPassport),
-            proposedData: passportSnapshot(passportPayload),
+            proposedData: { ...passportSnapshot(passportPayload), isRenewal },
         };
 
         if (skipLive) {

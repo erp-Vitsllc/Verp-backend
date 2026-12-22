@@ -54,6 +54,7 @@ export const triggerProfileReactivationIfNeeded = async ({
     if (changeEntry && typeof changeEntry === "object") {
         const normalizedEntry = {
             ...changeEntry,
+            isRenewal: changeEntry.isRenewal === true,
             previousData: toSerializable(changeEntry.previousData),
             proposedData: toSerializable(changeEntry.proposedData),
         };

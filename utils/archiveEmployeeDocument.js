@@ -251,3 +251,34 @@ export const archiveEmployeeSignaturePreviousIfNeeded = async ({ employeeId, pre
         document: hasFile ? archivedDocument : null,
     });
 };
+
+const oldDocumentMergeKey = (row) => {
+    const fp =
+        documentStorageFingerprint(row?.document) ||
+        (typeof row?.document?.publicId === "string" ? `publicId:${row.document.publicId.trim()}` : "");
+    const archivedAt = row?.archivedAt ? new Date(row.archivedAt).toISOString() : "";
+    return [String(row?.archiveReason || ""), String(row?.type || ""), fp, String(row?.description || ""), archivedAt].join("|");
+};
+
+/**
+ * Card/bank/signature archives $push straight to Mongo. A later EmployeeBasic.save()
+ * would otherwise write the stale in-memory oldDocuments array and drop those rows.
+ */
+export async function mergeEmployeeOldDocumentsFromDatabase(basicDoc) {
+    if (!basicDoc?.employeeId) return;
+    const latest = await EmployeeBasic.findOne({ employeeId: basicDoc.employeeId }).select("oldDocuments").lean();
+    const dbRows = Array.isArray(latest?.oldDocuments) ? latest.oldDocuments : [];
+    const memRows = Array.isArray(basicDoc.oldDocuments)
+        ? basicDoc.oldDocuments.map((row) => (typeof row?.toObject === "function" ? row.toObject() : { ...row }))
+        : [];
+    const seen = new Set();
+    const merged = [];
+    for (const row of [...dbRows, ...memRows]) {
+        const key = oldDocumentMergeKey(row);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(row);
+    }
+    basicDoc.oldDocuments = merged;
+    basicDoc.markModified("oldDocuments");
+}

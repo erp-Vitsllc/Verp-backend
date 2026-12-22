@@ -267,12 +267,8 @@ export const ensureProbationRequestForEmployee = async (employeeDoc) => {
         return false;
     }
 
-    const EmployeeVisa = (await import("../models/EmployeeVisa.js")).default;
-    const visa = await EmployeeVisa.findOne({ employeeId: employeeDoc.employeeId })
-        .select("employment")
-        .lean();
     const { resolveProbationStartDate } = await import("./probationStartDate.js");
-    const startDate = resolveProbationStartDate(employeeDoc.toObject?.() || employeeDoc, visa);
+    const startDate = resolveProbationStartDate(employeeDoc.toObject?.() || employeeDoc);
     if (!startDate) return false;
 
     const today = startOfDay(new Date());

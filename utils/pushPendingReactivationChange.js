@@ -114,6 +114,7 @@ export async function pushPendingReactivationChange(employeeId, changeEntry) {
 
     const normalizedEntry = {
         ...changeEntry,
+        isRenewal: changeEntry.isRenewal === true,
         previousData: toSerializable(changeEntry.previousData),
         proposedData: toSerializable(changeEntry.proposedData),
         changedAt: changeEntry.changedAt || new Date(),
@@ -142,6 +143,7 @@ export async function pushPendingReactivationChangeReplaceByDedupeKey(employeeId
 
     const normalizedEntry = {
         ...changeEntry,
+        isRenewal: changeEntry.isRenewal === true,
         previousData: toSerializable(changeEntry.previousData),
         proposedData: toSerializable(changeEntry.proposedData),
         changedAt: changeEntry.changedAt || new Date(),

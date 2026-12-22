@@ -3,7 +3,7 @@ import EmployeeVisa from "../../models/EmployeeVisa.js";
 import mongoose from "mongoose";
 import { getSignedFileUrl, normalizeS3Key } from "../../utils/s3Upload.js";
 import { escapeRegex } from "../../utils/regexHelper.js";
-import { ensureProbationRequestForEmployee } from "../../utils/sendProbationWorkflowEmail.js";
+import { promoteCompletedProbationEmployees } from "../../utils/employeeStatusHelper.js";
 import { buildEmployeeListStatusMatch } from "../../utils/applyEmployeeLeftUserStatus.js";
 import {
     employeeProfileStatusNeedsRepair,
@@ -90,6 +90,8 @@ export const getEmployees = async (req, res) => {
             employeeId: { $ne: "VEGA-HR-0000" },
             status: { $ne: "Left User" },
         };
+
+        await promoteCompletedProbationEmployees();
 
         const [employees, total, activeRosterTotal, leftUserTotal] = await Promise.all([
             EmployeeBasic.aggregate([
@@ -364,20 +366,6 @@ export const getEmployees = async (req, res) => {
                 queryOptions,
             ),
         ]);
-
-        // AUTOMATION: Create probation-change requests after probation period completes.
-        // Status will no longer auto-switch to Permanent; workflow approval is required.
-        const probationCandidates = employees.filter(
-            (emp) => emp?.status === "Probation" && emp?.dateOfJoining
-        );
-        if (probationCandidates.length > 0) {
-            const docs = await EmployeeBasic.find({
-                _id: { $in: probationCandidates.map((e) => e._id) },
-            });
-            for (const doc of docs) {
-                await ensureProbationRequestForEmployee(doc);
-            }
-        }
 
         // Populate visa details for each employee (only if we have employees)
         // Optimize: Exclude document fields from visa data for list view

@@ -7,6 +7,7 @@ import EmployeeVisa from "../models/EmployeeVisa.js";
 import EmployeeBasic from "../models/EmployeeBasic.js";
 import { saveEmployeeData } from "../services/employeeService.js";
 import { documentStorageFingerprint } from "./purgeEmployeeOldDocuments.js";
+import { pendingEmployeeChangeIsRenewal } from "./employeeDocumentRenewal.js";
 
 const norm = (s) => String(s || "").toLowerCase().trim();
 
@@ -28,7 +29,7 @@ const archiveTypeMatchesSection = (rowType, section) => {
  * Keeps archives from completed renewals (live card already updated).
  */
 export function removePrematureRenewalArchiveFromBasic(basicDoc, change, { appliedToLive = false } = {}) {
-    if (!basicDoc || change?.isRenewal !== true || appliedToLive) return false;
+    if (!basicDoc || !pendingEmployeeChangeIsRenewal(change) || appliedToLive) return false;
     if (!Array.isArray(basicDoc.oldDocuments) || basicDoc.oldDocuments.length === 0) return false;
 
     const section = norm(change.section);

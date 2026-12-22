@@ -180,7 +180,7 @@ export const updateEmiratesIdDetails = async (req, res) => {
             targetIndex: null,
             isRenewal,
             previousData: previousEmiratesId || null,
-            proposedData: emiratesIdPayload,
+            proposedData: { ...emiratesIdPayload, isRenewal },
         };
 
         if (skipLive) {

@@ -18,6 +18,7 @@ import { cleanupEmployeeExpiryNotificationsByLabels } from "../../utils/cleanupE
 import { isActiveEmployeeProfile } from "../../utils/profileFileChangeHrNotify.js";
 import { isLeftUserStatus } from "../../utils/applyEmployeeLeftUserStatus.js";
 import { stripPendingReactivationForNotRenew } from "../../utils/employeeDocumentRenewal.js";
+import { mergeEmployeeOldDocumentsFromDatabase } from "../../utils/archiveEmployeeDocument.js";
 import { isReqUserAdmin } from "../../utils/sendAdminDeletionNotificationEmails.js";
 import { scheduleAdminEmployeeCardNotRenewHrEmail } from "../../utils/employeeInformativeHrNotify.js";
 import { finishTasksForRemovedExpiryActions } from "../../utils/finishVehicleExpiryTasks.js";
@@ -337,6 +338,7 @@ const finalizeApprovedNotRenew = async (employee, entry) => {
     const result = await applyApprovedEmployeeArchive(employee, entry);
     if (result?.cleanedLabel) deletedDocLabel = result.cleanedLabel;
     stripPendingReactivationForNotRenew(employee, entry);
+    await mergeEmployeeOldDocumentsFromDatabase(employee);
     await employee.save();
     await cleanupEmployeeExpiryNotificationsByLabels({
         employeeObjectId: employee._id,

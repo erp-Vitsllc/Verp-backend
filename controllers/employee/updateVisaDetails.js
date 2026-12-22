@@ -241,7 +241,7 @@ export const updateVisaDetails = async (req, res) => {
             previousData: previousVisaEntry
                 ? { visaType: archiveVisaType, ...(previousVisaEntry.toObject?.() || previousVisaEntry) }
                 : null,
-            proposedData: visaPayload,
+            proposedData: { ...visaPayload, isRenewal },
         };
 
         if (skipLive) {
