@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import { resolveFrontendBaseUrl, emailFrontendUrl } from './resolveFrontendBaseUrl.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 /**
  * Sends an email to the Reportee (Assigned User) after a Manager has approved an EOL or Loss & Damage request.
@@ -11,6 +12,7 @@ import { resolveFrontendBaseUrl, emailFrontendUrl } from './resolveFrontendBaseU
  * @param {Object} manager - The Manager who approved
  */
 export const sendAssetActionFinalAcknowledgeEmail = async (asset, actionType, employee, manager) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         const employeeEmail = employee.companyEmail || employee.email;
         if (!employeeEmail) {

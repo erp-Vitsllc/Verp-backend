@@ -4,6 +4,7 @@ import Company from '../models/Company.js';
 import AssetHistory from '../models/AssetHistory.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
 import { sendTemporaryAssignmentReminderEmail, sendTemporaryAssignmentExpiredEmail } from './sendTemporaryAssignmentEmails.js';
+import { isToolsEmailAsset, notifyToolsAssetAction, buildToolsTransactionId } from './toolsAssetNotification.js';
 
 const startOfDay = (d) => {
     const x = new Date(d);
@@ -33,6 +34,9 @@ export const processTemporaryAssignments = async () => {
             temporaryEndDate: { $ne: null }
         }).populate('assignedTo assignedCompany');
 
+        const toolsReminders = [];
+        const toolsExpired = [];
+
         for (const asset of assets) {
             if (!asset.temporaryEndDate) continue;
             const dLeft = daysLeft(asset.temporaryEndDate, today);
@@ -57,15 +61,19 @@ export const processTemporaryAssignments = async () => {
                     continue;
                 }
 
-                await sendTemporaryAssignmentReminderEmail({
-                    asset,
-                    assigneeEmployee,
-                    assigneeCompany,
-                    assetController,
-                    hrHOD,
-                    endDate: asset.temporaryEndDate,
-                    daysLeft: dLeft
-                });
+                if (isToolsEmailAsset(asset)) {
+                    toolsReminders.push(asset);
+                } else {
+                    await sendTemporaryAssignmentReminderEmail({
+                        asset,
+                        assigneeEmployee,
+                        assigneeCompany,
+                        assetController,
+                        hrHOD,
+                        endDate: asset.temporaryEndDate,
+                        daysLeft: dLeft
+                    });
+                }
 
                 asset.temporaryReminderSentAt = new Date();
                 await asset.save();
@@ -78,14 +86,18 @@ export const processTemporaryAssignments = async () => {
                 const prevAssignedTo = asset.assignedTo;
                 const prevAssignedCompany = asset.assignedCompany;
 
-                await sendTemporaryAssignmentExpiredEmail({
-                    asset,
-                    assigneeEmployee,
-                    assigneeCompany,
-                    assetController,
-                    hrHOD,
-                    endDate: asset.temporaryEndDate
-                });
+                if (isToolsEmailAsset(asset)) {
+                    toolsExpired.push(asset);
+                } else {
+                    await sendTemporaryAssignmentExpiredEmail({
+                        asset,
+                        assigneeEmployee,
+                        assigneeCompany,
+                        assetController,
+                        hrHOD,
+                        endDate: asset.temporaryEndDate
+                    });
+                }
 
                 asset.status = 'Unassigned';
                 asset.assignedTo = null;
@@ -114,6 +126,38 @@ export const processTemporaryAssignments = async () => {
                     details: { auto: true, reason: 'TemporaryAssignmentExpired', prevAssignedTo, prevAssignedCompany }
                 });
             }
+        }
+
+        const dayKey = today.toISOString().slice(0, 10);
+        if (toolsReminders.length) {
+            await notifyToolsAssetAction({
+                transactionId: buildToolsTransactionId({
+                    action: 'Temporary Assignment Reminder',
+                    status: 'Due',
+                    assets: toolsReminders,
+                    extra: dayKey,
+                }),
+                action: 'Temporary Assignment Reminder',
+                status: 'Due',
+                assets: toolsReminders,
+                performedBy: { name: 'System' },
+                remarks: 'Temporary assignment ends in 5 days.',
+            }).catch(() => null);
+        }
+        if (toolsExpired.length) {
+            await notifyToolsAssetAction({
+                transactionId: buildToolsTransactionId({
+                    action: 'Temporary Assignment Expired',
+                    status: 'Unassigned',
+                    assets: toolsExpired,
+                    extra: dayKey,
+                }),
+                action: 'Temporary Assignment Expired',
+                status: 'Unassigned',
+                assets: toolsExpired,
+                performedBy: { name: 'System' },
+                remarks: 'Temporary assignment expired. Assets were moved to Unassigned.',
+            }).catch(() => null);
         }
     } catch (e) {
         console.error('[processTemporaryAssignments] Non-fatal:', e?.message || e);

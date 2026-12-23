@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer';
 import { resolveEmployeeEmail } from './resolveEmployeeEmail.js';
 import { emailFrontendUrl } from './resolveFrontendBaseUrl.js';
 import { isEmployeeActiveForNotifications } from './applyEmployeeLeftUserStatus.js';
+import { isToolsEmailAsset, toolsAssetsOnly } from './toolsAssetNotification.js';
 
 const getTransporter = () => {
     const emailUser = process.env.EMAIL_USER || process.env.VERP_EMAIL || process.env.GMAIL_USER;
@@ -101,7 +102,7 @@ export const sendParkingReminderEmail = async ({
     daysLeft,
 }) => {
     try {
-        const list = (Array.isArray(assets) ? assets : [assets]).filter(Boolean);
+        const list = (Array.isArray(assets) ? assets : [assets]).filter((row) => row && !isToolsEmailAsset(row));
         if (!list.length) return;
 
         const to = uniqueEmails([assetController, assignedEmployee, hodEmployee]).join(', ');
@@ -141,6 +142,7 @@ export const sendParkingDurationCompleteEmail = async ({
     assetController,
     expiresToday = true,
 }) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         const subject = expiresToday
             ? `On Leave duration ends today: ${asset.assetId}`
@@ -161,6 +163,7 @@ export const sendParkingDurationCompleteEmail = async ({
 };
 
 export const sendLeaveAutoUnassignedEmail = async ({ asset, parties = [], packedRole = null }) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         const seen = new Set();
         const custodyLabel =
@@ -190,6 +193,7 @@ export const sendLeaveAutoUnassignedEmail = async ({ asset, parties = [], packed
 
 /** Email Asset Controller once a tools asset leave period has ended. */
 export const sendToolsLeaveCompleteEmail = async ({ asset, assetController }) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         const { email } = resolveEmployeeEmail(assetController);
         if (!email || !asset) return;
@@ -211,6 +215,7 @@ export const sendToolsLeaveCompleteEmail = async ({ asset, assetController }) =>
 
 /** @deprecated Use sendLeaveAutoUnassignedEmail */
 export const sendParkingExpiredEmail = async ({ asset, assignedEmployee, assetController }) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         for (const emp of [assignedEmployee, assetController].filter(Boolean)) {
             const { email } = resolveEmployeeEmail(emp);
@@ -237,6 +242,7 @@ export const sendParkingExtensionEmail = async ({
     extensionDays,
     reason
 }) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         const recipients = [assignedEmployee, hodEmployee, assetController].filter(Boolean);
         const seen = new Set();

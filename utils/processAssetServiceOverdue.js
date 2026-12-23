@@ -5,6 +5,7 @@ import {
     upsertOperationalExpiryDashboardTask,
 } from './upsertOperationalExpiryDashboardTask.js';
 import { collectAssetServiceAcAndOwnerRecipients, notifyAssetServiceStakeholderEmails } from './notifyAssetServiceStakeholderEmails.js';
+import { isToolsEmailAsset, notifyToolsAssetAction, buildToolsTransactionId } from './toolsAssetNotification.js';
 
 const utcDayStart = (value) => {
     const d = value ? new Date(value) : new Date();
@@ -86,6 +87,7 @@ export const processAssetServiceOverdue = async () => {
     const today = new Date();
     let expiryEmailCount = 0;
     let expiryTaskCount = 0;
+    const toolsDue = [];
 
     for (const assetDoc of assetsInService) {
         const services = Array.isArray(assetDoc.services) ? assetDoc.services : [];
@@ -120,16 +122,20 @@ export const processAssetServiceOverdue = async () => {
         // Service end date is today (or missed): email once + bell + dashboard task.
         if (daysLeft === 0 || (daysLeft < 0 && !liveService.expiryDayEmailSentAt)) {
             if (!liveService.expiryDayEmailSentAt) {
-                await notifyAssetServiceStakeholderEmails({
-                    asset: assetDoc,
-                    type: 'DurationComplete',
-                    details: {
-                        serviceDuration: liveService.serviceDuration,
-                        description: liveService.description,
-                        expiresToday: daysLeft === 0,
-                    },
-                    initiator: { firstName: 'System', lastName: 'Automated' },
-                });
+                if (isToolsEmailAsset(assetDoc)) {
+                    toolsDue.push(assetDoc);
+                } else {
+                    await notifyAssetServiceStakeholderEmails({
+                        asset: assetDoc,
+                        type: 'DurationComplete',
+                        details: {
+                            serviceDuration: liveService.serviceDuration,
+                            description: liveService.description,
+                            expiresToday: daysLeft === 0,
+                        },
+                        initiator: { firstName: 'System', lastName: 'Automated' },
+                    });
+                }
                 liveService.expiryDayEmailSentAt = new Date();
                 expiryEmailCount += 1;
             }
@@ -143,6 +149,23 @@ export const processAssetServiceOverdue = async () => {
             await ensureExpiryDashboardTasks();
             await assetDoc.save();
         }
+    }
+
+    if (toolsDue.length) {
+        const dayKey = today.toISOString().slice(0, 10);
+        await notifyToolsAssetAction({
+            transactionId: buildToolsTransactionId({
+                action: 'Service Duration Complete',
+                status: 'Due',
+                assets: toolsDue,
+                extra: dayKey,
+            }),
+            action: 'Service Duration Complete',
+            status: 'Due',
+            assets: toolsDue,
+            performedBy: { name: 'System' },
+            remarks: 'Service duration is complete. Extend the service or mark the asset Live.',
+        }).catch(() => null);
     }
 
     return {

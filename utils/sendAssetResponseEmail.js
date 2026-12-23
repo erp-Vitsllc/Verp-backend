@@ -6,9 +6,11 @@ import {
 } from "./resolveEmployeeEmail.js";
 import { normalizePdfAttachments } from "./normalizeEmailAttachments.js";
 import { skipVehicleHandoverEmail } from "./vehicleHandoverEmailGate.js";
+import { isToolsEmailAsset } from "./toolsAssetNotification.js";
 
 export const sendAssetResponseEmail = async ({ asset, actor, recipient, action, comment, assignedToType, assignedCompany, attachments = [] }) => {
     if (skipVehicleHandoverEmail(asset)) return false;
+    if (isToolsEmailAsset(asset)) return false;
     try {
         const { email: recipientEmail, isFallbackToReportee, employee: resolvedRecipient } =
             await resolveEmployeeEmailWithReporteeLoaded(recipient);

@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer';
 import { resolveFrontendBaseUrl } from './resolveFrontendBaseUrl.js';
 import { resolveEmployeeEmailTargets } from './resolveEmployeeEmail.js';
 import { normalizePdfAttachments } from './normalizeEmailAttachments.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 /**
  * Notifies the L&D requester (asset owner or asset controller) when the other party
@@ -17,6 +18,7 @@ export const sendAssetLossDamageDecisionEmail = async ({
     accessoryLabel = '',
     displayAction = 'Loss and Damage',
 }) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         const { to } = resolveEmployeeEmailTargets(recipient);
         if (!to) {

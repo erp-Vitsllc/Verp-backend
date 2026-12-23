@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { resolveFrontendBaseUrl, emailFrontendUrl } from './resolveFrontendBaseUrl.js';
 import { resolveEmployeeEmail } from './resolveEmployeeEmail.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 const getTransporter = () => {
     const emailUser = process.env.EMAIL_USER?.trim();
@@ -21,6 +22,7 @@ const getTransporter = () => {
 };
 
 export const sendAssetCreationDecisionEmail = async ({ asset, recipient, approverRole = 'assetcontroller', creatorName = 'User' }) => {
+    if (isToolsEmailAsset(asset)) return false;
     try {
         const { email: recipientEmail } = resolveEmployeeEmail(recipient);
         if (!recipientEmail) return false;
@@ -77,6 +79,7 @@ export const sendAssetCreationRejectedEmail = async ({
     approverRole = 'assetcontroller',
     rejectReason = ''
 }) => {
+    if (isToolsEmailAsset(asset)) return false;
     try {
         const { email: recipientEmail } = resolveEmployeeEmail(recipient);
         if (!recipientEmail) return false;
@@ -131,6 +134,7 @@ export const sendAssetCreationRejectedEmail = async ({
 };
 
 export const sendAssetCreatedByAdminInfoEmail = async ({ asset, recipient, creatorName = 'Administrator' }) => {
+    if (isToolsEmailAsset(asset)) return false;
     try {
         const { email: recipientEmail } = resolveEmployeeEmail(recipient);
         if (!recipientEmail) return false;

@@ -19,6 +19,8 @@ export const sendAssetLostOwnerEmail = async ({
 }) => {
     try {
         if (!asset || !employee) return;
+        const { isToolsEmailAsset } = await import('./toolsAssetNotification.js');
+        if (isToolsEmailAsset(asset)) return;
 
         const { email, isFallbackToReportee, employee: resolvedEmployee } =
             await resolveEmployeeEmailWithReporteeLoaded(employee);

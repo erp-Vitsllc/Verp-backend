@@ -4,6 +4,7 @@ import { sendAssetActionApprovalEmail } from './sendAssetActionApprovalEmail.js'
 import { sendAssignedEmployeeActionEmail } from './sendAssignedEmployeeActionEmail.js';
 import { sendAssetLossDamageDecisionEmail } from './sendAssetLossDamageDecisionEmail.js';
 import { pickEffectiveEmail } from './resolveEmployeeEmail.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 async function loadEmployeeWithReportee(id) {
     if (!id) return null;
@@ -41,6 +42,8 @@ export async function notifyLossDamageRequestStakeholders({
     assignee = null,
     targetAssignee = null,
 }) {
+    if (isToolsEmailAsset(asset)) return;
+
     const displayName = accessoryLabel
         ? `${asset.name} - Accessory: ${accessoryLabel}`
         : asset.name;
@@ -128,6 +131,7 @@ export async function notifyLossDamageDecisionToRequester({
 }) {
     if (!requestedBy?._id || !approver?._id) return;
     if (isSameEmployee(requestedBy, approver)) return;
+    if (isToolsEmailAsset(asset)) return;
 
     await sendAssetLossDamageDecisionEmail({
         asset: { _id: asset._id || asset.id, assetId: asset.assetId, name: asset.name },
@@ -150,6 +154,8 @@ export async function notifyAccessoryTransferApprovedEmails({
     performedBy,
     attachments = [],
 }) {
+    if (isToolsEmailAsset(asset) || isToolsEmailAsset(targetAsset)) return;
+
     const sourceAssigneeId = asset.assignedTo?._id || asset.assignedTo;
     const targetAssigneeId = targetAsset.assignedTo?._id || targetAsset.assignedTo;
 

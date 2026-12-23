@@ -19,6 +19,12 @@ import { generatePdf } from '../utils/generatePdf.js';
 import { sendAssetAssignmentEmail } from '../utils/sendAssetAssignmentEmail.js';
 import { isToolsAssetItem, sendToolsHandoverReportWhatsApp } from '../utils/sendToolsAssetWhatsAppReport.js';
 import {
+    buildToolsTransactionId,
+    isToolsEmailAsset,
+    notifyToolsAssetAction,
+    toolsAssetsOnly,
+} from '../utils/toolsAssetNotification.js';
+import {
     attachToolsAssignmentAck,
     buildToolsAssignmentAckRecord,
     captureToolsAssignmentPrior,
@@ -480,6 +486,47 @@ const validateFineTrackerFlowchart = async () => {
     return { ok: true, hrHOD, accountsHOD, managementHOD };
 };
 
+async function emitToolsAssetEmail({
+    req = null,
+    action,
+    status = 'Completed',
+    assets = [],
+    remarks = '',
+    attachments = [],
+    requester = null,
+    performedBy = null,
+    extra = '',
+    to = [],
+    cc = [],
+    requestNumber = '',
+} = {}) {
+    const rows = toolsAssetsOnly(Array.isArray(assets) ? assets : [assets].filter(Boolean));
+    if (!rows.length) return { sent: false, reason: 'not_tools' };
+    if (req?.skipToolsAssetEmail) return { sent: false, reason: 'deferred_bulk' };
+    const actor = performedBy || req?.user || null;
+    const stamp = rows
+        .map((row) => String(row.updatedAt || row.assignedDate || row._id || ''))
+        .sort()
+        .join(',');
+    const token = extra ? `${String(extra)}|${stamp}` : stamp;
+    const readableRequest =
+        requestNumber ||
+        (rows.length === 1 ? rows[0].assetId : `${rows.length} assets`);
+    return notifyToolsAssetAction({
+        transactionId: buildToolsTransactionId({ action, status, assets: rows, extra: token }),
+        action,
+        status,
+        assets: rows,
+        requester: requester || actor,
+        performedBy: actor,
+        remarks,
+        attachments,
+        to,
+        cc,
+        requestNumber: readableRequest,
+    });
+}
+
 const notifyAssignedEmployeeIfController = async (
     req,
     assetDoc,
@@ -541,14 +588,16 @@ const notifyAssignedEmployeeIfController = async (
                 } catch (e) {
                 }
             }
-            await sendAssignedEmployeeActionEmail({
-                asset: assetDoc,
-                employee: companyCoordinator,
-                action,
-                performedBy: req.user.employeeId || 'Asset Controller',
-                details: appendCompanyToDetails(details),
-                attachments: companyAtt || [],
-            });
+            if (!isToolsEmailAsset(assetDoc)) {
+                await sendAssignedEmployeeActionEmail({
+                    asset: assetDoc,
+                    employee: companyCoordinator,
+                    action,
+                    performedBy: req.user.employeeId || 'Asset Controller',
+                    details: appendCompanyToDetails(details),
+                    attachments: companyAtt || [],
+                });
+            }
 
             if (requestType) {
                 await DashboardAction.create({
@@ -592,14 +641,16 @@ const notifyAssignedEmployeeIfController = async (
                 req.user?.name ||
                 'Asset Controller';
 
-        await sendAssignedEmployeeActionEmail({
-            asset: assetDoc,
-            employee,
-            action,
-            performedBy: performedByDisplay,
-            details,
-            attachments: handoverAtt || [],
-        });
+        if (!isToolsEmailAsset(assetDoc)) {
+            await sendAssignedEmployeeActionEmail({
+                asset: assetDoc,
+                employee,
+                action,
+                performedBy: performedByDisplay,
+                details,
+                attachments: handoverAtt || [],
+            });
+        }
     } catch (e) {
     }
 };
@@ -651,18 +702,20 @@ const notifyEmployeesGroupedControllerBulkDirect = async (req, employeeSnapshots
             } catch (e) {
             }
             const firstSnap = employeeSnapshots.find((x) => x._id.toString() === ids[0]);
-            await sendAssignedEmployeeActionEmail({
-                asset:
-                    ids.length > 1
-                        ? { _id: ids[0], assetId: `${ids.length} assets`, name: actionSummary.bulkName }
-                        : { _id: ids[0], assetId: firstSnap?.assetId, name: firstSnap?.name },
-                employee,
-                action: actionSummary.actionLabel,
-                performedBy: req.user.employeeId || 'Asset Controller',
-                details: actionSummary.detailsText,
-                attachments: pdf,
-                customIntro: actionSummary.customIntro
-            });
+            if (!isToolsEmailAsset(firstSnap)) {
+                await sendAssignedEmployeeActionEmail({
+                    asset:
+                        ids.length > 1
+                            ? { _id: ids[0], assetId: `${ids.length} assets`, name: actionSummary.bulkName }
+                            : { _id: ids[0], assetId: firstSnap?.assetId, name: firstSnap?.name },
+                    employee,
+                    action: actionSummary.actionLabel,
+                    performedBy: req.user.employeeId || 'Asset Controller',
+                    details: actionSummary.detailsText,
+                    attachments: pdf,
+                    customIntro: actionSummary.customIntro
+                });
+            }
         }
     } catch (e) {
     }
@@ -3772,6 +3825,14 @@ export const handleOnServiceAction = async (req, res) => {
         }
 
         await notifyAssignedEmployeeIfController(req, item, 'Edit Asset', 'Asset service status updated by Asset Controller.');
+        await emitToolsAssetEmail({
+            req,
+            action: `Service ${action}`,
+            status: item.status || 'Updated',
+            assets: [item],
+            remarks: action === 'Extend' ? `Service extended. ${reason}` : `Service ${action} completed.`,
+            extra: String(item.updatedAt || item._id),
+        });
         await updateAssetTypeCounts(item.typeId);
 
         res.status(200).json({
@@ -3928,6 +3989,19 @@ export const bulkHandleOnServiceAction = async (req, res) => {
             } catch (err) {
                 results.failed.push({ id: item._id, message: err.message });
             }
+        }
+
+        try {
+            const successRows = items.filter((row) => results.success.some((id) => String(id) === String(row._id)));
+            await emitToolsAssetEmail({
+                req,
+                action: `Bulk Service ${action}`,
+                status: 'Completed',
+                assets: successRows,
+                remarks: `Bulk service ${action} processed for ${successRows.length} asset(s).`,
+                extra: results.success.map(String).sort().join(','),
+            });
+        } catch (toolsMailErr) {
         }
 
         res.status(200).json({
@@ -4110,6 +4184,14 @@ export const handleOnLeaveAction = async (req, res) => {
         }
 
         await notifyAssignedEmployeeIfController(req, item, 'Edit Asset', 'Asset details were edited by Asset Controller.');
+        await emitToolsAssetEmail({
+            req,
+            action: `Leave ${action}`,
+            status: item.status || 'Updated',
+            assets: [item],
+            remarks: `On leave ${action} completed.`,
+            extra: String(item.updatedAt || item._id),
+        });
         await updateAssetTypeCounts(item.typeId);
 
         res.status(200).json({
@@ -4293,6 +4375,19 @@ export const bulkHandleOnLeaveAction = async (req, res) => {
             for (const ownerId of ownersToRefreshOnDuty) {
                 await refreshStaleOwnerOnDutyDashboardForOwner(ownerId).catch(() => null);
             }
+        }
+
+        try {
+            const successRows = items.filter((row) => results.success.some((id) => String(id) === String(row._id)));
+            await emitToolsAssetEmail({
+                req,
+                action: `Bulk Leave ${action}`,
+                status: 'Completed',
+                assets: successRows,
+                remarks: `Bulk leave ${action} processed for ${successRows.length} asset(s).`,
+                extra: results.success.map(String).sort().join(','),
+            });
+        } catch (toolsMailErr) {
         }
 
         res.status(200).json({
@@ -4554,6 +4649,16 @@ export const createAssetItem = async (req, res) => {
                 creatorName: requesterDisplayName,
                 attachments: creationAttachments
             });
+            await emitToolsAssetEmail({
+                req,
+                action: 'Asset Creation',
+                status: 'Pending Approval',
+                assets: [newItem],
+                remarks: `Asset creation requested by ${requesterDisplayName}.`,
+                attachments: creationAttachments,
+                to: [assetController],
+                extra: String(newItem._id),
+            });
         }
 
         const isJwtAdmin = isJwtSystemSuperUser(req.user);
@@ -4564,6 +4669,15 @@ export const createAssetItem = async (req, res) => {
                     asset: newItem,
                     recipient: assetController,
                     creatorName: requesterDisplayName,
+                });
+                await emitToolsAssetEmail({
+                    req,
+                    action: 'Asset Created',
+                    status: 'Unassigned',
+                    assets: [newItem],
+                    remarks: `Asset created by ${requesterDisplayName}.`,
+                    to: [assetController],
+                    extra: String(newItem._id),
                 });
             } catch (adminInfoErr) {
             }
@@ -4624,6 +4738,17 @@ async function runPostAssetCreationApprovalWork(req, work) {
             approverRole: work.approverRole,
         });
     }
+
+    await emitToolsAssetEmail({
+        req,
+        action: 'Asset Creation',
+        status: work.actionNorm === 'Approve' ? 'Approved' : 'Rejected',
+        assets: [item],
+        remarks: work.actionNorm === 'Approve'
+            ? 'Asset creation approved.'
+            : (work.rejectReason || 'Asset creation rejected.'),
+        extra: `${item._id}-${work.actionNorm}`,
+    });
 
     if (work.actionNorm === 'Approve' && work.createdBy) {
         try {
@@ -4982,6 +5107,22 @@ export const bulkRespondToAssetCreation = async (req, res) => {
                     ? 'Bulk creation: assets returned to draft.'
                     : 'Bulk creation not approved. Creators were notified to edit and resubmit.';
 
+        try {
+            const processedIds = [...approvedIds, ...rejectedIds, ...returnedToDraftIds];
+            if (processedIds.length) {
+                const toolsRows = await AssetItem.find({ _id: { $in: processedIds } }).lean();
+                await emitToolsAssetEmail({
+                    req,
+                    action: 'Bulk Asset Creation',
+                    status: bulkActionNorm === 'Approve' ? 'Approved' : 'Rejected',
+                    assets: toolsRows,
+                    remarks: message,
+                    extra: processedIds.slice().sort().join(','),
+                });
+            }
+        } catch (toolsMailErr) {
+        }
+
         res.status(200).json({
             message,
             approvedCount: approvedIds.length,
@@ -5229,7 +5370,15 @@ export const updateAssetItem = async (req, res) => {
 
         await item.save();
         void syncZeroAssetValueNotification(item).catch(() => null);
-        await notifyAssignedEmployeeIfController(req, item, 'Return Asset', 'Asset return was processed by Asset Controller.');
+        await notifyAssignedEmployeeIfController(req, item, 'Asset Details Updated', 'Asset details were updated by Asset Controller.');
+        await emitToolsAssetEmail({
+            req,
+            action: 'Asset Details Updated',
+            status: item.status || 'Updated',
+            assets: [item],
+            remarks: 'Asset details were updated.',
+            extra: String(item.updatedAt || item._id),
+        });
 
         // Create history log
         try {
@@ -7812,6 +7961,7 @@ export const assignAssetItem = async (req, res) => {
                             assigneeEmployee: employeeToAssign,
                             assignerEmployee: assigner,
                             attachments: assignAttachments,
+                            assets: [itemForEmail || item],
                             assetSummaryLines: [
                                 `${itemForEmail?.assetId || item.assetId} — ${itemForEmail?.name || item.name}`,
                             ],
@@ -7846,7 +7996,7 @@ export const assignAssetItem = async (req, res) => {
                         const fresh = await AssetItem.findById(item._id)
                             .populate('typeId', 'name')
                             .populate('assignedTo', 'firstName lastName employeeId companyEmail');
-                        if (fresh) await openToolsForceAssignForController(fresh).catch(() => null);
+                        if (fresh) await openToolsForceAssignForController(fresh, null, { sendEmail: false }).catch(() => null);
                     }
 
                     if (fleetVehicle && fleetHandoverHistoryId) {
@@ -7887,6 +8037,18 @@ export const assignAssetItem = async (req, res) => {
                     await AssetHistory.findByIdAndUpdate(pdfHistoryId, {
                         file: assignmentHistoryPdfKey,
                     }).catch(() => null);
+                }
+
+                if (!fleetVehicle && isToolsAssetItem(itemForEmail || item)) {
+                    await emitToolsAssetEmail({
+                        req,
+                        action: isReassignment ? 'Reassign Asset' : 'Assign Asset',
+                        status: item.acceptanceStatus === 'Accepted' ? 'Assigned' : 'Pending Acceptance',
+                        assets: [itemForEmail || item],
+                        remarks: assignmentReason || (isReassignment ? 'Asset reassigned.' : 'Asset assigned.'),
+                        attachments: assignAttachments,
+                        extra: String(assignmentHistoryRecordId || item.assignedDate || item._id),
+                    });
                 }
             } catch (postAssignErr) {
                 console.error('Post-assignment notifications failed:', postAssignErr);
@@ -8299,6 +8461,7 @@ export const bulkAssignAssetItems = async (req, res) => {
                             isBulk: true,
                             assetCount: assetIds.length,
                             assetSummaryLines,
+                            assets: assetsForEmail,
                         });
                     }
                 } else {
@@ -8323,7 +8486,7 @@ export const bulkAssignAssetItems = async (req, res) => {
                         const fresh = await AssetItem.findById(row._id)
                             .populate('typeId', 'name')
                             .populate('assignedTo', 'firstName lastName employeeId companyEmail');
-                        if (fresh) await openToolsForceAssignForController(fresh).catch(() => null);
+                        if (fresh) await openToolsForceAssignForController(fresh, null, { sendEmail: false }).catch(() => null);
                     }
                 }
             }
@@ -8334,12 +8497,145 @@ export const bulkAssignAssetItems = async (req, res) => {
             );
         }
 
+        try {
+            const toolsRows = await AssetItem.find({ _id: { $in: assetIds } }).lean();
+            await emitToolsAssetEmail({
+                req,
+                action: req.toolsBulkActionLabel || 'Bulk Assign',
+                status: autoAcceptOnAssign ? 'Assigned' : 'Pending Acceptance',
+                assets: toolsRows,
+                remarks: `${toolsRows.length} asset(s) assigned.`,
+                attachments: bulkAssignmentAttachments,
+                extra: String(bulkAssignmentGroupId),
+            });
+        } catch (toolsMailErr) {
+            console.error('[bulkAssignAssetItems] Tools notification failed:', toolsMailErr?.message || toolsMailErr);
+        }
+
         res.status(200).json({
             message: `${assetIds.length} assets assigned successfully`,
             bulkAssignmentGroupId: bulkAssignmentGroupId.toString()
         });
     } catch (error) {
         res.status(500).json({ message: 'Server Error' });
+    }
+};
+
+// @desc    Bulk reassign selected assets in one transaction and one email
+// @route   PUT /api/AssetItem/bulk/reassign
+// @access  Private
+export const bulkReassignAssetItems = async (req, res) => {
+    try {
+        const items = Array.isArray(req.body?.items) ? req.body.items : [];
+        if (!items.length) {
+            return res.status(400).json({ message: 'Please provide at least one asset to reassign.' });
+        }
+
+        const results = [];
+        for (const row of items) {
+            const assetId = row?.assetId || row?._id;
+            const assignedTo = row?.assignedTo;
+            if (!assetId || !assignedTo) {
+                results.push({ id: assetId || null, ok: false, message: 'Missing asset or assignee' });
+                continue;
+            }
+            const captured = { statusCode: 200, body: null };
+            const fakeRes = {
+                status(code) {
+                    captured.statusCode = code;
+                    return this;
+                },
+                json(body) {
+                    captured.body = body;
+                    return body;
+                },
+            };
+            const fakeReq = Object.assign(Object.create(req), req, {
+                params: { ...(req.params || {}), id: String(assetId) },
+                body: {
+                    assignedTo,
+                    assignedToType: row.assignedToType || 'Employee',
+                    assignmentType: row.assignmentType || 'Permanent',
+                    assignedDays: row.assignmentType === 'Temporary' ? row.assignedDays : undefined,
+                    assignmentReason: row.assignmentReason || req.body?.assignmentReason || '',
+                    assetPhoto: row.assetPhoto,
+                },
+                skipToolsAssetEmail: true,
+            });
+            await assignAssetItem(fakeReq, fakeRes);
+            if (captured.statusCode >= 400) {
+                results.push({
+                    id: assetId,
+                    ok: false,
+                    message: captured.body?.message || 'Reassign failed',
+                });
+            } else {
+                results.push({ id: assetId, ok: true });
+            }
+        }
+
+        const successIds = results.filter((row) => row.ok).map((row) => row.id).filter(Boolean);
+        if (successIds.length) {
+            const rows = await AssetItem.find({ _id: { $in: successIds } }).lean();
+            let bulkReassignAttachments = [];
+            try {
+                const assigner = req.user?.employeeObjectId
+                    ? await EmployeeBasic.findById(req.user.employeeObjectId)
+                        .select('firstName lastName employeeId signature department')
+                        .lean()
+                    : null;
+                const firstAssigneeId = rows[0]?.assignedTo;
+                const firstAssignee = firstAssigneeId
+                    ? await EmployeeBasic.findById(firstAssigneeId._id || firstAssigneeId)
+                        .select('firstName lastName employeeId department primaryReportee')
+                        .populate('primaryReportee', 'firstName lastName employeeId')
+                        .lean()
+                    : null;
+                bulkReassignAttachments = await buildAssignmentHandoverEmailAttachments(
+                    req,
+                    successIds.map(String),
+                    {
+                        assigner,
+                        assignee: firstAssignee,
+                        assigneeName: firstAssignee
+                            ? `${firstAssignee.firstName || ''} ${firstAssignee.lastName || ''}`.trim()
+                            : 'Employee',
+                        employeeCode: firstAssignee?.employeeId || '—',
+                        department: (firstAssignee?.department && String(firstAssignee.department).trim()) || '—',
+                        hodName: firstAssignee?.primaryReportee
+                            ? `${firstAssignee.primaryReportee.firstName || ''} ${firstAssignee.primaryReportee.lastName || ''}`.trim()
+                            : '—',
+                        filenameBase: 'bulk-reassign-handover',
+                    },
+                );
+            } catch (pdfErr) {
+                bulkReassignAttachments = [];
+            }
+            await emitToolsAssetEmail({
+                req,
+                action: 'Bulk Reassign',
+                status: 'Completed',
+                assets: rows,
+                remarks: `Bulk reassign processed for ${rows.length} asset(s).`,
+                attachments: bulkReassignAttachments,
+                extra: successIds.map(String).sort().join(','),
+            });
+        }
+
+        const failed = results.filter((row) => !row.ok);
+        if (!successIds.length) {
+            return res.status(400).json({
+                message: failed[0]?.message || 'No assets were reassigned.',
+                results,
+            });
+        }
+
+        return res.status(200).json({
+            message: `Reassigned ${successIds.length} asset(s)${failed.length ? `, ${failed.length} failed` : ''}.`,
+            results,
+        });
+    } catch (error) {
+        return res.status(500).json({ message: error?.message || 'Server Error' });
     }
 };
 
@@ -8608,6 +8904,21 @@ export const bulkAssignAssetItemsToCompany = async (req, res) => {
                 '[bulkAssignAssetItemsToCompany] Failed to send assignment email:',
                 emailErr?.message || emailErr,
             );
+        }
+
+        try {
+            const toolsRows = await AssetItem.find({ _id: { $in: assetIds } }).lean();
+            await emitToolsAssetEmail({
+                req,
+                action: 'Bulk Assign',
+                status: 'Pending Acceptance',
+                assets: toolsRows,
+                remarks: `${toolsRows.length} asset(s) assigned to ${companyName}.`,
+                attachments: bulkAssignmentAttachments,
+                extra: String(bulkAssignmentGroupId),
+            });
+        } catch (toolsMailErr) {
+            console.error('[bulkAssignAssetItemsToCompany] Tools notification failed:', toolsMailErr?.message || toolsMailErr);
         }
 
         res.status(200).json({
@@ -10068,6 +10379,16 @@ export const respondToAssignment = async (req, res) => {
             currentUser,
             'Auto-closed: assignment response recorded.',
         ).catch(() => null);
+        if (!fleetVehicleRespond) {
+            await emitToolsAssetEmail({
+                req,
+                action: action === 'Reject' ? 'Assignment Rejected' : 'Assignment Accepted',
+                status: action === 'Reject' ? 'Rejected' : 'Accepted',
+                assets: [item],
+                remarks: comments || `Assignment ${action === 'Reject' ? 'rejected' : 'accepted'}.`,
+                extra: `${item._id}-${action}`,
+            }).catch(() => null);
+        }
         res.status(200).json(payload);
     } catch (error) {
         res.status(500).json({ message: 'Server Error' });
@@ -10282,6 +10603,19 @@ export const bulkRespondToAssignment = async (req, res) => {
                 console.error(`bulkRespondToAssignment item ${item?.assetId || item?._id}:`, err);
                 results.failed.push({ id: item.assetId, message: err.message || 'Failed to process this asset' });
             }
+        }
+
+        try {
+            const successItems = items.filter((row) => results.success.includes(row.assetId));
+            await emitToolsAssetEmail({
+                req,
+                action: action === 'Reject' ? 'Bulk Assignment Rejected' : 'Bulk Assignment Accepted',
+                status: action === 'Reject' ? 'Rejected' : 'Accepted',
+                assets: successItems,
+                remarks: comments || `Bulk assignment ${String(action).toLowerCase()}ed.`,
+                extra: successItems.map((row) => String(row._id)).sort().join(','),
+            });
+        } catch (toolsMailErr) {
         }
 
         res.status(200).json({
@@ -11470,6 +11804,40 @@ export const respondBulkAssignmentGroup = async (req, res) => {
             }).catch(() => null);
         });
 
+        try {
+            const responded = await AssetItem.find({ _id: { $in: [...accepted, ...rejected] } }).lean();
+            let responseAttachments = [];
+            const toolsAcceptedJobs = (acceptedPdfJobs || []).filter((job) => job.isTools);
+            if (toolsAcceptedJobs.length) {
+                try {
+                    const combined = await generateBulkAssignmentHandoverPdf(
+                        req,
+                        toolsAcceptedJobs.map((job) => job.assetMongoId),
+                        toolsAcceptedJobs[0].handoverPdfCtx,
+                    );
+                    if (combined?.length) {
+                        responseAttachments = [{
+                            filename: `tools-handover-bulk-${gid}.pdf`,
+                            content: combined,
+                            contentType: 'application/pdf',
+                        }];
+                    }
+                } catch (pdfErr) {
+                    responseAttachments = [];
+                }
+            }
+            await emitToolsAssetEmail({
+                req,
+                action: 'Bulk Assignment Response',
+                status: rejected.length && !accepted.length ? 'Rejected' : 'Accepted',
+                assets: responded,
+                remarks: `Accepted ${accepted.length}, declined ${rejected.length}.`,
+                attachments: responseAttachments,
+                extra: `${gid}|${[...accepted, ...rejected].map(String).sort().join(',')}`,
+            });
+        } catch (toolsMailErr) {
+        }
+
         return res.status(200).json({
             message:
                 remainingPending > 0
@@ -11805,6 +12173,15 @@ export const returnAssetItem = async (req, res) => {
                         item.pendingActionDetails?.reason || '',
                         singleReturnAttachments
                     );
+                    await emitToolsAssetEmail({
+                        req,
+                        action: 'Return Asset',
+                        status: 'Pending Approval',
+                        assets: [item],
+                        remarks: item.pendingActionDetails?.reason || 'Return requested.',
+                        attachments: singleReturnAttachments,
+                        extra: String(item.pendingActionDetails?.requestedAt || item._id),
+                    });
                 } catch (e) {
                     // non-fatal
                 }
@@ -11923,6 +12300,15 @@ export const returnAssetItem = async (req, res) => {
                     `Bulk return for ${bulkAssets.length} asset(s). ${reason}`,
                     bulkReturnAttachments
                 );
+                await emitToolsAssetEmail({
+                    req,
+                    action: 'Return Asset',
+                    status: 'Pending Approval',
+                    assets: bulkAssets,
+                    remarks: `Bulk return for ${bulkAssets.length} asset(s). ${reason}`,
+                    attachments: bulkReturnAttachments,
+                    extra: bulkAssetIdsOrdered.slice().sort().join(','),
+                });
             } catch (e) {
                 // non-fatal
             }
@@ -12033,6 +12419,14 @@ export const returnAssetItem = async (req, res) => {
                 reason,
                 [],
             ).catch(() => null);
+            await emitToolsAssetEmail({
+                req,
+                action: 'Return Asset',
+                status: 'Pending Approval',
+                assets: bulkDocs,
+                remarks: reason,
+                extra: bulkAssetIdsOrdered.slice().sort().join(','),
+            });
 
             const targetLabel = ownerResolved.delegatedFromOwner ? 'primary reportee' : 'assigned employee';
             return res.status(200).json({
@@ -12315,6 +12709,15 @@ export const returnAssetItem = async (req, res) => {
 
         await updateAssetTypeCounts(item.typeId);
 
+        await emitToolsAssetEmail({
+            req,
+            action: reassignTo ? 'Reassign Asset' : 'Return Asset',
+            status: item.status || 'Completed',
+            assets: [item],
+            remarks: reassignTo ? 'Asset reassigned from return flow.' : 'Asset returned to store.',
+            extra: String(item.updatedAt || item._id),
+        });
+
         res.status(200).json(item);
 
     } catch (error) {
@@ -12575,6 +12978,17 @@ export const updateAssetStatus = async (req, res) => {
                 }
             }
         } catch (emailErr) {
+        }
+
+        if (status === 'Service' || status === 'Live' || status === 'Unassigned') {
+            await emitToolsAssetEmail({
+                req,
+                action: status === 'Service' ? 'Send to Service' : status === 'Live' ? 'Service Completed' : 'Unassign Asset',
+                status: item.status || status,
+                assets: [item],
+                remarks: description || note || serviceReport || `Asset status updated to ${status}.`,
+                extra: String(item.updatedAt || item._id),
+            }).catch(() => null);
         }
 
         let historyDetails = null;
@@ -14171,6 +14585,14 @@ export const addAssetDocument = async (req, res) => {
                 'Service',
                 `Service "${serviceTypeSafe}" was added by Asset Controller.`
             );
+            await emitToolsAssetEmail({
+                req,
+                action: 'Service Document',
+                status: 'Updated',
+                assets: [asset],
+                remarks: `Service "${serviceTypeSafe}" was added.`,
+                extra: `${asset._id}-service-doc`,
+            });
         }
 
         // Log to history
@@ -16184,6 +16606,14 @@ export const transferAsset = async (req, res) => {
         });
 
         await notifyAssignedEmployeeIfController(req, asset, 'Transfer Asset', `Transfer request was initiated by Asset Controller to employee ${toEmployeeId}.`);
+        await emitToolsAssetEmail({
+            req,
+            action: 'Transfer Asset',
+            status: 'Pending Approval',
+            assets: [asset],
+            remarks: `Transfer request initiated to employee ${toEmployeeId}.`,
+            extra: String(asset._id),
+        });
 
         res.status(200).json({
             message: 'Transfer request sent for approval',
@@ -16330,6 +16760,15 @@ export const transferAssigneeAsset = async (req, res) => {
             newAssignee,
             initiator,
             attachments: handoverPdf,
+        });
+        await emitToolsAssetEmail({
+            req,
+            action: 'Transfer Asset',
+            status: 'Pending Acceptance',
+            assets: [itemForEmail || item],
+            remarks: `Transfer requested to ${newAssignee.firstName || ''} ${newAssignee.lastName || ''}`.trim(),
+            attachments: handoverPdf,
+            extra: String(item._id),
         });
 
         const subjectName = `${newAssignee.firstName || ''} ${newAssignee.lastName || ''}`.trim();
@@ -16478,6 +16917,15 @@ export const transferAssetAccessory = async (req, res) => {
             comments: `Accessory "${accessory.name}" received from asset ${sourceAsset.assetId} `
         });
 
+        await emitToolsAssetEmail({
+            req,
+            action: 'Transfer Accessory',
+            status: 'Completed',
+            assets: [sourceAsset, targetAsset],
+            remarks: `Accessory "${accessory.name}" transferred to ${targetAsset.assetId}.`,
+            extra: `${sourceAsset._id}-${targetAsset._id}-${accessory.accessoryId || accessory._id}`,
+        });
+
         res.status(200).json({ message: 'Accessory transfered successfully', sourceAsset, targetAsset });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
@@ -16535,6 +16983,15 @@ export const manageAccessoryStatus = async (req, res) => {
             await removeAccessoryFromHistorySnapshots(asset._id, accessory._id || accessory.accessoryId);
         }
 
+        await emitToolsAssetEmail({
+            req,
+            action: `${status} Accessory`,
+            status: 'Completed',
+            assets: [asset],
+            remarks: `Accessory "${accessory.name}" marked as ${status}.`,
+            extra: `${asset._id}-${accessory.accessoryId || accessory._id}-${status}`,
+        });
+
         res.status(200).json({ message: `Accessory marked as ${status} `, asset });
     } catch (error) {
         res.status(500).json({ message: 'Internal server error' });
@@ -16542,7 +16999,8 @@ export const manageAccessoryStatus = async (req, res) => {
 };
 
 // Helper to send EOL notification emails dynamically using nodemailer
-const sendEolEmail = async ({ toEmployee, ccEmployees = [], subject, bodyHtml, requesterName = "Asset Management" }) => {
+const sendEolEmail = async ({ toEmployee, ccEmployees = [], subject, bodyHtml, requesterName = "Asset Management", asset = null }) => {
+    if (asset && isToolsEmailAsset(asset)) return;
     try {
         const { resolveEmployeeEmailTargets } = await import('../utils/resolveEmployeeEmail.js');
         const nodemailer = (await import('nodemailer')).default;
@@ -16906,6 +17364,15 @@ export const requestAssetAction = async (req, res) => {
                 reason,
                 attachments: requestAttachments,
             });
+            await emitToolsAssetEmail({
+                req,
+                action: pendingActionType,
+                status: 'Pending Approval',
+                assets: [asset],
+                remarks: reason || '',
+                attachments: requestAttachments,
+                extra: String(asset.pendingActionDetails?.requestedAt || asset._id),
+            });
         } else {
             await sendAssetActionApprovalEmail(
                 asset,
@@ -16915,6 +17382,15 @@ export const requestAssetAction = async (req, res) => {
                 reason,
                 requestAttachments,
             );
+            await emitToolsAssetEmail({
+                req,
+                action: pendingActionType,
+                status: 'Pending Approval',
+                assets: [asset],
+                remarks: reason || '',
+                attachments: requestAttachments,
+                extra: String(asset.pendingActionDetails?.requestedAt || asset._id),
+            });
         }
 
         let approverLabel = 'Asset Controller';
@@ -17247,6 +17723,15 @@ export const bulkRequestAssetAction = async (req, res) => {
                     `Bulk ${actionType} request for ${assets.length} asset(s). Reason: ${reason || 'N/A'}`,
                     bulkActionAttachments
                 );
+                await emitToolsAssetEmail({
+                    req,
+                    action: actionType,
+                    status: 'Pending Approval',
+                    assets,
+                    remarks: `Bulk ${actionType} request for ${assets.length} asset(s). Reason: ${reason || 'N/A'}`,
+                    attachments: bulkActionAttachments,
+                    extra: assets.map((row) => String(row._id)).sort().join(','),
+                });
             } catch (emailErr) {
             }
         }
@@ -17544,6 +18029,7 @@ export const handleAssetActionApproval = async (req, res) => {
                     });
 
                     await sendEolEmail({
+                        asset,
                         toEmployee: hrHOD,
                         ccEmployees: [assetControllerHOD, assetOwnerEmp],
                         subject: `End of Life Approval Required: ${asset.assetId}`,
@@ -17562,6 +18048,15 @@ export const handleAssetActionApproval = async (req, res) => {
                         performedBy: req.user.employeeObjectId || req.user._id,
                         comments: `Asset Controller approved End of Life. Routed to HR HOD. Comment: ${comment || 'N/A'}`,
                         date: new Date()
+                    });
+
+                    await emitToolsAssetEmail({
+                        req,
+                        action: 'End of Life',
+                        status: 'Pending HR Approval',
+                        assets: [asset],
+                        remarks: comment || 'Asset Controller approved End of Life. Routed to HR.',
+                        extra: `${asset._id}-pending_hr`,
                     });
 
                     return res.status(200).json({
@@ -17593,6 +18088,7 @@ export const handleAssetActionApproval = async (req, res) => {
                     });
 
                     await sendEolEmail({
+                        asset,
                         toEmployee: managementHOD,
                         ccEmployees: [hrHOD, assetControllerHOD, assetOwnerEmp],
                         subject: `End of Life Approval Required: ${asset.assetId}`,
@@ -17611,6 +18107,15 @@ export const handleAssetActionApproval = async (req, res) => {
                         performedBy: req.user.employeeObjectId || req.user._id,
                         comments: `HR approved End of Life. Routed to Management. Comment: ${comment || 'N/A'}`,
                         date: new Date()
+                    });
+
+                    await emitToolsAssetEmail({
+                        req,
+                        action: 'End of Life',
+                        status: 'Pending Management Approval',
+                        assets: [asset],
+                        remarks: comment || 'HR approved End of Life. Routed to Management.',
+                        extra: `${asset._id}-pending_management`,
                     });
 
                     return res.status(200).json({
@@ -17639,6 +18144,7 @@ export const handleAssetActionApproval = async (req, res) => {
                     if (assetOwnerEmp) ccList.push(assetOwnerEmp);
 
                     await sendEolEmail({
+                        asset,
                         toEmployee: assetControllerHOD,
                         ccEmployees: ccList.filter(e => e?._id?.toString() !== assetControllerHOD?._id?.toString()),
                         subject: `End of Life Request Approved: ${asset.assetId}`,
@@ -17656,6 +18162,15 @@ export const handleAssetActionApproval = async (req, res) => {
                         performedBy: req.user.employeeObjectId || req.user._id,
                         comments: `Management approved End of Life. Status changed to ${finalStatus === 'Lost' ? 'Loss and damage' : 'End of Life'}. Comment: ${comment || 'N/A'}`,
                         date: new Date()
+                    });
+
+                    await emitToolsAssetEmail({
+                        req,
+                        action: 'End of Life',
+                        status: 'Approved',
+                        assets: [asset],
+                        remarks: comment || 'Management approved End of Life.',
+                        extra: `${asset._id}-finalized`,
                     });
 
                     return res.status(200).json({
@@ -17727,6 +18242,7 @@ export const handleAssetActionApproval = async (req, res) => {
 
                 if (emailTo) {
                     await sendEolEmail({
+                        asset,
                         toEmployee: emailTo,
                         ccEmployees: emailCc,
                         subject: `End of Life Request REJECTED: ${asset.assetId}`,
@@ -17745,6 +18261,15 @@ export const handleAssetActionApproval = async (req, res) => {
                     performedBy: req.user.employeeObjectId || req.user._id,
                     comments: `End of Life request rejected by ${rejectionBy}. Status reverted to ${asset.status}. Reason: ${comment || 'N/A'}`,
                     date: new Date()
+                });
+
+                await emitToolsAssetEmail({
+                    req,
+                    action: 'End of Life',
+                    status: 'Rejected',
+                    assets: [asset],
+                    remarks: comment || `End of Life request rejected by ${rejectionBy}.`,
+                    extra: `${asset._id}-rejected`,
                 });
 
                 return res.status(200).json({
@@ -18331,7 +18856,8 @@ export const handleAssetActionApproval = async (req, res) => {
                                     subjectLine: `Bulk ${actionType} — ${processedForEmp.length} processed, ${rejectedForEmp.length} unchanged`,
                                     introHtml: `<p>Your bulk <strong>${actLabel}</strong> request was reviewed by the Asset Controller.</p>
                                     <p><strong>${processedForEmp.length}</strong> asset(s) were updated. <strong>${rejectedForEmp.length}</strong> asset(s) were not changed and remain assigned to you.</p>`,
-                                    attachments: att
+                                    attachments: att,
+                                    assets: [...processedForEmp, ...rejectedForEmp],
                                 });
                             }
 
@@ -18609,6 +19135,15 @@ export const handleAssetActionApproval = async (req, res) => {
 
                 void emailTransferRequester(true, comment || '');
 
+                await emitToolsAssetEmail({
+                    req,
+                    action: actionType,
+                    status: 'Approved',
+                    assets: processedAssets.length ? processedAssets : [asset],
+                    remarks: comment || bulkMessage,
+                    extra: (processedAssets.length ? processedAssets : [asset]).map((row) => String(row._id)).sort().join(','),
+                });
+
                 return res.status(200).json({
                     message: bulkMessage,
                     asset: refreshedAsset,
@@ -18678,6 +19213,14 @@ export const handleAssetActionApproval = async (req, res) => {
                 }
 
                 void emailLossDamageRequester(true, comment || 'Company coordinator approved; pending Asset Controller fine details.');
+                await emitToolsAssetEmail({
+                    req,
+                    action: 'Loss and Damage',
+                    status: 'Pending Asset Controller',
+                    assets: [asset],
+                    remarks: comment || 'Company coordinator approved. Asset Controller fine details required.',
+                    extra: `${asset._id}-company-approved`,
+                });
 
                 return res.status(200).json({
                     message:
@@ -18848,6 +19391,14 @@ export const handleAssetActionApproval = async (req, res) => {
                         }
 
                         await notifyAssignedEmployeeIfController(req, asset, actionType, `${actionType} was approved by Asset Controller. Fine ${uniqueFineId} is ${fineModel.fineStatus}.`);
+                        await emitToolsAssetEmail({
+                            req,
+                            action: actionType,
+                            status: 'Approved',
+                            assets: [asset],
+                            remarks: `${actionType} was approved by Asset Controller. Fine ${uniqueFineId} is ${fineModel.fineStatus}.`,
+                            extra: String(uniqueFineId),
+                        });
                         return res.status(200).json({
                             message: `Approved by Asset Controller. Fine created (${uniqueFineId}) with status ${fineModel.fineStatus}.`,
                             asset,
@@ -18938,6 +19489,15 @@ export const handleAssetActionApproval = async (req, res) => {
 
                 void emailTransferRequester(false, comment || '');
 
+                await emitToolsAssetEmail({
+                    req,
+                    action: actionType,
+                    status: 'Rejected',
+                    assets: orderedIds.map((rid) => byId.get(rid)).filter(Boolean),
+                    remarks: comment || `${actionType} request was rejected by authority.`,
+                    extra: orderedIds.slice().sort().join(','),
+                });
+
                 return res.status(200).json({
                     message: `Bulk ${actionType} request rejected`,
                     asset,
@@ -18999,6 +19559,14 @@ export const handleAssetActionApproval = async (req, res) => {
 
         await asset.save();
         await notifyAssignedEmployeeIfController(req, asset, actionType, approve ? `${actionType} was approved by authority.` : `${actionType} request was rejected by authority.`);
+        await emitToolsAssetEmail({
+            req,
+            action: actionType,
+            status: approve ? 'Approved' : 'Rejected',
+            assets: [asset],
+            remarks: comment || (approve ? `${actionType} was approved by authority.` : `${actionType} request was rejected by authority.`),
+            extra: String(asset.updatedAt || asset._id),
+        });
         const successMessage = approve
             ? (actionType === 'Return Asset'
                 ? 'Return request approved. Asset is now Unassigned.'
@@ -19085,6 +19653,14 @@ export const finalizeAssetAction = async (req, res) => {
         }
 
         await asset.save();
+        await emitToolsAssetEmail({
+            req,
+            action: actionType,
+            status: approve ? 'Finalized' : 'Declined',
+            assets: [asset],
+            remarks: comment || (approve ? `${actionType} finalized.` : `${actionType} declined.`),
+            extra: `${asset._id}-finalize-${approve ? 'yes' : 'no'}`,
+        });
         res.status(200).json({
             message: approve
                 ? actionType === 'Loss and Damage'
@@ -19286,6 +19862,14 @@ export const requestAccessoryAction = async (req, res) => {
             });
             await removeAccessoryFromHistorySnapshots(asset._id, accToMove._id || accToMove.accessoryId);
             await notifyAssignedEmployeeIfController(req, asset, 'Unattach Accessory', `Accessory "${accToMove.name}" was directly detached by Asset Controller/Admin.`);
+            await emitToolsAssetEmail({
+                req,
+                action: 'Unattach Accessory',
+                status: 'Completed',
+                assets: [asset],
+                remarks: `Accessory "${accToMove.name}" was directly detached.`,
+                extra: `${asset._id}-${accToMove.accessoryId || accToMove._id}`,
+            });
 
             return res.status(200).json({
                 message: `Accessory "${accToMove.name}" detached and returned to catalog.`,
@@ -19439,6 +20023,15 @@ export const requestAccessoryAction = async (req, res) => {
             }
         } catch (emailErr) {
         }
+
+        await emitToolsAssetEmail({
+            req,
+            action: emailActionLabel,
+            status: 'Pending Approval',
+            assets: [asset],
+            remarks: reason || `Accessory "${accessory.name}" ${actionType} requested.`,
+            extra: `${asset._id}-${accessory.accessoryId || accessory._id}-${actionType}`,
+        });
 
         res.status(200).json({
             message: `"${actionType}" request for accessory "${accessory.name}" sent to Asset Controller for approval.`,
@@ -19691,6 +20284,14 @@ export const respondAccessoryAction = async (req, res) => {
                 }
 
                 void emailAccessoryDecisionToRequester(true, comment || '');
+                await emitToolsAssetEmail({
+                    req,
+                    action: 'Transfer Accessory',
+                    status: 'Approved',
+                    assets: [asset, targetAsset],
+                    remarks: comment || `Accessory transferred to ${targetAsset.assetId}.`,
+                    extra: `${asset._id}-${targetAsset._id}-${accToMove.accessoryId || accToMove._id}`,
+                });
 
                 return res.status(200).json({ message: `Transfer approved and finalized by Asset Controller. Accessory assigned to ${targetAsset.assetId}.`, asset });
             }
@@ -19839,6 +20440,14 @@ export const respondAccessoryAction = async (req, res) => {
                 }
 
                 await notifyAssignedEmployeeIfController(req, asset, 'Unattach Accessory', `Accessory "${accToMove.name}" was detached and added to the accessories catalog.`);
+                await emitToolsAssetEmail({
+                    req,
+                    action: 'Unattach Accessory',
+                    status: 'Approved',
+                    assets: [asset],
+                    remarks: `Accessory "${accToMove.name}" was detached and returned to catalog.`,
+                    extra: `${asset._id}-${accToMove.accessoryId || accToMove._id}`,
+                });
 
                 return res.status(200).json({
                     message: `Accessory "${accToMove.name}" detached and returned to the accessories catalog.`,
@@ -19942,6 +20551,15 @@ export const respondAccessoryAction = async (req, res) => {
                     }
                 } catch (e) {
                 }
+
+                await emitToolsAssetEmail({
+                    req,
+                    action: 'Add Accessory',
+                    status: 'Approved',
+                    assets: [asset],
+                    remarks: `Accessory "${accessory.name}" was added.`,
+                    extra: `${asset._id}-${accessory.accessoryId || accessory._id}`,
+                });
 
                 return res.status(200).json({
                     message: `Accessory "${accessory.name}" added successfully.`,
@@ -20215,6 +20833,14 @@ export const respondAccessoryAction = async (req, res) => {
                         } catch (syncErr) {
                         }
                         await notifyAssignedEmployeeIfController(req, asset, 'Loss and Damage Accessory', `Accessory "${accToDetach.name}" loss and damage was approved by Asset Controller. Fine ${uniqueFineId} is ${fineModel.fineStatus}.`);
+                        await emitToolsAssetEmail({
+                            req,
+                            action: 'Loss and Damage Accessory',
+                            status: 'Approved',
+                            assets: [asset],
+                            remarks: `Accessory "${accToDetach.name}" loss and damage was approved. Fine ${uniqueFineId}.`,
+                            extra: String(uniqueFineId),
+                        });
 
                         void emailAccessoryDecisionToRequester(true, comment || '');
 
@@ -20257,6 +20883,14 @@ export const respondAccessoryAction = async (req, res) => {
                 asset.markModified('accessories');
                 await asset.save();
                 await notifyAssignedEmployeeIfController(req, asset, 'End of Life Accessory', `Accessory "${accName}" was marked End of Life by Asset Controller.`);
+                await emitToolsAssetEmail({
+                    req,
+                    action: 'End of Life Accessory',
+                    status: 'Approved',
+                    assets: [asset],
+                    remarks: `Accessory "${accName}" was marked End of Life.`,
+                    extra: `${asset._id}-${accCode}`,
+                });
 
                 // Sync History (remove from previous handover docs/snapshots)
                 await removeAccessoryFromHistorySnapshots(asset._id, accessory._id || accessory.accessoryId);
@@ -20291,6 +20925,14 @@ export const respondAccessoryAction = async (req, res) => {
                     asset.markModified('accessories');
                     await asset.save();
                     await notifyAssignedEmployeeIfController(req, asset, 'End of Life Accessory', `Accessory "${accName}" was marked End of Life by authority.`);
+                    await emitToolsAssetEmail({
+                        req,
+                        action: 'End of Life Accessory',
+                        status: 'Approved',
+                        assets: [asset],
+                        remarks: `Accessory "${accName}" was marked End of Life.`,
+                        extra: `${asset._id}-${accCode}`,
+                    });
                     return res.status(200).json({ message: `Accessory "${accName}" marked as End of Life.`, asset });
                 }
             }
@@ -20384,6 +21026,15 @@ export const respondAccessoryAction = async (req, res) => {
                 } catch (e) {
                 }
 
+                await emitToolsAssetEmail({
+                    req,
+                    action: 'Add Accessory',
+                    status: 'Rejected',
+                    assets: [asset],
+                    remarks: comment || 'Accessory addition was rejected.',
+                    extra: `${asset._id}-${accName}-rejected`,
+                });
+
                 return res.status(200).json({
                     message: `Accessory addition rejected and removed.`,
                     asset
@@ -20451,6 +21102,14 @@ export const respondAccessoryAction = async (req, res) => {
         asset.markModified('accessories');
         await asset.save();
         await notifyAssignedEmployeeIfController(req, asset, `${pendingAction} Accessory`, approve ? `Accessory action "${pendingAction}" was approved.` : `Accessory action "${pendingAction}" was rejected.`);
+        await emitToolsAssetEmail({
+            req,
+            action: `${pendingAction} Accessory`,
+            status: approve ? 'Approved' : 'Rejected',
+            assets: [asset],
+            remarks: comment || `Accessory action "${pendingAction}" ${approve ? 'approved' : 'rejected'}.`,
+            extra: `${asset._id}-${pendingAction}-${approve ? 'approved' : 'rejected'}`,
+        });
 
         res.status(200).json({
             message: approve ? `Action approved and finalized.` : `Action rejected`,
@@ -20678,6 +21337,16 @@ export const submitDraftForCreationApproval = async (req, res) => {
             recipient: creationApprover,
             creatorName: requesterDisplayName,
             attachments: creationAttachments
+        });
+        await emitToolsAssetEmail({
+            req,
+            action: 'Asset Creation',
+            status: 'Pending Approval',
+            assets: [item],
+            remarks: `Asset creation requested by ${requesterDisplayName}.`,
+            attachments: creationAttachments,
+            to: [creationApprover],
+            extra: String(item._id),
         });
 
         await AssetHistory.create({

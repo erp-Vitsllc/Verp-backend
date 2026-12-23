@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { resolveFrontendBaseUrl, emailFrontendUrl } from './resolveFrontendBaseUrl.js';
 import { resolveEmployeeEmail } from './resolveEmployeeEmail.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 const getTransporter = () => {
     const emailUser = process.env.EMAIL_USER || process.env.VERP_EMAIL || process.env.GMAIL_USER;
@@ -42,6 +43,7 @@ export const sendTemporaryAssignmentReminderEmail = async ({
     endDate,
     daysLeft
 }) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         const transporter = getTransporter();
         if (!transporter) return;
@@ -117,6 +119,7 @@ export const sendTemporaryAssignmentExpiredEmail = async ({
     hrHOD,
     endDate
 }) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         const transporter = getTransporter();
         if (!transporter) return;

@@ -137,7 +137,7 @@ async function deliverToolsPdf({
     if (!pdfBuffer?.length) return { sent: false, reason: 'no_pdf', channel: 'none' };
 
     const companyEmail = String(emp.companyEmail || '').trim();
-    if (companyEmail) {
+    if (companyEmail && eventKey !== TOOLS_HANDOVER_REPORT_EVENT) {
         const mailed = await sendPdfToCompanyEmail({
             eventKey,
             employee: emp,
@@ -152,6 +152,9 @@ async function deliverToolsPdf({
             reason: mailed.reason || (mailed.sent ? 'email' : 'email_failed'),
             channel: 'email',
         };
+    }
+    if (companyEmail && eventKey === TOOLS_HANDOVER_REPORT_EVENT) {
+        return { sent: false, reason: 'handover_email_consolidated', channel: 'email' };
     }
 
     return sendToolsWhatsAppPdf({

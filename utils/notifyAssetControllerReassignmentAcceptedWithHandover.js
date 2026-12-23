@@ -5,6 +5,7 @@ import { resolveEmployeeEmail } from './resolveEmployeeEmail.js';
 import { buildAcceptedAssetHandoverAttachments } from './buildAssignmentHandoverEmailAttachments.js';
 import { normalizePdfAttachments } from './normalizeEmailAttachments.js';
 import { skipVehicleHandoverEmail } from './vehicleHandoverEmailGate.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 /**
  * Emails the Asset Controller (flowchart HOD) with the updated asset handover PDF
@@ -35,6 +36,7 @@ export async function notifyAssetControllerReassignmentAcceptedWithHandover(req,
             .populate('typeId', 'name')
             .lean();
         if (skipVehicleHandoverEmail(asset)) return;
+        if (isToolsEmailAsset(asset)) return;
         const displayId = asset?.assetId || String(assetMongoId);
         const displayName = asset?.name || 'Asset';
 

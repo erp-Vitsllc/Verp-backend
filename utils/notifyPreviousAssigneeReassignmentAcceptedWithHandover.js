@@ -6,6 +6,7 @@ import { buildAcceptedAssetHandoverAttachments } from './buildAssignmentHandover
 import { normalizePdfAttachments } from './normalizeEmailAttachments.js';
 import { resolveEmployeeEmail } from './resolveEmployeeEmail.js';
 import { skipVehicleHandoverEmail } from './vehicleHandoverEmailGate.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 async function resolvePreviousAssigneeFromHistory(assetMongoId) {
     const rows = await AssetHistory.find({ assetId: assetMongoId, action: 'Assigned' })
@@ -46,6 +47,7 @@ export async function notifyPreviousAssigneeReassignmentAcceptedWithHandover(req
 
         if (!current) return;
         if (skipVehicleHandoverEmail(current)) return;
+        if (isToolsEmailAsset(current)) return;
 
         const nowId = current.assignedTo?._id?.toString?.() || (current.assignedTo && String(current.assignedTo));
         const prevId =

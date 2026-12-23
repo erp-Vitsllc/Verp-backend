@@ -15,7 +15,10 @@ export async function sendAssetControllerDirectAssignmentRecordEmail({
     isBulk = false,
     assetCount = 1,
     assetSummaryLines = [],
+    assets = [],
 }) {
+    const { toolsAssetsOnly } = await import('./toolsAssetNotification.js');
+    if (toolsAssetsOnly(assets).length) return false;
     try {
         const { email: recipientEmail, employee: resolvedAc } =
             await resolveEmployeeEmailWithReporteeLoaded(assetControllerEmployee);

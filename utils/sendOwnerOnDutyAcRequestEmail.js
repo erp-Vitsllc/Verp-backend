@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { resolveFrontendBaseUrl } from './resolveFrontendBaseUrl.js';
 import { resolveEmployeeEmailTargets } from './resolveEmployeeEmail.js';
+import { toolsAssetsOnly } from './toolsAssetNotification.js';
 
 /** Owner requested on-duty — notify Asset Controller for approval. */
 export const sendOwnerOnDutyAcRequestEmail = async ({
@@ -9,6 +10,7 @@ export const sendOwnerOnDutyAcRequestEmail = async ({
     parkingAssets = [],
     reviewUrl,
 }) => {
+    if (toolsAssetsOnly(parkingAssets).length) return;
     try {
         const { to, cc } = resolveEmployeeEmailTargets(assetController);
         if (!to) {

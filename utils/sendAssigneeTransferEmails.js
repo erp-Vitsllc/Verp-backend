@@ -5,6 +5,7 @@ import { getDepartmentHOD } from './getDepartmentHOD.js';
 import { sendAssetAssignmentEmail } from './sendAssetAssignmentEmail.js';
 import { buildAssignmentHandoverEmailAttachments, hodDisplayFromEmployee } from './buildAssignmentHandoverEmailAttachments.js';
 import { normalizePdfAttachments } from './normalizeEmailAttachments.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 function buildTransporter() {
     const emailUser = process.env.EMAIL_USER || process.env.VERP_EMAIL || process.env.GMAIL_USER;
@@ -48,6 +49,7 @@ export async function sendAssigneeTransferRequestEmails({
     attachments = [],
 }) {
     if (!asset || !newAssignee) return { sent: 0 };
+    if (isToolsEmailAsset(asset)) return { sent: 0 };
 
     const att = normalizePdfAttachments(attachments);
     const recipients = [];
@@ -103,6 +105,7 @@ export async function sendAssigneeTransferResultEmails({
     comment = '',
     attachments = [],
 }) {
+    if (isToolsEmailAsset(asset)) return;
     const transporter = buildTransporter();
     if (!transporter) return;
 

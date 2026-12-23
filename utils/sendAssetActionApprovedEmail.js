@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer';
 import { resolveFrontendBaseUrl, emailFrontendUrl } from './resolveFrontendBaseUrl.js';
 import { resolveEmployeeEmail, resolveEmployeeEmailTargets } from './resolveEmployeeEmail.js';
 import { normalizePdfAttachments } from './normalizeEmailAttachments.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 /**
  * Sends an email to the Employee and their Reporting Authority after an Asset Action (Leave/End of Life) is approved.
@@ -23,6 +24,7 @@ function approvedOutcomeDescription(actionType, asset) {
 }
 
 export const sendAssetActionApprovedEmail = async (asset, actionType, employee, reportee, approver, attachments = []) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         if (!employee) return;
 
@@ -135,6 +137,11 @@ export const sendAssetActionApprovedEmail = async (asset, actionType, employee, 
  * @param {Object} approver - The Asset Controller who approved it
  */
 export const sendAssetBulkActionApprovedEmail = async (assets, actionType, employee, reportee, approver, attachments = []) => {
+    {
+        const rows = Array.isArray(assets) ? assets.filter(Boolean) : [];
+        const toolsRows = rows.filter((row) => isToolsEmailAsset(row));
+        if (toolsRows.length && toolsRows.length === rows.length) return;
+    }
     try {
         if (!employee || !assets?.length) return;
 

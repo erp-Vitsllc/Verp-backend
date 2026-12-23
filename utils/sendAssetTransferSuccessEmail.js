@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer';
 import { resolveFrontendBaseUrl, emailFrontendUrl } from './resolveFrontendBaseUrl.js';
 import { resolveEmployeeEmail } from './resolveEmployeeEmail.js';
 import { normalizePdfAttachments } from './normalizeEmailAttachments.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 /**
  * Sends success email to Asset Controller after approving a transfer (Leave/End of Life)
@@ -12,6 +13,7 @@ import { normalizePdfAttachments } from './normalizeEmailAttachments.js';
  * @param {Object} assignedUser - The assigned user (if exists)
  */
 export const sendAssetTransferSuccessEmail = async (asset, actionType, assetController, assignedUser, attachments = []) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         const att = normalizePdfAttachments(attachments);
 

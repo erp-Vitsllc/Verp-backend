@@ -3,6 +3,12 @@ import AssetItem from '../models/AssetItem.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
 import { sendAssetAssignmentEmail } from './sendAssetAssignmentEmail.js';
 import { buildAssignmentHandoverEmailAttachments } from './buildAssignmentHandoverEmailAttachments.js';
+import {
+    buildToolsTransactionId,
+    isToolsEmailAsset,
+    notifyToolsAssetAction,
+    toolsAssetsOnly,
+} from './toolsAssetNotification.js';
 
 /**
  * HR / responsibility handover: same bulk-assignment handover PDF + transfer emails to
@@ -55,6 +61,29 @@ export async function notifyAssetHandoverTransferEmails({
             : assetForEmail
               ? [assetForEmail]
               : [];
+    const toolsRows = toolsAssetsOnly(assetsForTable);
+    const fleetRows = assetsForTable.filter((row) => row && !isToolsEmailAsset(row));
+    if (toolsRows.length) {
+        await notifyToolsAssetAction({
+            transactionId: buildToolsTransactionId({
+                action: 'Asset Transfer',
+                status: 'Pending Acceptance',
+                assets: toolsRows,
+                extra: ids.slice().sort().join(','),
+            }),
+            action: 'Asset Transfer',
+            status: 'Pending Acceptance',
+            assets: toolsRows,
+            requester: assignerEmployee,
+            performedBy: assignerEmployee,
+            remarks: 'Responsibility handover.',
+            attachments,
+            to: [assigneeEmployee, assignerEmployee].filter(Boolean),
+        }).catch(() => null);
+    }
+    if (!fleetRows.length) {
+        return { sent: toolsRows.length ? 1 : 0, attachments };
+    }
 
     const assignee = assigneeEmployee;
     const recipients = [];
@@ -86,16 +115,16 @@ export async function notifyAssetHandoverTransferEmails({
     if (assignerEmployee) pushRecipient(assignerEmployee, 'sender');
 
     let sent = 0;
-    const count = assetCount || assetsForTable.length || 1;
+    const count = fleetRows.length || assetCount || 1;
 
     for (const { emp, role } of recipients) {
         try {
             const ok = await sendAssetAssignmentEmail({
-                asset: assetForEmail || asset,
-                assets: isBulk ? assetsForTable : [],
+                asset: fleetRows[0] || assetForEmail || asset,
+                assets: fleetRows.length > 1 ? fleetRows : [],
                 employee: assignee,
                 recipient: emp,
-                isBulk: isBulk && count > 1,
+                isBulk: fleetRows.length > 1,
                 assetCount: count,
                 attachments,
                 notificationContext: 'transfer',

@@ -177,16 +177,21 @@ async function emailAssetController(controller, asset, assignee) {
         <p>You can force assign this asset now. You do not need to wait.</p>
         <p><a href="${link}">Open the asset</a></p>
     `;
-    const result = await sendErpEmail({
-        transporter: transport.transporter,
-        from: `"VeRP Notifications" <${transport.emailUser}>`,
-        to: [to],
-        subject,
-        html,
-        dedupeKey: `tools-ack-escalation:${asset._id}`,
-        module: 'Asset',
-        emailType: TOOLS_ACK_ESCALATION_TYPE,
-        recordId: String(asset._id),
+    const { notifyToolsAssetAction, buildToolsTransactionId } = await import('./toolsAssetNotification.js');
+    const result = await notifyToolsAssetAction({
+        transactionId: buildToolsTransactionId({
+            action: 'Assignment Acknowledgement Escalation',
+            status: 'Pending',
+            assets: [asset],
+            extra: String(asset._id),
+        }),
+        action: 'Assignment Acknowledgement Escalation',
+        status: 'Pending',
+        assets: [asset],
+        requester: assignee,
+        performedBy: controller,
+        remarks: `${person} has not responded. The asset can be force assigned or returned.`,
+        to: [controller],
     });
     return result?.sent === true || result?.reason === 'duplicate';
 }
@@ -288,17 +293,21 @@ export async function notifyForceAssignedEmployee(asset) {
     if (companyEmail) {
         const transport = mailer();
         if (!transport) return { channel: 'email', sent: false, reason: 'email_not_configured' };
-        const result = await sendErpEmail({
-            transporter: transport.transporter,
-            from: `"VeRP Notifications" <${transport.emailUser}>`,
-            to: [companyEmail],
-            subject: `${assetName} is assigned to you`,
-            html: `<p>${text}</p>`,
-            text,
-            dedupeKey: `tools-force-assign:${asset._id}:${assignee?._id || assignee?.employeeId || ''}`,
-            module: 'Asset',
-            emailType: 'Asset Force Assign',
-            recordId: String(asset._id),
+        const { notifyToolsAssetAction, buildToolsTransactionId } = await import('./toolsAssetNotification.js');
+        const result = await notifyToolsAssetAction({
+            transactionId: buildToolsTransactionId({
+                action: 'Force Assign',
+                status: 'Assigned',
+                assets: [asset],
+                extra: String(assignee?._id || assignee?.employeeId || ''),
+            }),
+            action: 'Force Assign',
+            status: 'Assigned',
+            assets: [asset],
+            requester: assignee,
+            performedBy: { name: 'Asset Controller' },
+            remarks: text,
+            to: [assignee],
         });
         return { channel: 'email', sent: result?.sent !== false, reason: result?.reason || '' };
     }
@@ -435,6 +444,25 @@ export async function revertPendingToolsAssignment({ assetId, actorEmployeeId })
     await closeToolsAssignmentEscalation(item._id, actorEmployeeId, 'Assignment returned to previous status');
     await closeCompletedAssignmentNotificationsForAssets([item._id], actorEmployeeId).catch(() => null);
 
+    try {
+        const { notifyToolsAssetAction, buildToolsTransactionId } = await import('./toolsAssetNotification.js');
+        await notifyToolsAssetAction({
+            transactionId: buildToolsTransactionId({
+                action: 'Assignment Returned',
+                status: item.status || 'Returned',
+                assets: [item],
+                extra: String(item.updatedAt || item._id),
+            }),
+            action: 'Assignment Returned',
+            status: item.status || 'Returned',
+            assets: [item],
+            performedBy: { name: 'Asset Controller' },
+            remarks: `Assignment returned to ${item.status}.`,
+        });
+    } catch (error) {
+        console.error('[ToolsAckEscalation] Return notice failed:', error?.message || error);
+    }
+
     return {
         status: 200,
         message: `Assignment returned to ${item.status}.`,
@@ -460,7 +488,7 @@ async function ensureAckRecord(item, requestedAt) {
     item.markModified('pendingActionDetails');
 }
 
-export async function openToolsForceAssignForController(item, controller = null) {
+export async function openToolsForceAssignForController(item, controller = null, { sendEmail = true } = {}) {
     if (!isToolsEmployeeAckPending(item)) return;
     const requestedAt = (await resolveRequestedAt(item)) || new Date();
     await ensureAckRecord(item, requestedAt);
@@ -480,13 +508,17 @@ export async function openToolsForceAssignForController(item, controller = null)
     if (alreadyNotified) return;
 
     let emailed = false;
-    try {
-        emailed = await emailAssetController(assetController, item, item.assignedTo);
-    } catch (error) {
-        console.error(
-            `[ToolsAckEscalation] Email failed for ${item.assetId || item._id}:`,
-            error?.message || error,
-        );
+    if (sendEmail) {
+        try {
+            emailed = await emailAssetController(assetController, item, item.assignedTo);
+        } catch (error) {
+            console.error(
+                `[ToolsAckEscalation] Email failed for ${item.assetId || item._id}:`,
+                error?.message || error,
+            );
+        }
+    } else {
+        emailed = true;
     }
     const hasCompanyEmail = !!String(assetController?.companyEmail || '').trim();
     if (emailed || !hasCompanyEmail) {
@@ -550,9 +582,30 @@ export async function processToolsAssignmentAckEscalation() {
             return;
         }
 
+        const newlyDue = [];
         for (const item of candidates) {
             if (!isToolsEmployeeAckPending(item)) continue;
-            await openToolsForceAssignForController(item, controller);
+            const already = !!item.pendingActionDetails?.toolsAssignmentAck?.escalationNotifiedAt;
+            await openToolsForceAssignForController(item, controller, { sendEmail: false });
+            if (!already) newlyDue.push(item);
+        }
+        if (newlyDue.length) {
+            const { notifyToolsAssetAction, buildToolsTransactionId } = await import('./toolsAssetNotification.js');
+            const dayKey = new Date().toISOString().slice(0, 10);
+            await notifyToolsAssetAction({
+                transactionId: buildToolsTransactionId({
+                    action: 'Assignment Acknowledgement Escalation',
+                    status: 'Pending',
+                    assets: newlyDue,
+                    extra: dayKey,
+                }),
+                action: 'Assignment Acknowledgement Escalation',
+                status: 'Pending',
+                assets: newlyDue,
+                performedBy: controller,
+                remarks: 'These assignments have not been acknowledged. They can be force assigned or returned.',
+                to: [controller],
+            }).catch(() => null);
         }
     } catch (error) {
         console.error('[ToolsAckEscalation] Non-fatal error:', error?.message || error);

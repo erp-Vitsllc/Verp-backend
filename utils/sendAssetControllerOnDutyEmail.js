@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer';
 import { resolveFrontendBaseUrl } from './resolveFrontendBaseUrl.js';
 import { employeeDisplayName, getFallbackEmailNote } from './resolveEmployeeEmail.js';
 import { isEmployeeActiveForNotifications } from './applyEmployeeLeftUserStatus.js';
+import { toolsAssetsOnly } from './toolsAssetNotification.js';
 
 function companyEmailOf(emp) {
     const v = String(emp?.companyEmail || '').trim();
@@ -29,6 +30,7 @@ export const sendAssetControllerOnDutyEmail = async ({
     parkingAssets = [],
     approver,
 }) => {
+    if (toolsAssetsOnly(parkingAssets).length) return;
     try {
         const { email: to, isFallbackToReportee } = resolveSingleCompanyEmail(owner);
         if (!to) {

@@ -12,6 +12,7 @@ import {
 } from '../utils/sendAdminDeletionNotificationEmails.js';
 import { awaitAdminDeletionArchive } from '../utils/adminDeletionArchiveRun.js';
 import { generateVegaAccessoryCatalogId, syncAllAccessoryInstancesForAsset } from '../utils/syncAssetAccessoryCatalog.js';
+import { buildToolsTransactionId, notifyToolsAssetAction } from '../utils/toolsAssetNotification.js';
 
 const generateAccessoryCatalogId = generateVegaAccessoryCatalogId;
 
@@ -385,6 +386,22 @@ export const requestAttachAccessoryCatalog = async (req, res) => {
                 'Catalog accessory attach request pending approval.',
                 catAttachPdf
             );
+            await notifyToolsAssetAction({
+                transactionId: buildToolsTransactionId({
+                    action: 'Attach Accessory',
+                    status: 'Pending Approval',
+                    assets: [targetDoc],
+                    extra: `${targetDoc._id}-${catalog.accessoryCatalogId || catalog._id}`,
+                }),
+                action: 'Attach Accessory',
+                status: 'Pending Approval',
+                assets: [targetDoc],
+                requester: req.user,
+                performedBy: req.user,
+                remarks: `Attach catalog accessory "${catalog.name}" to asset ${targetDoc.assetId}.`,
+                attachments: catAttachPdf,
+                to: [approver],
+            }).catch(() => null);
         } catch (emailErr) {
             console.error('[requestAttachAccessoryCatalog] Email send failed (non-fatal):', emailErr.message);
         }

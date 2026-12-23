@@ -3,6 +3,7 @@ import { resolveFrontendBaseUrl, emailFrontendUrl } from './resolveFrontendBaseU
 import { resolveEmployeeEmailTargets } from './resolveEmployeeEmail.js';
 import { normalizePdfAttachments } from './normalizeEmailAttachments.js';
 import { skipVehicleHandoverEmail } from './vehicleHandoverEmailGate.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 /**
  * Sends an email to the Reporting Authority requesting approval for Asset End of Life or Loss & Damage.
@@ -17,6 +18,7 @@ export const sendAssetActionApprovalEmail = async (asset, actionType, manager, r
     if (actionType === 'Reassign Asset' && skipVehicleHandoverEmail(asset)) {
         return;
     }
+    if (isToolsEmailAsset(asset)) return;
     try {
         const { to: managerEmail, cc: managerCc } = resolveEmployeeEmailTargets(manager);
         if (!managerEmail) {

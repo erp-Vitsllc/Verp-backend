@@ -12,6 +12,7 @@ import {
     isToolsAssetItem,
     sendToolsMonthlyReportWhatsApp,
 } from './sendToolsAssetWhatsAppReport.js';
+import { notifyToolsAssetAction, buildToolsTransactionId } from './toolsAssetNotification.js';
 
 function monthKeyFromParts(parts) {
     return `${parts.year}-${String(parts.month).padStart(2, '0')}`;
@@ -69,7 +70,7 @@ export async function processToolsMonthlyAssetReports(now = new Date()) {
         if (!assets.length) continue;
 
         const employee = await EmployeeBasic.findById(employeeMongoId)
-            .select('firstName lastName employeeId status profileStatus')
+            .select('firstName lastName employeeId companyEmail status profileStatus')
             .lean();
         if (!employee?.employeeId || !isEmployeeActiveForNotifications(employee)) {
             skipped += 1;
@@ -98,14 +99,37 @@ export async function processToolsMonthlyAssetReports(now = new Date()) {
             continue;
         }
 
-        const result = await sendToolsMonthlyReportWhatsApp({
-            employee,
-            pdfBuffer,
-            filename: `tools-monthly-report-${employee.employeeId}-${monthKey}.pdf`,
-            caption: `Tools monthly report (${monthLabel}) — ${assets.length} assigned asset${assets.length === 1 ? '' : 's'}. Reported by: ${reportedBy}`,
-            monthLabel,
-            reportedBy,
-        });
+        const filename = `tools-monthly-report-${employee.employeeId}-${monthKey}.pdf`;
+        const caption = `Tools monthly report (${monthLabel}) — ${assets.length} assigned asset${assets.length === 1 ? '' : 's'}. Reported by: ${reportedBy}`;
+        const companyEmail = String(employee.companyEmail || '').trim();
+        let result;
+        if (companyEmail) {
+            result = await notifyToolsAssetAction({
+                transactionId: buildToolsTransactionId({
+                    action: 'Tools Monthly Report',
+                    status: monthLabel,
+                    assets,
+                    extra: `${employee.employeeId}-${monthKey}`,
+                }),
+                action: 'Tools Monthly Report',
+                status: 'Sent',
+                assets,
+                requester: employee,
+                performedBy: { name: reportedBy },
+                remarks: caption,
+                to: [employee],
+                attachments: [{ filename, content: pdfBuffer, contentType: 'application/pdf' }],
+            });
+        } else {
+            result = await sendToolsMonthlyReportWhatsApp({
+                employee,
+                pdfBuffer,
+                filename,
+                caption,
+                monthLabel,
+                reportedBy,
+            });
+        }
 
         if (!result.sent) {
             skipped += 1;

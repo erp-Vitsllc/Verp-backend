@@ -6,6 +6,7 @@ import {
     hodDisplayFromEmployee,
 } from './buildAssignmentHandoverEmailAttachments.js';
 import { skipVehicleHandoverEmail } from './vehicleHandoverEmailGate.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 /**
  * Notify target assignee, asset controller, and transfer sender with the same handover PDF
@@ -25,6 +26,7 @@ export async function sendAssetTransferHandoverEmails({
 }) {
     if (!asset || !req) return { sent: 0, attachments: [] };
     if (skipVehicleHandoverEmail(asset)) return { sent: 0, attachments: [] };
+    if (isToolsEmailAsset(asset)) return { sent: 0, attachments: [] };
 
     const ids = [...new Set((assetIds || [asset._id]).map(String).filter(Boolean))];
     if (!ids.length) return { sent: 0, attachments: [] };

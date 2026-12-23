@@ -6,6 +6,7 @@ import {
     employeeDisplayName,
 } from './resolveEmployeeEmail.js';
 import { normalizePdfAttachments } from './normalizeEmailAttachments.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 export const sendAssignedEmployeeActionEmail = async ({
     asset,
@@ -18,6 +19,7 @@ export const sendAssignedEmployeeActionEmail = async ({
 }) => {
     try {
         if (!asset || !employee || !action) return;
+        if (isToolsEmailAsset(asset)) return;
 
         const att = normalizePdfAttachments(attachments);
 

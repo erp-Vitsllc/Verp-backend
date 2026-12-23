@@ -13,6 +13,7 @@ import {
 import { createAdminDeletionArchiveFromDeletion } from '../services/adminDeletionArchiveService.js';
 import { awaitAdminDeletionArchive } from './adminDeletionArchiveRun.js';
 import { resolveFrontendHostLabel, withFrontendPath } from './resolveFrontendBaseUrl.js';
+import { buildToolsTransactionId, isToolsEmailAsset, notifyToolsAssetAction } from './toolsAssetNotification.js';
 
 /** Super User (portal root) — not Flowchart Admin Officer. */
 export async function isReqUserAdmin(reqUser) {
@@ -197,6 +198,23 @@ export async function notifyAdminDeletedWholeAsset(req, asset) {
         deletedPayload: asset,
     });
 
+    if (isToolsEmailAsset(asset)) {
+        await notifyToolsAssetAction({
+            transactionId: buildToolsTransactionId({
+                action: 'Asset Deleted',
+                status: 'Deleted',
+                assets: [asset],
+                extra: String(asset._id || assetId),
+            }),
+            action: 'Asset Deleted',
+            status: 'Deleted',
+            assets: [asset],
+            performedBy: { name: performedBy },
+            remarks: `The asset ${assetId} (${assetName}) was permanently deleted by an administrator.`,
+        }).catch(() => null);
+        return;
+    }
+
     await emailAssetControllerHtml(subject, html, performedBy);
 
     await notifyAssignedPartyForAdminDeletion(req, asset, {
@@ -239,6 +257,10 @@ export async function notifyAdminRemovedAccessoriesFromAssignedAsset(req, asset,
                 <p><strong>Performed by:</strong> ${performedBy}</p>
             </div>
         </div>`;
+    if (isToolsEmailAsset(asset)) {
+        return;
+    }
+
     await emailAssetControllerHtml(subject, html, performedBy);
 
     const hasAssignee = asset.assignedTo || (asset.assignedToType === 'Company' && asset.assignedCompany);

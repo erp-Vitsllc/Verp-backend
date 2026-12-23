@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import { resolveEmployeeEmailTargets } from './resolveEmployeeEmail.js';
+import { toolsAssetsOnly } from './toolsAssetNotification.js';
 
 export const sendOwnerOnDutyResponseEmail = async ({
     assetController,
@@ -8,6 +9,7 @@ export const sendOwnerOnDutyResponseEmail = async ({
     declined = [],
     outcomeLabel,
 }) => {
+    if (toolsAssetsOnly([...(accepted || []), ...(declined || [])]).length) return;
     try {
         const { to, cc } = resolveEmployeeEmailTargets(assetController);
         if (!to) {

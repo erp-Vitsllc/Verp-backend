@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { resolveFrontendBaseUrl } from './resolveFrontendBaseUrl.js';
 import { resolveEmployeeEmailTargets } from './resolveEmployeeEmail.js';
+import { toolsAssetsOnly } from './toolsAssetNotification.js';
 
 export const sendOwnerOnDutyRequestEmail = async ({
     owner,
@@ -8,6 +9,7 @@ export const sendOwnerOnDutyRequestEmail = async ({
     parkingAssets = [],
     reviewUrl,
 }) => {
+    if (toolsAssetsOnly(parkingAssets).length) return;
     try {
         const { to, cc } = resolveEmployeeEmailTargets(owner);
         if (!to) {

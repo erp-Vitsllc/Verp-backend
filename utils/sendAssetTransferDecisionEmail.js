@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer';
 import { resolveFrontendBaseUrl } from './resolveFrontendBaseUrl.js';
 import { resolveEmployeeEmailTargets } from './resolveEmployeeEmail.js';
 import { normalizePdfAttachments } from './normalizeEmailAttachments.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 function outcomeText(actionType, asset, approved) {
     const original = asset?.pendingActionDetails?.originalActionType;
@@ -26,6 +27,7 @@ export const sendAssetTransferDecisionEmail = async ({
     reason = '',
     attachments = [],
 }) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         const { to } = resolveEmployeeEmailTargets(recipient);
         if (!to) {
@@ -121,6 +123,7 @@ export const sendLeaveEosTransferOwnerHodEmail = async ({
     reason = '',
     attachments = [],
 }) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         const hod = owner?.primaryReportee;
         if (!hod || typeof hod !== 'object' || !hod._id) return;

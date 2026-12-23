@@ -3,6 +3,7 @@ import { resolveFrontendBaseUrl, emailFrontendUrl } from './resolveFrontendBaseU
 import { resolveEmployeeEmailWithReporteeLoaded } from "./resolveEmployeeEmail.js";
 import { normalizePdfAttachments } from "./normalizeEmailAttachments.js";
 import { skipVehicleHandoverEmail } from "./vehicleHandoverEmailGate.js";
+import { isToolsEmailAsset } from "./toolsAssetNotification.js";
 
 /**
  * Sends email notification to the previous assignee when an asset is reassigned (at assign time).
@@ -18,6 +19,7 @@ export const sendAssetReassignmentEmail = async ({
     attachments = []
 }) => {
     if (skipVehicleHandoverEmail(asset)) return false;
+    if (isToolsEmailAsset(asset)) return;
     try {
         let recipientEmail = null;
         let recipientName = '';

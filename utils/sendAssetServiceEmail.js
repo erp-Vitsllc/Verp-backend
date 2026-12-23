@@ -1,6 +1,7 @@
 import nodemailer from "nodemailer";
 import { resolveFrontendBaseUrl, emailFrontendUrl } from './resolveFrontendBaseUrl.js';
 import { resolveEmployeeEmail } from "./resolveEmployeeEmail.js";
+import { isToolsEmailAsset } from "./toolsAssetNotification.js";
 
 /**
  * Sends email notifications for asset service events.
@@ -11,6 +12,7 @@ import { resolveEmployeeEmail } from "./resolveEmployeeEmail.js";
  * @param {Object} sender - The employee who initiated the action.
  */
 export const sendAssetServiceEmail = async ({ asset, recipient, type, details, sender }) => {
+    if (isToolsEmailAsset(asset)) return false;
     try {
         const { email: recipientEmail } = resolveEmployeeEmail(recipient);
         if (!recipientEmail) {

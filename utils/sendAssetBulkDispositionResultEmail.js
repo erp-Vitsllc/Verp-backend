@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { resolveEmployeeEmail } from './resolveEmployeeEmail.js';
 import { normalizePdfAttachments } from './normalizeEmailAttachments.js';
+import { toolsAssetsOnly } from './toolsAssetNotification.js';
 
 /**
  * Notifies assignee (and primary reportee when available) after a bulk Asset Controller decision:
@@ -12,8 +13,14 @@ export async function sendAssetBulkDispositionResultEmail({
     approverName = 'Asset Controller',
     subjectLine,
     introHtml,
-    attachments = []
+    attachments = [],
+    assets = [],
 }) {
+    {
+        const rows = Array.isArray(assets) ? assets.filter(Boolean) : [];
+        const toolsRows = toolsAssetsOnly(rows);
+        if (toolsRows.length && toolsRows.length === rows.length) return;
+    }
     try {
         if (!employee) return;
 

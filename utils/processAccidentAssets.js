@@ -1,5 +1,6 @@
 import AssetItem from '../models/AssetItem.js';
 import { sendAssetServiceEmail } from './sendAssetServiceEmail.js';
+import { isToolsEmailAsset, notifyToolsAssetAction, buildToolsTransactionId } from './toolsAssetNotification.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TEN_DAYS_MS = 10 * DAY_MS;
@@ -23,6 +24,8 @@ export const processAccidentAssets = async () => {
             accidentActiveUntil: { $ne: null }
         }).populate('assignedTo actionRequiredBy');
 
+        const toolsDue = [];
+
         for (const asset of accidentAssets) {
             const startedAt = asset.accidentStartedAt ? new Date(asset.accidentStartedAt) : null;
             const activeUntil = asset.accidentActiveUntil ? new Date(asset.accidentActiveUntil) : null;
@@ -43,26 +46,46 @@ export const processAccidentAssets = async () => {
                 !lastSent || (now.getTime() - lastSent.getTime()) >= TEN_DAYS_MS;
             if (!shouldSend) continue;
 
-            const recipients = uniqueById(
-                [asset.assignedTo, asset.actionRequiredBy].filter(Boolean)
-            );
-            if (recipients.length === 0) continue;
+            if (isToolsEmailAsset(asset)) {
+                toolsDue.push(asset);
+            } else {
+                const recipients = uniqueById(
+                    [asset.assignedTo, asset.actionRequiredBy].filter(Boolean)
+                );
+                if (recipients.length === 0) continue;
 
-            for (const recipient of recipients) {
-                await sendAssetServiceEmail({
-                    asset,
-                    recipient,
-                    type: 'Warning',
-                    details: {
-                        serviceDuration: 'Accident Active (max 60 days)',
-                        description: `Accident status is still active. Ends by ${activeUntil.toLocaleDateString()}.`
-                    },
-                    sender: { firstName: 'System', lastName: 'Automated' }
-                });
+                for (const recipient of recipients) {
+                    await sendAssetServiceEmail({
+                        asset,
+                        recipient,
+                        type: 'Warning',
+                        details: {
+                            serviceDuration: 'Accident Active (max 60 days)',
+                            description: `Accident status is still active. Ends by ${activeUntil.toLocaleDateString()}.`
+                        },
+                        sender: { firstName: 'System', lastName: 'Automated' }
+                    });
+                }
             }
 
             asset.accidentReminderLastSentAt = now;
             await asset.save();
+        }
+
+        if (toolsDue.length) {
+            await notifyToolsAssetAction({
+                transactionId: buildToolsTransactionId({
+                    action: 'Accident Reminder',
+                    status: 'Active',
+                    assets: toolsDue,
+                    extra: now.toISOString().slice(0, 10),
+                }),
+                action: 'Accident Reminder',
+                status: 'Active',
+                assets: toolsDue,
+                performedBy: { name: 'System' },
+                remarks: 'Accident status is still active.',
+            }).catch(() => null);
         }
     } catch (e) {
         console.error('[processAccidentAssets] Non-fatal:', e?.message || e);

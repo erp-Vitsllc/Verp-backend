@@ -3,6 +3,7 @@ import EmployeeBasic from '../models/EmployeeBasic.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
 import { resolveEmployeeEmail } from './resolveEmployeeEmail.js';
 import { normalizePdfAttachments } from './normalizeEmailAttachments.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 import {
     buildAssignmentHandoverEmailAttachments,
     buildFullySignedHandoverCtx,
@@ -65,6 +66,8 @@ export async function notifyBulkAssignmentResponseEmails(req, {
         const acceptedIds = [...new Set((acceptedMongoIds || []).map(String).filter(Boolean))];
         const rejectedIds = [...new Set((rejectedMongoIds || []).map(String).filter(Boolean))];
         if (!acceptedIds.length && !rejectedIds.length) return;
+        const sample = await (await import('../models/AssetItem.js')).default.findById(acceptedIds[0] || rejectedIds[0]).select('assetId plateNumber').lean().catch(() => null);
+        if (isToolsEmailAsset(sample)) return;
 
         const assigneeName = assigneeEmployee
             ? `${assigneeEmployee.firstName || ''} ${assigneeEmployee.lastName || ''}`.trim()

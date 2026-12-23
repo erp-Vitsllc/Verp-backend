@@ -1,6 +1,7 @@
 import nodemailer from "nodemailer";
 import { resolveFrontendBaseUrl, emailFrontendUrl } from './resolveFrontendBaseUrl.js';
 import { resolveEmployeeEmail } from "./resolveEmployeeEmail.js";
+import { isToolsEmailAsset } from "./toolsAssetNotification.js";
 
 export const sendParkingReassignAcceptedEmail = async ({
     asset,
@@ -8,6 +9,7 @@ export const sendParkingReassignAcceptedEmail = async ({
     newAssignee,
     assetController
 }) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         const resolved = resolveEmployeeEmail(oldAssignee || {});
         const recipientEmail = resolved.email;

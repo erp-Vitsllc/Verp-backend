@@ -2,8 +2,10 @@ import nodemailer from "nodemailer";
 import { resolveFrontendBaseUrl, emailFrontendUrl } from './resolveFrontendBaseUrl.js';
 import { resolveEmployeeEmail } from "./resolveEmployeeEmail.js";
 import { normalizePdfAttachments } from "./normalizeEmailAttachments.js";
+import { isToolsEmailAsset } from "./toolsAssetNotification.js";
 
 export const sendAssetCreationApprovalEmail = async ({ asset, recipient, creatorName, isBulk = false, assetCount = 1, bulkAssetIds = [], attachments = [] }) => {
+    if (isToolsEmailAsset(asset)) return;
     try {
         const { email: recipientEmail } = resolveEmployeeEmail(recipient);
         if (!recipientEmail) {

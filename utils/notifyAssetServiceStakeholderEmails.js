@@ -2,6 +2,7 @@ import { getDepartmentHOD } from './getDepartmentHOD.js';
 import { resolveAssetControllerEmployee } from './assetApprovalHelpers.js';
 import { sendAssetServiceEmail } from './sendAssetServiceEmail.js';
 import { resolveEmployeeEmail } from './resolveEmployeeEmail.js';
+import { isToolsEmailAsset } from './toolsAssetNotification.js';
 
 async function loadEmployeeWithReportee(id) {
     if (!id) return null;
@@ -57,6 +58,7 @@ export async function notifyAssetServiceStakeholderEmails({
     initiatorIsAssetController = false,
 }) {
     if (!asset || !type) return { sent: 0 };
+    if (isToolsEmailAsset(asset)) return { sent: 0 };
 
     const initiatorFull = initiator?._id
         ? (initiator.primaryReportee !== undefined

@@ -46,6 +46,12 @@ import {
     notifyAdminRemovedAccessoriesFromAssignedAsset,
     getAssetControllerNotificationEmail,
 } from '../utils/sendAdminDeletionNotificationEmails.js';
+import {
+    buildToolsTransactionId,
+    isToolsEmailAsset,
+    notifyToolsAssetAction,
+    toolsAssetsOnly,
+} from '../utils/toolsAssetNotification.js';
 import { awaitAdminDeletionArchive } from '../utils/adminDeletionArchiveRun.js';
 import {
     syncAllAccessoryInstancesForAsset,
@@ -640,6 +646,50 @@ export const createAssetType = async (req, res) => {
                     bulkAssetIds: createdObjectIds,
                     attachments: creationBulkAttachments
                 });
+                const toolsCreated = toolsAssetsOnly(createdAssets);
+                if (toolsCreated.length) {
+                    await notifyToolsAssetAction({
+                        transactionId: buildToolsTransactionId({
+                            action: 'Asset Creation',
+                            status: 'Pending Approval',
+                            assets: toolsCreated,
+                            extra: createdObjectIds.slice().sort().join(','),
+                        }),
+                        action: 'Asset Creation',
+                        status: 'Pending Approval',
+                        assets: toolsCreated,
+                        requester: { name: requesterDisplayName },
+                        performedBy: req.user,
+                        remarks: `Asset creation requested by ${requesterDisplayName}.`,
+                        attachments: creationBulkAttachments,
+                        to: [creationApprover],
+                    }).catch(() => null);
+                }
+            }
+
+            const toolsCreatedUnassigned = toolsAssetsOnly(createdAssets);
+            if (
+                toolsCreatedUnassigned.length &&
+                initialStatus === 'Unassigned' &&
+                (isJwtAdmin || isSysAdmin) &&
+                assetController?._id &&
+                !actionRequiredBy
+            ) {
+                await notifyToolsAssetAction({
+                    transactionId: buildToolsTransactionId({
+                        action: 'Asset Created',
+                        status: 'Unassigned',
+                        assets: toolsCreatedUnassigned,
+                        extra: toolsCreatedUnassigned.map((row) => String(row._id)).sort().join(','),
+                    }),
+                    action: 'Asset Created',
+                    status: 'Unassigned',
+                    assets: toolsCreatedUnassigned,
+                    requester: { name: requesterDisplayName },
+                    performedBy: req.user,
+                    remarks: `Asset created by ${requesterDisplayName}.`,
+                    to: [assetController],
+                }).catch(() => null);
             }
 
             // Prepare first asset for response
@@ -2265,6 +2315,23 @@ export const updateAssetItem = async (req, res) => {
         await asset.save();
         void syncZeroAssetValueNotification(asset).catch(() => null);
 
+        if (isToolsEmailAsset(asset)) {
+            await notifyToolsAssetAction({
+                transactionId: buildToolsTransactionId({
+                    action: 'Asset Details Updated',
+                    status: asset.status || 'Updated',
+                    assets: [asset],
+                    extra: String(asset.updatedAt || asset._id),
+                }),
+                action: 'Asset Details Updated',
+                status: asset.status || 'Updated',
+                assets: [asset],
+                requester: req.user,
+                performedBy: req.user,
+                remarks: 'Asset details were updated.',
+            }).catch(() => null);
+        }
+
         await asset.populate('typeId', 'name imagePreview');
         await asset.populate('categoryId', 'name imagePreview');
 
@@ -2505,6 +2572,22 @@ export const submitAssetForApproval = async (req, res) => {
                     creatorName: requesterDisplayName,
                     attachments: submitAttachments
                 });
+                await notifyToolsAssetAction({
+                    transactionId: buildToolsTransactionId({
+                        action: 'Asset Creation',
+                        status: 'Pending Approval',
+                        assets: [asset],
+                        extra: String(asset._id),
+                    }),
+                    action: 'Asset Creation',
+                    status: 'Pending Approval',
+                    assets: [asset],
+                    requester: { name: requesterDisplayName },
+                    performedBy: req.user,
+                    remarks: `Asset creation requested by ${requesterDisplayName}.`,
+                    attachments: submitAttachments,
+                    to: [assetController],
+                }).catch(() => null);
             } catch (err) {
             }
         }

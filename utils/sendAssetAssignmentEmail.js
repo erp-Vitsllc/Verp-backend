@@ -10,6 +10,7 @@ import {
 } from "./emailDispatch.js";
 import { normalizePdfAttachments } from "./normalizeEmailAttachments.js";
 import { skipVehicleHandoverEmail } from "./vehicleHandoverEmailGate.js";
+import { isToolsEmailAsset } from "./toolsAssetNotification.js";
 
 async function resolveOwnBusinessEmail(emp) {
     const direct = String(emp?.companyEmail || emp?.workEmail || '').trim();
@@ -54,6 +55,11 @@ export const sendAssetAssignmentEmail = async ({
     allowReporteeFallback = true,
 }) => {
     if (skipVehicleHandoverEmail(asset)) return false;
+    {
+        const rows = Array.isArray(assets) && assets.length ? assets : [asset];
+        const toolsRows = rows.filter((row) => isToolsEmailAsset(row));
+        if (toolsRows.length && toolsRows.length === rows.filter(Boolean).length) return false;
+    }
     try {
         let recipientEmail = null;
         let isFallbackToReportee = false;

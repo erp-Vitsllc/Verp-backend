@@ -9,6 +9,7 @@ import { sendOwnerOnDutyResponseEmail } from '../utils/sendOwnerOnDutyResponseEm
 import { sendOwnerOnDutyAcRequestEmail } from '../utils/sendOwnerOnDutyAcRequestEmail.js';
 import { sendOwnerOnDutyAcDecisionEmail } from '../utils/sendOwnerOnDutyAcDecisionEmail.js';
 import { sendAssetControllerOnDutyEmail } from '../utils/sendAssetControllerOnDutyEmail.js';
+import { notifyToolsAssetAction, buildToolsTransactionId } from '../utils/toolsAssetNotification.js';
 import { resolveAssetControllerEmployee } from '../utils/assetApprovalHelpers.js';
 import { resolveFrontendBaseUrl } from '../utils/resolveFrontendBaseUrl.js';
 import { applyOnDutyFromLeaveState, healStaleParkingFields, isLeaveActive, onLeaveQueryFilter, requiresOwnerOnDutyApproval } from '../utils/assetOperationalFlags.js';
@@ -270,6 +271,21 @@ export const applyOnDutyDirectByController = async (req, res) => {
                 parkingAssets: processed,
                 approver,
             });
+            await notifyToolsAssetAction({
+                transactionId: buildToolsTransactionId({
+                    action: 'On Duty',
+                    status: 'Completed',
+                    assets: processed,
+                    extra: String(req.user?.employeeObjectId || ''),
+                }),
+                action: 'On Duty',
+                status: 'Completed',
+                assets: processed,
+                requester: owner,
+                performedBy: approver,
+                remarks: 'Asset Controller set the asset On Duty.',
+                to: [owner, approver],
+            }).catch(() => null);
         }
 
         res.status(200).json({
@@ -355,6 +371,21 @@ const createOwnerOnDutyRequest = async ({ req, owner, requestedAssetIds = null, 
         parkingAssets,
         reviewUrl,
     });
+    await notifyToolsAssetAction({
+        transactionId: buildToolsTransactionId({
+            action: 'On Duty Request',
+            status: 'Pending Approval',
+            assets: parkingAssets,
+            extra: String(dashboardAction._id),
+        }),
+        action: 'On Duty Request',
+        status: 'Pending Approval',
+        assets: parkingAssets,
+        requester: { name: requesterName },
+        performedBy: { name: requesterName },
+        remarks: 'Owner confirmation required.',
+        to: [owner],
+    }).catch(() => null);
 
     return {
         ok: true,
@@ -458,6 +489,21 @@ const createOwnerInitiatedOnDutyAcRequest = async ({ req, owner, requestedAssetI
         parkingAssets,
         reviewUrl,
     });
+    await notifyToolsAssetAction({
+        transactionId: buildToolsTransactionId({
+            action: 'On Duty Request',
+            status: 'Pending Asset Controller',
+            assets: parkingAssets,
+            extra: String(dashboardAction._id),
+        }),
+        action: 'On Duty Request',
+        status: 'Pending Asset Controller',
+        assets: parkingAssets,
+        requester: owner,
+        performedBy: owner,
+        remarks: 'Asset Controller approval required.',
+        to: [assetController, owner],
+    }).catch(() => null);
 
     return {
         ok: true,
@@ -755,6 +801,21 @@ export const respondOnDutyAcRequest = async (req, res) => {
                 parkingAssets: processed.length ? processed : parkingAssets,
                 comment: comment || '',
             });
+            await notifyToolsAssetAction({
+                transactionId: buildToolsTransactionId({
+                    action: 'On Duty',
+                    status: approve ? 'Approved' : 'Rejected',
+                    assets: processed.length ? processed : parkingAssets,
+                    extra: String(da._id),
+                }),
+                action: 'On Duty',
+                status: approve ? 'Approved' : 'Rejected',
+                assets: processed.length ? processed : parkingAssets,
+                requester: owner,
+                performedBy: approver,
+                remarks: comment || (approve ? 'On duty request approved.' : 'On duty request rejected.'),
+                to: [owner, approver],
+            }).catch(() => null);
         }
 
         if (ownerId) {
@@ -1099,6 +1160,21 @@ export const respondOwnerOnDuty = async (req, res) => {
                 declined,
                 outcomeLabel,
             });
+            await notifyToolsAssetAction({
+                transactionId: buildToolsTransactionId({
+                    action: 'On Duty Response',
+                    status: outcomeLabel,
+                    assets: [...accepted, ...declined],
+                    extra: String(da._id),
+                }),
+                action: 'On Duty Response',
+                status: outcomeLabel,
+                assets: [...accepted, ...declined],
+                requester: owner,
+                performedBy: owner,
+                remarks: outcomeLabel,
+                to: [assetController, owner],
+            }).catch(() => null);
         }
 
         res.status(200).json({
