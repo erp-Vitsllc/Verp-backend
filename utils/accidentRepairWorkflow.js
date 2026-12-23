@@ -914,7 +914,7 @@ export async function completeAccidentRepairService(asset, serviceId, serviceUpd
     if (endKey && handOverKey < endKey) {
         throw new Error('Hand over date must be on or after the service end date.');
     }
-    assertServiceKmReading(asset, remarkForDates);
+    assertServiceKmReading(asset, remarkForDates, completedService);
     completedService.remark = JSON.stringify(remarkForDates);
     asset.markModified('services');
 
@@ -926,14 +926,14 @@ export async function completeAccidentRepairService(asset, serviceId, serviceUpd
         requestImages: serviceUpdates?.newConditionImages,
         service: completedService,
     });
-    let photoReview = null;
-    if (mappedImages.length) {
-        photoReview = await queuePendingServicePhotoReview(asset, {
-            images: mappedImages,
-            serviceTypeLabel: 'Accident Repair',
-            serviceId,
-        });
+    if (!mappedImages.length) {
+        throw new Error('Change at least one image.');
     }
+    const photoReview = await queuePendingServicePhotoReview(asset, {
+        images: mappedImages,
+        serviceTypeLabel: 'Accident Repair',
+        serviceId,
+    });
 
     const actorName = await getRequesterName(req.user);
 

@@ -157,6 +157,88 @@ function isCompanyPayableLine(row) {
     return false;
 }
 
+function remarkEmployeeRows(remark = {}) {
+    const rows = [];
+    for (const source of [remark.employeeLiabilityRows, remark.hrReviewEmployeeRows]) {
+        if (!Array.isArray(source)) continue;
+        for (const row of source) {
+            if (row) rows.push(row);
+        }
+    }
+    return rows;
+}
+
+function fallbackEmployeeIdFromRemark(remark = {}, party = {}) {
+    const rows = remarkEmployeeRows(remark).filter((row) => String(row?.employeeId || '').trim());
+    const partyName = String(party.partyName || party.employeeName || '').trim().toLowerCase();
+    if (partyName) {
+        const named = rows.find((row) => String(row?.employeeName || row?.name || '').trim().toLowerCase() === partyName);
+        if (named) return String(named.employeeId).trim();
+    }
+    const amount = money(party.amount);
+    if (amount > 0) {
+        const amountMatches = rows.filter((row) => Math.abs(money(row?.paidAmount) - amount) < 0.02);
+        if (amountMatches.length === 1) return String(amountMatches[0].employeeId).trim();
+    }
+    if (rows.length === 1) return String(rows[0].employeeId).trim();
+    return String(remark.vehicleDrivenById || remark.carDrivenByEmployeeId || '').trim();
+}
+
+function fillMissingEmployeeIds(lines = [], remark = {}) {
+    return (Array.isArray(lines) ? lines : []).map((row) => {
+        if (isCompanyPayableLine(row) || String(row?.employeeId || '').trim()) return row;
+        const employeeId = fallbackEmployeeIdFromRemark(remark, {
+            partyName: row?.partyName || row?.description || row?.employeeName,
+            amount: row?.amount,
+        });
+        return employeeId ? { ...row, employeeId } : row;
+    });
+}
+
+function escapeRegex(value) {
+    return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function findEmployeeForFineParty(party = {}) {
+    const populate = (query) =>
+        query
+            .populate(
+                'primaryReportee',
+                'firstName lastName employeeId companyEmail workEmail personalEmail email',
+            )
+            .populate('company', 'name nickName companyName')
+            .lean()
+            .catch(() => null);
+
+    const id = String(party.employeeId || '').trim();
+    if (id) {
+        if (/^[a-fA-F0-9]{24}$/.test(id)) {
+            const byMongoId = await populate(EmployeeBasic.findById(id));
+            if (byMongoId) return byMongoId;
+        }
+        const byCode = await populate(EmployeeBasic.findOne({ employeeId: id }));
+        if (byCode) return byCode;
+    }
+
+    const name = String(party.partyName || '').trim();
+    if (!name || /^employee$/i.test(name)) return null;
+    const parts = name.split(/\s+/).filter(Boolean);
+    if (parts.length < 2) return null;
+    const matches = await EmployeeBasic.find({
+        firstName: new RegExp(`^${escapeRegex(parts[0])}$`, 'i'),
+        lastName: new RegExp(`^${escapeRegex(parts.slice(1).join(' '))}$`, 'i'),
+    })
+        .populate(
+            'primaryReportee',
+            'firstName lastName employeeId companyEmail workEmail personalEmail email',
+        )
+        .populate('company', 'name nickName companyName')
+        .limit(2)
+        .lean()
+        .catch(() => []);
+    return matches.length === 1 ? matches[0] : null;
+}
+
 /**
  * Map billingPayables → fine parties (amount > 0).
  */
@@ -217,7 +299,10 @@ function resolveServiceCompletionBillingPayables(remark = {}, service = {}) {
 
     const existingLines = Array.isArray(remark.billingPayables) ? remark.billingPayables : [];
     if (existingLines.some((row) => money(row?.amount) > 0)) {
-        return existingLines.filter((row) => money(row?.amount) > 0);
+        return fillMissingEmployeeIds(
+            existingLines.filter((row) => money(row?.amount) > 0),
+            remark,
+        );
     }
 
     const lines = [];
@@ -388,8 +473,12 @@ async function createFineGroupForBillUnit({
         return { created: [], skipped: true, reason: 'company_only_liability' };
     }
 
-    let parties = resolveFinePartiesFromBillingPayables(unit.billingPayables);
+    let parties = resolveFinePartiesFromBillingPayables(fillMissingEmployeeIds(unit.billingPayables, remark));
     parties = parties.filter((party) => !party.isCompany);
+    parties = parties.map((party) => ({
+        ...party,
+        employeeId: String(party.employeeId || '').trim() || fallbackEmployeeIdFromRemark(remark, party),
+    }));
     if (!parties.length) {
         return { created: [], skipped: true, reason: 'no_employee_liability' };
     }
@@ -443,30 +532,12 @@ async function createFineGroupForBillUnit({
 
     for (let i = 0; i < parties.length; i += 1) {
         const party = parties[i];
-        let emp = null;
-        if (!party.isCompany && party.employeeId) {
-            const id = String(party.employeeId).trim();
-            const isObjectId = /^[a-fA-F0-9]{24}$/.test(id);
-            if (isObjectId) {
-                emp = await EmployeeBasic.findById(id)
-                    .populate(
-                        'primaryReportee',
-                        'firstName lastName employeeId companyEmail workEmail personalEmail email',
-                    )
-                    .populate('company', 'name nickName companyName')
-                    .lean()
-                    .catch(() => null);
-            }
-            if (!emp) {
-                emp = await EmployeeBasic.findOne({ employeeId: id })
-                    .populate(
-                        'primaryReportee',
-                        'firstName lastName employeeId companyEmail workEmail personalEmail email',
-                    )
-                    .populate('company', 'name nickName companyName')
-                    .lean()
-                    .catch(() => null);
-            }
+        const emp = party.isCompany ? null : await findEmployeeForFineParty(party);
+        const resolvedEmployeeId = party.isCompany
+            ? COMPANY_PARTY_ID
+            : String(emp?.employeeId || party.employeeId || '').trim();
+        if (!resolvedEmployeeId) {
+            throw new Error('Employee is required for the Vehicle Damage Fine.');
         }
 
         const empName = party.isCompany
@@ -491,9 +562,7 @@ async function createFineGroupForBillUnit({
             fineId: `${baseFineId}${partySuffix(i, parties.length)}`,
             assignedEmployees: [
                 {
-                    employeeId: isCompanyParty
-                        ? COMPANY_PARTY_ID
-                        : emp?.employeeId || party.employeeId,
+                    employeeId: resolvedEmployeeId,
                     employeeName: empName,
                     daysWorked: 0,
                     individualAmount: party.amount,

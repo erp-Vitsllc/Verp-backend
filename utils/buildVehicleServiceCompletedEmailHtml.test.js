@@ -52,6 +52,7 @@ test('completed service mail uses the completion card with live details', () => 
     assert.doesNotMatch(html, />https:\/\/files.example\/asset-service-invoices\//);
     assert.doesNotMatch(html, /X-Amz-Signature=abc<\/a>/);
     assert.match(html, /View Complete Service Record/);
+    assert.match(html, /<a href="https:\/\/erp.example\/service">https:\/\/erp.example\/service<\/a>/);
     assert.doesNotMatch(html, /VEHICLE OIL SERVICE COMPLETION/);
     assert.doesNotMatch(html, /Important reminder/);
 });

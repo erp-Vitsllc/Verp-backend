@@ -49,6 +49,7 @@ test('schedule change mail compares the previous and revised schedule', () => {
     assert.match(html, /<a href="https:\/\/files.example\/authorization.pdf">authorization.pdf<\/a>/);
     assert.doesNotMatch(html, />https:\/\/files.example\/authorization.pdf</);
     assert.match(html, /View Updated Service Schedule/);
+    assert.match(html, /<a href="https:\/\/erp.example\/service">https:\/\/erp.example\/service<\/a>/);
     assert.match(html, /VERP – Vehicle Management System/);
 });
 

@@ -849,9 +849,7 @@ function vehicleServiceEmailHtml({ parsed, recipientName, asset, link }) {
                 <p>Hello <strong>${hello}</strong>,</p>
                 <p style="color:#475569;">${esc(detail)}</p>
                 <table style="width:100%;margin:16px 0;background:#f8fafc;border-radius:8px;border:1px solid #e2e8f0;border-collapse:collapse;">${table}</table>
-                <p style="text-align:center;margin:28px 0;">
-                    <a href="${esc(link)}" style="background:#0d9488;color:#fff;padding:12px 24px;text-decoration:none;border-radius:8px;font-weight:700;display:inline-block;">Open service</a>
-                </p>
+                <p><strong>Open Vehicle Service Request:</strong> <a href="${esc(link)}">${esc(link)}</a></p>
             </div>
         </div>`;
 }

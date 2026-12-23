@@ -48,6 +48,10 @@ test('scheduled service mail uses the assigned employee letter', () => {
     assert.doesNotMatch(html, />https:\/\/files.example\/authorization.pdf</);
     assert.match(html, /Please ensure the vehicle is delivered to the garage as scheduled\./);
     assert.match(html, /View Service Schedule/);
+    assert.match(
+        html,
+        /<a href="https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/oil-service\/svc-1">https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/oil-service\/svc-1<\/a>/,
+    );
     assert.match(html, /VERP – Vehicle Management System/);
     assert.doesNotMatch(html, /VEHICLE SERVICE SCHEDULED FOR/);
     assert.doesNotMatch(html, /Important note - GPS kilometer reading/);

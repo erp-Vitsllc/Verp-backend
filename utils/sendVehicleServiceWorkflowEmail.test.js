@@ -139,6 +139,10 @@ test('HR approval mail uses the new letter for every service type', async () => 
         assert.match(mail.html, /Admin Remarks/);
         assert.match(mail.html, /Quotes checked/);
         assert.match(mail.html, /https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/mechanical-work\/svc-1/);
+        assert.match(
+            mail.html,
+            /<a href="https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/mechanical-work\/svc-1">https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/mechanical-work\/svc-1<\/a>/,
+        );
         assert.doesNotMatch(mail.html, /Hello <strong>/);
         assert.match(mail.html, new RegExp(`Service Type: ${vehicleServiceEmailTypeLabel(serviceType)}`));
     }
@@ -186,6 +190,10 @@ test('HR rejection mail uses the admin letter for every service type', () => {
         assert.match(mail.html, /Please review the rejection reason, make the necessary corrections and resubmit the service request for HR approval\./);
         assert.match(mail.html, /Edit and Resubmit Service Request/);
         assert.match(mail.html, /https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/oil-service\/svc-1/);
+        assert.match(
+            mail.html,
+            /<a href="https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/oil-service\/svc-1">https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/oil-service\/svc-1<\/a>/,
+        );
         assert.match(mail.html, /VERP – Vehicle Management System/);
         assert.doesNotMatch(mail.html, /Hello <strong>/);
         assert.doesNotMatch(mail.html, /for the following reason/);
@@ -431,6 +439,10 @@ test('Accounts approval mail uses the HR-approved letter for every service type'
         assert.match(mail.html, /HR Remarks: Quote selected/);
         assert.match(mail.html, /Review and Approve Service/);
         assert.match(mail.html, /https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/mechanical-work\/svc-1/);
+        assert.match(
+            mail.html,
+            /<a href="https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/mechanical-work\/svc-1">https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/mechanical-work\/svc-1<\/a>/,
+        );
         assert.match(mail.html, /VERP – Vehicle Management System/);
         assert.doesNotMatch(mail.html, /Hello <strong>/);
         assert.match(mail.html, new RegExp(`Service Type: ${vehicleServiceEmailTypeLabel(serviceType)}`));
@@ -489,6 +501,10 @@ test('schedule mail uses the Accounts approval letter for every service type', (
         assert.match(mail.html, /Please update the garage information, service start date, expected completion date and other necessary details\./);
         assert.match(mail.html, /Create Service Schedule/);
         assert.match(mail.html, /https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/oil-service\/svc-1/);
+        assert.match(
+            mail.html,
+            /<a href="https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/oil-service\/svc-1">https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/oil-service\/svc-1<\/a>/,
+        );
         assert.match(mail.html, /VERP – Vehicle Management System/);
         assert.doesNotMatch(mail.html, /Accounts approved this vehicle service\. Please create the service schedule\./);
         assert.doesNotMatch(mail.html, /Hello <strong>/);
@@ -556,6 +572,10 @@ test('payment mail asks Accounts to complete the financial details', async () =>
         assert.match(mail.html, /Please update the vendor name, bill number, bill date, company, chart of accounts, invoice amount and payment information\./);
         assert.match(mail.html, /If employee liability is applicable, please initiate the Vehicle Damage Fine approval procedure\./);
         assert.match(mail.html, /Open Accounts &amp; Payment Section/);
+        assert.match(
+            mail.html,
+            /<a href="https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/oil-service\/svc-1">https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/oil-service\/svc-1<\/a>/,
+        );
         assert.match(mail.html, /VERP – Vehicle Management System/);
         assert.doesNotMatch(mail.html, /Payment Required – Completed Vehicle Service/);
         assert.match(mail.html, new RegExp(`Service Type: ${vehicleServiceEmailTypeLabel(serviceType)}`));
@@ -682,6 +702,10 @@ test('closed service mail uses the Accounts closure letter', () => {
     assert.match(mail.html, /Final Status:<\/strong> Service Closed/);
     assert.match(mail.html, /The associated Vehicle Service Task Manager record has been closed successfully\./);
     assert.match(mail.html, /View Complete Service History/);
+    assert.match(
+        mail.html,
+        /<a href="https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/oil-service\/svc-1">https:\/\/erp.example\/HRM\/Asset\/Vehicle\/details\/asset-1\/oil-service\/svc-1<\/a>/,
+    );
     assert.match(mail.html, /VERP – Vehicle Management System/);
     assert.doesNotMatch(mail.html, /financially closed/);
 });

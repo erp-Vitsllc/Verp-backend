@@ -697,7 +697,7 @@ export async function completeBodyWorkService(asset, serviceId, serviceUpdates, 
     if (endKey && handOverKey < endKey) {
         throw new Error('Hand over date must be on or after the service end date.');
     }
-    assertServiceKmReading(asset, remarkForDates);
+    assertServiceKmReading(asset, remarkForDates, completedService);
     completedService.remark = JSON.stringify(remarkForDates);
     asset.markModified('services');
 
@@ -709,13 +709,14 @@ export async function completeBodyWorkService(asset, serviceId, serviceUpdates, 
         requestImages: serviceUpdates?.newConditionImages,
         service: completedService,
     });
-    if (mappedImages.length) {
-        await applyServiceBodyConditionReplacements(asset, {
-            images: mappedImages,
-            serviceTypeLabel: 'Body Work',
-            serviceId,
-        });
+    if (!mappedImages.length) {
+        throw new Error('Change at least one image.');
     }
+    await applyServiceBodyConditionReplacements(asset, {
+        images: mappedImages,
+        serviceTypeLabel: 'Body Work',
+        serviceId,
+    });
 
     const remark = parseRemark(completedService);
     const actorName = await getRequesterName(req.user);

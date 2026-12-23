@@ -1532,7 +1532,7 @@ async function returnWorkflowToPreviousStep(asset, { fromStage, actorName, comme
     remark.awaitingResend = !cancelled;
     remark.awaitingResendStep = cancelled ? '' : resendStep;
     remark.workflowReturnNote = reason;
-    remark.workflowRejectedStatus = 'Rejected';
+    remark.workflowRejectedStatus = cancelled ? 'Cancelled' : 'Rejected';
     remark.workflowRejectedBy = String(actorName || '').trim();
     remark.workflowRejectedAt = new Date().toISOString();
     remark.workflowRejectedFrom = from;
@@ -2181,7 +2181,7 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 return res.status(400).json({ message: 'Return date and handover date are required.' });
             }
             try {
-                assertServiceKmReading(asset, doneRemark);
+                assertServiceKmReading(asset, doneRemark, serviceSubCarWash);
             } catch (kmErr) {
                 return res.status(400).json({ message: kmErr.message || 'KM reading during service is required.' });
             }

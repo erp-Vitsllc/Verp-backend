@@ -86,7 +86,8 @@ export function buildVehicleServiceCompletedEmailHtml(p = {}) {
     const detailsUrl = String(p.detailsUrl || '').trim();
     const subtitle = [p.vehicleName, p.serviceType, p.serviceNumber].map((part) => String(part || '').trim()).filter(Boolean).join(' | ');
     const button = detailsUrl
-        ? `<a href="${esc(detailsUrl)}" style="display:block;background:#2563eb;color:#ffffff;text-decoration:none;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;text-align:center;padding:14px 16px;border-radius:8px;">View Complete Service Record</a>`
+        ? `<a href="${esc(detailsUrl)}" style="display:block;background:#2563eb;color:#ffffff;text-decoration:none;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;text-align:center;padding:14px 16px;border-radius:8px;">View Complete Service Record</a>
+                            <p style="margin:12px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:1.5;color:#1e293b;"><strong>Open Vehicle Service Request:</strong> <a href="${esc(detailsUrl)}">${esc(detailsUrl)}</a></p>`
         : '';
 
     return `<!DOCTYPE html>

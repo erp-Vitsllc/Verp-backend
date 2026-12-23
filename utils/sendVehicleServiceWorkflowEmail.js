@@ -126,9 +126,7 @@ export async function sendVehicleServiceWorkflowEmail({
                     <table style="width:100%;margin:16px 0;background:#f8fafc;border-radius:8px;border:1px solid #e2e8f0;border-collapse:collapse;">
                         ${rowsHtml}
                     </table>
-                    <p style="text-align:center;margin:28px 0;">
-                        <a href="${link}" style="background:#0d9488;color:#fff;padding:12px 24px;text-decoration:none;border-radius:8px;font-weight:700;display:inline-block;">Open service</a>
-                    </p>
+                    ${vehicleServiceEmailOpenLinkHtml('Open Vehicle Service Request', link)}
                 </div>
             </div>`;
 
@@ -185,6 +183,14 @@ function escapeEmailHtml(value) {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
+}
+
+/** Same visible ERP link used on the initiate-service email. */
+export function vehicleServiceEmailOpenLinkHtml(label, link) {
+    const href = String(link || '').trim();
+    const title = String(label || 'Open Vehicle Service Request').trim() || 'Open Vehicle Service Request';
+    if (!href) return `<p><strong>${escapeEmailHtml(title)}:</strong></p>`;
+    return `<p><strong>${escapeEmailHtml(title)}:</strong> <a href="${escapeEmailHtml(href)}">${escapeEmailHtml(href)}</a></p>`;
 }
 
 export function vehicleServiceEmailName(asset) {
@@ -280,7 +286,7 @@ export function buildVehicleServiceCreatedMail({
             </p>
             <p><strong>Problem Description:</strong><br/>${escapeEmailHtml(problem).replace(/\n/g, '<br/>')}</p>
             <p>Please review the request and submit the necessary information for approval.</p>
-            <p><strong>Open Vehicle Service Request:</strong> <a href="${escapeEmailHtml(link)}">${escapeEmailHtml(link)}</a></p>
+            ${vehicleServiceEmailOpenLinkHtml('Open Vehicle Service Request', link)}
             <p>Regards,<br/>VERP – Vehicle Management System</p>
         </div>`;
     return { subject, paragraphs, html, link };
@@ -573,7 +579,7 @@ export async function buildVehicleServiceHrApprovalMail({
             ${employeeHtml}
             <p><strong>Quotations:</strong><br/>${quoteHtml}</p>
             <p><strong>Admin Remarks:</strong><br/>${escapeEmailHtml(textOrDash(adminRemarks)).replace(/\n/g, '<br/>')}</p>
-            <p><strong>Open Vehicle Service Request:</strong> <a href="${escapeEmailHtml(link)}">${escapeEmailHtml(link)}</a></p>
+            ${vehicleServiceEmailOpenLinkHtml('Open Vehicle Service Request', link)}
             <p>Regards,<br/>VERP – Vehicle Management System</p>
         </div>`;
     return { subject, paragraphs, html, link };
@@ -648,7 +654,7 @@ export function buildVehicleServiceHrRejectionMail({
                 <li>Rejection Reason: ${escapeEmailHtml(reason)}</li>
             </ul>
             <p>Please review the rejection reason, make the necessary corrections and resubmit the service request for HR approval.</p>
-            <p><strong><a href="${escapeEmailHtml(link)}">Edit and Resubmit Service Request</a></strong></p>
+            ${vehicleServiceEmailOpenLinkHtml('Edit and Resubmit Service Request', link)}
             <p>Regards,<br/>VERP – Vehicle Management System</p>
         </div>`;
     return { subject, paragraphs, html, link };
@@ -729,7 +735,7 @@ export function buildVehicleServiceAccountsRejectionMail({
                 <li>Rejection Reason: ${escapeEmailHtml(reason)}</li>
             </ul>
             <p>Please review the financial information, make the necessary corrections and resubmit the service request through the approval workflow.</p>
-            <p><strong><a href="${escapeEmailHtml(link)}">Edit and Resubmit Service Request</a></strong></p>
+            ${vehicleServiceEmailOpenLinkHtml('Edit and Resubmit Service Request', link)}
             <p>Regards,<br/>VERP – Vehicle Management System</p>
         </div>`;
     return { subject, paragraphs, html, link };
@@ -875,7 +881,7 @@ async function buildVehicleServiceResubmitMail({
                 <li>Resubmitted By: ${escapeEmailHtml(admin)}</li>
                 <li>Resubmitted Date: ${escapeEmailHtml(resubmittedAt)}</li>
             </ul>
-            <p><strong><a href="${escapeEmailHtml(link)}">Review Resubmitted Request</a></strong></p>
+            ${vehicleServiceEmailOpenLinkHtml('Review Resubmitted Request', link)}
             <p>Regards,<br/>VERP – Vehicle Management System</p>
         </div>`;
     return { subject, paragraphs, html, link };
@@ -1029,7 +1035,7 @@ export async function buildVehicleServiceAccountsApprovalMail({
                 <li>Approved Date: ${escapeEmailHtml(hrAt)}</li>
                 <li>HR Remarks: ${escapeEmailHtml(hrRemarks)}</li>
             </ul>
-            <p><strong><a href="${escapeEmailHtml(link)}">Review and Approve Service</a></strong></p>
+            ${vehicleServiceEmailOpenLinkHtml('Review and Approve Service', link)}
             <p>Regards,<br/>VERP – Vehicle Management System</p>
         </div>`;
     return { subject, paragraphs, html, link };
@@ -1185,7 +1191,7 @@ export function buildVehicleServiceScheduleMail({
                 <li>Accounts Remarks: ${escapeEmailHtml(accountsRemarks)}</li>
             </ul>
             <p>Please update the garage information, service start date, expected completion date and other necessary details.</p>
-            <p><strong><a href="${escapeEmailHtml(link)}">Create Service Schedule</a></strong></p>
+            ${vehicleServiceEmailOpenLinkHtml('Create Service Schedule', link)}
             <p>Regards,<br/>VERP – Vehicle Management System</p>
         </div>`;
     return { subject, paragraphs, html, link };
@@ -1358,7 +1364,7 @@ export async function buildVehicleServicePaymentMail({
             <p><strong>Action Required</strong></p>
             <p>Please update the vendor name, bill number, bill date, company, chart of accounts, invoice amount and payment information.</p>
             <p>If employee liability is applicable, please initiate the Vehicle Damage Fine approval procedure.</p>
-            <p><strong><a href="${escapeEmailHtml(link)}">Open Accounts &amp; Payment Section</a></strong></p>
+            ${vehicleServiceEmailOpenLinkHtml('Open Accounts & Payment Section', link)}
             <p>Regards,<br/>VERP – Vehicle Management System</p>
         </div>`;
     return { subject, paragraphs, html, link };
@@ -1522,7 +1528,7 @@ export async function buildVehicleServiceDamageFineMail({
             </ul>
             <p><strong>Supporting Documents</strong></p>
             <ul>${documentHtml}</ul>
-            <p><strong><a href="${escapeEmailHtml(link)}">Review Vehicle Damage Fine</a></strong></p>
+            ${vehicleServiceEmailOpenLinkHtml('Review Vehicle Damage Fine', link)}
             <p>Regards,<br/>VERP – Vehicle Management System</p>
         </div>`;
     return { subject, paragraphs, html, link };
@@ -1664,6 +1670,7 @@ export function buildVehicleServiceStepMail({
                 adminName: assigneeName,
             });
         }
+        const returnLink = String(serviceLink || vehicleServiceCreatedLink(asset, service)).trim();
         return {
             subject: `Vehicle Service Returned for Correction – ${vsr}`,
             paragraphs: [
@@ -1671,8 +1678,19 @@ export function buildVehicleServiceStepMail({
                 `The vehicle service request for ${vehicle} – ${plate} was returned for correction.`,
                 `Rejection Reason: ${remark.workflowReturnNote || ''}`,
                 'Please review, make the necessary corrections and resubmit the request.',
+                `Open Vehicle Service Request: ${returnLink}`,
                 regards,
             ],
+            html: `
+        <div style="font-family:Segoe UI,sans-serif;color:#1e293b;line-height:1.6;max-width:640px;">
+            <p>Dear ${escapeEmailHtml(assigneeName)},</p>
+            <p>The vehicle service request for ${escapeEmailHtml(vehicle)} – ${escapeEmailHtml(plate)} was returned for correction.</p>
+            <p>Rejection Reason: ${escapeEmailHtml(remark.workflowReturnNote || '')}</p>
+            <p>Please review, make the necessary corrections and resubmit the request.</p>
+            ${vehicleServiceEmailOpenLinkHtml('Open Vehicle Service Request', returnLink)}
+            <p>Regards,<br/>VERP – Vehicle Management System</p>
+        </div>`,
+            link: returnLink,
         };
     }
     if (role === 'hr') {
@@ -1685,9 +1703,18 @@ export function buildVehicleServiceStepMail({
                 `Open Vehicle Service Request: ${link}`,
                 regards,
             ],
+            html: `
+        <div style="font-family:Segoe UI,sans-serif;color:#1e293b;line-height:1.6;max-width:640px;">
+            <p>Dear HR,</p>
+            <p>A vehicle service request has been received from <strong>${escapeEmailHtml(requesterName)}</strong> and reviewed by the Vehicle Admin. Kindly review the service information and provide your approval.</p>
+            ${vehicleServiceEmailOpenLinkHtml('Open Vehicle Service Request', link)}
+            <p>Regards,<br/>VERP – Vehicle Management System</p>
+        </div>`,
+            link,
         };
     }
     if (role === 'accounts') {
+        const link = String(serviceLink || vehicleServiceCreatedLink(asset, service)).trim();
         return {
             subject: `Seeking Accounts Approval – Vehicle Service – ${vehicle}`,
             paragraphs: [
@@ -1699,8 +1726,25 @@ export function buildVehicleServiceStepMail({
                 `Requested By: ${requesterName}`,
                 `Estimated Service Cost: AED ${cost}`,
                 `HR Remarks: ${remark.hrRemarks || ''}`,
+                `Open Vehicle Service Request: ${link}`,
                 regards,
             ],
+            html: `
+        <div style="font-family:Segoe UI,sans-serif;color:#1e293b;line-height:1.6;max-width:640px;">
+            <p>Dear Accounts,</p>
+            <p>The following vehicle service request has been approved by HR. Please review the estimated cost and cost responsibility and provide your approval.</p>
+            <p>
+                Vehicle Name: ${escapeEmailHtml(vehicle)}<br/>
+                Vehicle Number: ${escapeEmailHtml(plate)}<br/>
+                Service Number: ${escapeEmailHtml(vsr)}<br/>
+                Requested By: ${escapeEmailHtml(requesterName)}<br/>
+                Estimated Service Cost: AED ${escapeEmailHtml(cost)}<br/>
+                HR Remarks: ${escapeEmailHtml(remark.hrRemarks || '')}
+            </p>
+            ${vehicleServiceEmailOpenLinkHtml('Open Vehicle Service Request', link)}
+            <p>Regards,<br/>VERP – Vehicle Management System</p>
+        </div>`,
+            link,
         };
     }
     if (role === 'schedule') {
@@ -1713,6 +1757,7 @@ export function buildVehicleServiceStepMail({
         });
     }
     if (role === 'complete') {
+        const link = String(serviceLink || vehicleServiceCreatedLink(asset, service)).trim();
         return {
             subject: `Vehicle Service Approved – Service Scheduling Required – ${vehicle} – ${vsr}`,
             paragraphs: [
@@ -1722,19 +1767,45 @@ export function buildVehicleServiceStepMail({
                 `Vehicle Number: ${plate}`,
                 `Service Number: ${vsr}`,
                 `Approved estimated cost: AED ${cost}`,
+                `Open Vehicle Service Request: ${link}`,
                 regards,
             ],
+            html: `
+        <div style="font-family:Segoe UI,sans-serif;color:#1e293b;line-height:1.6;max-width:640px;">
+            <p>Dear ${escapeEmailHtml(assigneeName)},</p>
+            <p>Accounts approved this vehicle service. Please create the service schedule.</p>
+            <p>
+                Vehicle Name: ${escapeEmailHtml(vehicle)}<br/>
+                Vehicle Number: ${escapeEmailHtml(plate)}<br/>
+                Service Number: ${escapeEmailHtml(vsr)}<br/>
+                Approved estimated cost: AED ${escapeEmailHtml(cost)}
+            </p>
+            ${vehicleServiceEmailOpenLinkHtml('Open Vehicle Service Request', link)}
+            <p>Regards,<br/>VERP – Vehicle Management System</p>
+        </div>`,
+            link,
         };
     }
     if (role === 'payment') {
+        const link = String(serviceLink || vehicleServiceCreatedLink(asset, service)).trim();
         return {
             subject: `Payment and Accounts Information Required – ${vehicle} – ${vsr}`,
             paragraphs: [
                 `Dear ${assigneeName || 'Accounts Officer'},`,
                 'The following vehicle service has been completed successfully.',
                 'Please proceed with the payment, update the Accounts information and complete the necessary financial procedures.',
+                `Open Vehicle Service Request: ${link}`,
                 regards,
             ],
+            html: `
+        <div style="font-family:Segoe UI,sans-serif;color:#1e293b;line-height:1.6;max-width:640px;">
+            <p>Dear ${escapeEmailHtml(assigneeName || 'Accounts Officer')},</p>
+            <p>The following vehicle service has been completed successfully.</p>
+            <p>Please proceed with the payment, update the Accounts information and complete the necessary financial procedures.</p>
+            ${vehicleServiceEmailOpenLinkHtml('Open Vehicle Service Request', link)}
+            <p>Regards,<br/>VERP – Vehicle Management System</p>
+        </div>`,
+            link,
         };
     }
     return buildVehicleServiceCreatedMail({
@@ -1872,7 +1943,7 @@ export function buildVehicleServiceClosedMail({
             </ul>
             <p><strong>Final Status:</strong> Service Closed</p>
             <p>The associated Vehicle Service Task Manager record has been closed successfully.</p>
-            <p><strong><a href="${escapeEmailHtml(link)}">View Complete Service History</a></strong></p>
+            ${vehicleServiceEmailOpenLinkHtml('View Complete Service History', link)}
             <p>Regards,<br/>VERP – Vehicle Management System</p>
         </div>`;
     return { subject, paragraphs, html, link };

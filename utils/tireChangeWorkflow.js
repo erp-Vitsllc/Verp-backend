@@ -724,7 +724,7 @@ export async function completeTireChangeService(asset, serviceId, serviceUpdates
     if (endKey && handOverKey < endKey) {
         throw new Error('Hand over date must be on or after the service end date.');
     }
-    assertServiceKmReading(asset, remarkForDates);
+    assertServiceKmReading(asset, remarkForDates, completedService);
     completedService.remark = JSON.stringify(remarkForDates);
     asset.markModified('services');
 

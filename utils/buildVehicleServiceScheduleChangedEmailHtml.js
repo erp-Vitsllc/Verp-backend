@@ -88,7 +88,7 @@ export function buildVehicleServiceScheduleChangedEmailHtml(p = {}) {
                 <li>Documents: ${documentHtml}</li>
             </ul>
             <p>Please proceed according to the revised schedule.</p>
-            <p><strong><a href="${esc(detailsUrl)}">View Updated Service Schedule</a></strong></p>
+            <p><strong>View Updated Service Schedule:</strong> <a href="${esc(detailsUrl)}">${esc(detailsUrl)}</a></p>
             <p>Regards,<br/>VERP – Vehicle Management System</p>
         </div>`;
 }
