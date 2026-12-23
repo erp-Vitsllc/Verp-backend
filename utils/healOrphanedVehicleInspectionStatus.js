@@ -10,10 +10,6 @@ import AssetItem from '../models/AssetItem.js';
 const VEHICLE_INSPECTION_DOC_TYPE = 'Vehicle Inspection';
 const INSPECTION_STATUSES = new Set(['active', 'draft', 'pending_hr']);
 
-function normDocType(t) {
-    return String(t || '').toLowerCase().trim();
-}
-
 /**
  * @param {import('mongoose').Types.ObjectId|string} assetId
  * @returns {Promise<{ healed: boolean, asset?: object|null }>}
@@ -21,9 +17,10 @@ function normDocType(t) {
 export async function healOrphanedVehicleInspectionStatus(assetId) {
     if (!assetId) return { healed: false };
 
+    // Never pull inspection photo JSON just to decide whether a heal is needed.
     const asset = await AssetItem.findById(assetId)
         .select(
-            'vehicleInspectionStatus vehicleInspectionHandoverHistoryId documents vehicleProfileActivationStatus',
+            'vehicleInspectionStatus vehicleInspectionHandoverHistoryId vehicleProfileActivationStatus',
         )
         .lean();
     if (!asset) return { healed: false };
@@ -71,18 +68,12 @@ export async function healOrphanedVehicleInspectionStatus(assetId) {
         }
     }
 
-    const inspectionDocType = normDocType(VEHICLE_INSPECTION_DOC_TYPE);
-    const nextDocs = Array.isArray(asset.documents)
-        ? asset.documents.filter((d) => normDocType(d?.type) !== inspectionDocType)
-        : [];
-
     await AssetItem.updateOne(
         { _id: assetId },
         {
             $set: {
                 vehicleInspectionStatus: null,
                 vehicleInspectionHandoverHistoryId: null,
-                ...(Array.isArray(asset.documents) ? { documents: nextDocs } : {}),
             },
             $unset: {
                 vehicleInspectionApprovedAt: 1,
@@ -90,6 +81,11 @@ export async function healOrphanedVehicleInspectionStatus(assetId) {
                 vehicleInspectionSubmittedAt: 1,
                 vehicleInspectionSubmittedBy: 1,
                 vehicleInspectionRequestedBy: 1,
+            },
+            $pull: {
+                documents: {
+                    type: { $regex: `^${VEHICLE_INSPECTION_DOC_TYPE}$`, $options: 'i' },
+                },
             },
         },
     );
@@ -100,7 +96,6 @@ export async function healOrphanedVehicleInspectionStatus(assetId) {
             ...asset,
             vehicleInspectionStatus: null,
             vehicleInspectionHandoverHistoryId: null,
-            documents: nextDocs,
         },
     };
 }

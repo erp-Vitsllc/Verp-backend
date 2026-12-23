@@ -478,7 +478,7 @@ export const getSignedFileUrl = async (key, expiresIn = 86400) => {
         }
 
         // Handle base64 fallbacks (if any old data exists)
-        if (typeof key === 'string' && key.startsWith('data:image')) {
+        if (typeof key === 'string' && key.startsWith('data:')) {
             return key;
         }
 

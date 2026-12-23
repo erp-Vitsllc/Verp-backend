@@ -352,11 +352,56 @@ export async function applyServiceBodyConditionReplacements(asset, {
         record.details && typeof record.details === 'object' ? { ...record.details } : {};
     detailsBase.bodyConditionReport = existing;
     detailsBase.bodyConditionCompleted = true;
+    if (detailsBase.pendingServicePhotoReview) {
+        detailsBase.pendingServicePhotoReview = {
+            ...detailsBase.pendingServicePhotoReview,
+            status: 'approved',
+            resolvedAt: new Date().toISOString(),
+            resolvedByName: detailsBase.pendingServicePhotoReview.resolvedByName || 'Service complete',
+        };
+    }
     record.details = detailsBase;
     record.markModified('details');
     await record.save();
 
     return { updated: usedKeys.size, historyId: String(record._id) };
+}
+
+export async function closeAssignmentPhotoReviewTask(assetId, actorName = '') {
+    if (!assetId) return;
+    try {
+        const { syncDashboardAction } = await import('./syncDashboard.js');
+        await syncDashboardAction({
+            requestId: assetId,
+            requestType: 'Vehicle Assignment Photo Review',
+            status: 'Approved',
+            comment: 'Assignment photos replaced on service complete',
+            requestedByName: actorName || '',
+        });
+    } catch (error) {
+        console.error('[ServicePhotos] close photo review task:', error?.message || error);
+    }
+}
+
+/** Apply a queued Accident Repair photo review onto the last handover without HR. */
+export async function applyPendingServicePhotoReviewDirectly(asset, historyId, { actorName = '' } = {}) {
+    const record = await loadHistoryById(historyId);
+    if (!record) return { applied: false };
+    if (String(record.assetId) !== String(asset._id || asset.id)) {
+        throw new Error('Assignment does not belong to this vehicle.');
+    }
+
+    const pending = readPendingServicePhotoReview(record);
+    if (!pending) return { applied: false };
+
+    await applyServiceBodyConditionReplacements(asset, {
+        images: pending.images || [],
+        serviceTypeLabel: pending.serviceTypeLabel || 'Accident Repair',
+        serviceId: pending.serviceId || '',
+        historyId: String(record._id),
+    });
+    await closeAssignmentPhotoReviewTask(asset._id || asset.id, actorName);
+    return { applied: true, historyId: String(record._id) };
 }
 
 /**

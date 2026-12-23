@@ -808,64 +808,6 @@ async function completeAccidentRepairWithoutZohoBilling(
     return asset;
 }
 
-async function notifyHrAccidentAssignmentPhotoReview({
-    asset,
-    serviceId,
-    historyId,
-    actorName,
-    photoCount = 0,
-}) {
-    const hr = await getDepartmentHOD('hr');
-    if (!hr?._id || !historyId) return;
-
-    const populated = await AssetItem.findById(asset._id)
-        .populate('assignedTo', 'firstName lastName employeeId companyEmail workEmail')
-        .lean();
-    const assigned = populated?.assignedTo;
-    const assignedName = assigned
-        ? `${assigned.firstName || ''} ${assigned.lastName || ''}`.trim() || assigned.employeeId || 'Assigned user'
-        : 'Unassigned';
-    const assignedId = assigned?.employeeId ? ` (${assigned.employeeId})` : '';
-    const plate = [populated?.plateEmirate, populated?.plateNumber].filter(Boolean).join(' ').trim();
-    const vehicleLabel = `${populated?.assetId || asset.assetId || ''}${plate ? ` (${plate})` : ''}`.trim();
-    const assignPath = `/HRM/Asset/Vehicle/details/${asset._id}/assign/${historyId}`;
-    const detailLine = `Current vehicle assignment photos changed after Accident Repair complete. Vehicle: ${vehicleLabel}. Assigned user: ${assignedName}${assignedId}. Please review and Approve to replace images or Reject to keep the previous photos.`;
-
-    const photoNote =
-        photoCount > 0 ? ` ${photoCount} assignment photo(s) pending review.` : '';
-    const reviewDetail = `${detailLine}${photoNote}`;
-
-    await syncDashboardAction({
-        requestId: asset._id,
-        requestType: 'Vehicle Assignment Photo Review',
-        status: 'Pending',
-        assignedTo: hr._id,
-        subjectEmployee: assigned || null,
-        requestedByName: actorName || '',
-        extra1: `${vehicleLabel} — Assignment photo review`,
-        extra2: 'Accident repair — photos changed, please review',
-        extra3: JSON.stringify({
-            vehicleId: String(asset._id),
-            vehicleMongoId: String(asset._id),
-            historyId: String(historyId),
-            serviceRecordId: String(serviceId || ''),
-            photoReview: true,
-            isFleetVehicle: true,
-            detailsPath: assignPath,
-        }),
-        comment: reviewDetail,
-    });
-
-    await sendTireEmail({
-        recipient: hr,
-        asset: populated || asset,
-        stageLabel: 'Assignment photo review',
-        actionLabel: 'Vehicle assignment photos changed — please review',
-        detailLine: reviewDetail,
-        linkPath: assignPath,
-    });
-}
-
 export async function completeAccidentRepairService(asset, serviceId, serviceUpdates, req) {
     const service = asset.services?.id?.(serviceId);
     if (!service) throw new Error('Service record not found');
@@ -919,8 +861,9 @@ export async function completeAccidentRepairService(asset, serviceId, serviceUpd
     asset.markModified('services');
 
     const {
+        applyServiceBodyConditionReplacements,
         resolveMappedNewConditionImages,
-        queuePendingServicePhotoReview,
+        closeAssignmentPhotoReviewTask,
     } = await import('./applyServiceBodyConditionReplacements.js');
     const mappedImages = resolveMappedNewConditionImages({
         requestImages: serviceUpdates?.newConditionImages,
@@ -929,13 +872,14 @@ export async function completeAccidentRepairService(asset, serviceId, serviceUpd
     if (!mappedImages.length) {
         throw new Error('Change at least one image.');
     }
-    const photoReview = await queuePendingServicePhotoReview(asset, {
+    await applyServiceBodyConditionReplacements(asset, {
         images: mappedImages,
         serviceTypeLabel: 'Accident Repair',
         serviceId,
     });
 
     const actorName = await getRequesterName(req.user);
+    await closeAssignmentPhotoReviewTask(asset._id, actorName);
 
     {
         const { routeShopServiceToBillingAfterComplete } = await import('./vehicleShopServiceScheduled.js');
@@ -946,16 +890,6 @@ export async function completeAccidentRepairService(asset, serviceId, serviceUpd
             dashboardMeta: accidentRepairDashboardMeta(asset, serviceId),
             appendActivity: appendAccidentRepairActivity,
             reqUser: req.user,
-        });
-    }
-
-    if (photoReview?.historyId) {
-        await notifyHrAccidentAssignmentPhotoReview({
-            asset,
-            serviceId,
-            historyId: photoReview.historyId,
-            actorName,
-            photoCount: photoReview.queued || 0,
         });
     }
 

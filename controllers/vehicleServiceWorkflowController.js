@@ -3,6 +3,7 @@ import AssetType from '../models/AssetType.js';
 import AssetHistory from '../models/AssetHistory.js';
 import EmployeeBasic from '../models/EmployeeBasic.js';
 import { uploadDocumentToS3 } from '../utils/s3Upload.js';
+import { applyInitiateFilesToAdminReview } from '../utils/copyInitiateFilesToAdminReview.js';
 import { syncDashboardAction } from '../utils/syncDashboard.js';
 import { closeAdminOfficerServiceTrackNotification } from '../utils/vehicleServiceAdminOfficerNotification.js';
 import { getDepartmentHOD, isUserInFlowchart } from '../utils/getDepartmentHOD.js';
@@ -1006,6 +1007,8 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
         }
     }
 
+    applyInitiateFilesToAdminReview(remarkMeta, sub.serviceType);
+
     if (
         remark !== undefined ||
         tireCondition?.data ||
@@ -1019,7 +1022,8 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
         (Array.isArray(paymentToGarageAttachments) && paymentToGarageAttachments.length) ||
         Number.isFinite(Number(serviceDurationDays)) ||
         Boolean(shopBlob?.data) ||
-        Boolean(completionBlob?.data)
+        Boolean(completionBlob?.data) ||
+        (Array.isArray(remarkMeta.supportingFiles) && remarkMeta.supportingFiles.length)
     ) {
         sub.remark = JSON.stringify(remarkMeta);
     }

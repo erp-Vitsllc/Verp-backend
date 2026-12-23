@@ -127,12 +127,53 @@ function resolveAmount(service, remark) {
     );
 }
 
+function selectedGaragePayAccountId(remark = {}) {
+    return String(remark.payAccountId || remark.garagePayAccountId || '').trim();
+}
+
+function selectedGaragePayAccountName(remark = {}) {
+    return String(remark.payAccountName || remark.garagePayAccountName || '').trim();
+}
+
+function selectedGarageBillAmount(service, remark = {}) {
+    return (
+        money(remark.billingTotalAmount) ||
+        money(remark.garageBillAmount) ||
+        money(remark.invoiceAmount) ||
+        resolveAmount(service, remark)
+    );
+}
+
+function garageBillLine({ accountId, amount, name = '', description = '' }) {
+    return {
+        accountId,
+        amount,
+        name,
+        description,
+        quantity: 1,
+        rate: amount,
+    };
+}
+
 /**
- * Multi payable-from rows (Accounts / Fine-style) → Zoho Bill Item Table lines.
- * Each row: description, Chart of Accounts, qty, amount (line total).
- * Falls back to a single payAccountId + amount when billingPayables is empty.
+ * Make Payment posts the bill amount to the Chart of Accounts chosen on the
+ * payment card. Employee liability stays on the fine; it does not pick each
+ * employee's Chart of Accounts. Legacy payable-from rows are used only when
+ * the payment card has no selected account.
  */
 export function resolveGarageZohoPayableLines(service, remark = {}) {
+    const selectedId = selectedGaragePayAccountId(remark);
+    const selectedAmt = selectedGarageBillAmount(service, remark);
+    if (selectedId && selectedAmt > 0) {
+        return [
+            garageBillLine({
+                accountId: selectedId,
+                amount: selectedAmt,
+                name: selectedGaragePayAccountName(remark),
+            }),
+        ];
+    }
+
     const rows = Array.isArray(remark.billingPayables) ? remark.billingPayables : [];
     const fromRows = rows
         .map((row) => {
@@ -156,24 +197,6 @@ export function resolveGarageZohoPayableLines(service, remark = {}) {
         .filter(Boolean);
 
     if (fromRows.length) return fromRows;
-
-    const fallbackId = String(remark.payAccountId || remark.garagePayAccountId || '').trim();
-    const fallbackAmt = resolveAmount(service, remark);
-    const fallbackName = String(
-        remark.payAccountName || remark.garagePayAccountName || '',
-    ).trim();
-    if (fallbackId && fallbackAmt > 0) {
-        return [
-            {
-                accountId: fallbackId,
-                amount: fallbackAmt,
-                name: fallbackName,
-                description: '',
-                quantity: 1,
-                rate: fallbackAmt,
-            },
-        ];
-    }
     return [];
 }
 
@@ -293,8 +316,20 @@ async function createOneGarageZohoBill({
         payAccountName: billSource.payAccountName || remark.payAccountName,
         garagePayAccountId: billSource.payAccountId || remark.garagePayAccountId,
         garagePayAccountName: billSource.payAccountName || remark.garagePayAccountName,
-        billingTotalAmount: billSource.billingTotalAmount || remark.billingTotalAmount,
-        garageBillAmount: billSource.garageBillAmount || remark.garageBillAmount,
+        billingTotalAmount:
+            billSource.billingTotalAmount ||
+            billSource.garageBillAmount ||
+            (billRemark ? billSource.amount : remark.billingTotalAmount),
+        garageBillAmount:
+            billSource.garageBillAmount ||
+            billSource.billingTotalAmount ||
+            (billRemark ? billSource.amount : remark.garageBillAmount),
+        invoiceAmount: billRemark
+            ? billSource.invoiceAmount ||
+              billSource.billingTotalAmount ||
+              billSource.garageBillAmount ||
+              billSource.amount
+            : remark.invoiceAmount,
     });
     const amount =
         payableLines.reduce((sum, line) => sum + line.amount, 0) ||
@@ -307,7 +342,7 @@ async function createOneGarageZohoBill({
     }
     if (!payableLines.length) {
         throw new Error(
-            'Each payable-from line needs a Chart of Accounts and amount greater than zero for the Zoho bill.',
+            'Select a Chart of Accounts and enter the invoice amount before creating the Zoho bill.',
         );
     }
     if (!(amount > 0)) {

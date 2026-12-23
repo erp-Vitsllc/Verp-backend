@@ -7,6 +7,13 @@ import AssetHistory from '../models/AssetHistory.js';
 import Company from '../models/Company.js';
 import User from '../models/User.js';
 import { signOrKeepAttachmentUrl, uploadDocumentToS3, persistStoredAttachmentValue, deleteDocumentFromS3, normalizeS3Key, s3ObjectExists } from '../utils/s3Upload.js';
+import { applyInitiateFilesToAdminReview } from '../utils/copyInitiateFilesToAdminReview.js';
+import {
+    isEmbeddedAttachmentValue,
+    loadSlimVehicleDocumentsForPaint,
+    slimVehicleDocumentsForPaint,
+    vehicleHasInvoiceFile,
+} from '../utils/slimVehicleDetailPayload.js';
 import { assertPdfAttachment } from './inventory/pdfAttachment.js';
 import { generatePdf } from '../utils/generatePdf.js';
 import { sendAssetAssignmentEmail } from '../utils/sendAssetAssignmentEmail.js';
@@ -5261,8 +5268,13 @@ export const getAssetItemDetail = async (req, res) => {
         const wantDocumentSigning =
             String(req.query.signDocuments || '').toLowerCase() === '1' ||
             String(req.query.signDocuments || '').toLowerCase() === 'true';
-        const skipInlineWriteHeals = deferLightDetail || (deferHeavyServiceSigning && !wantDocumentSigning);
+        // Document-tab signing still skips write-heals; those repairs run in the background.
+        const skipInlineWriteHeals = deferLightDetail || deferHeavyServiceSigning;
         const focusServiceId = String(req.query.serviceId || req.query.focusServiceId || '').trim();
+        // Vehicle details first paint: leave invoice PDFs and inspection photo JSON in Mongo.
+        // Service detail pages pass serviceId and still need the focused row's files.
+        const slimVehicleDocumentsForDetail =
+            !focusServiceId && (deferLightDetail || deferHeavyServiceSigning);
         let itemQuery = AssetItem.findById(id)
             .populate('assignedCompany', 'name nickName companyId companyShortName companyName')
             .populate({
@@ -5303,12 +5315,31 @@ export const getAssetItemDetail = async (req, res) => {
             .populate('categoryId', 'name imagePreview')
             // Lets the service tracker name the initiator on rows saved before the name was stored.
             .populate('services.requestedBy', 'firstName lastName employeeId');
+        if (slimVehicleDocumentsForDetail) {
+            itemQuery = itemQuery.select('-invoiceFile -documents -services.photos');
+        }
         // Lean light reads skip mongoose document overhead on large embedded arrays.
         if (deferLightDetail) itemQuery = itemQuery.lean();
         const item = await itemQuery;
 
         if (!item) {
             return res.status(404).json({ message: 'Asset not found' });
+        }
+
+        let slimDocumentsForPaint = null;
+        let hasInvoiceFile = false;
+        if (slimVehicleDocumentsForDetail) {
+            const [slimDocs, invoicePresent] = await Promise.all([
+                loadSlimVehicleDocumentsForPaint(item._id, {
+                    keepEmbeddedAttachments: wantDocumentSigning,
+                }),
+                vehicleHasInvoiceFile(item._id),
+            ]);
+            slimDocumentsForPaint = slimDocs;
+            hasInvoiceFile = invoicePresent;
+            item.documents = slimDocumentsForPaint;
+            item.hasInvoiceFile = hasInvoiceFile;
+            item.invoiceFile = null;
         }
 
         if (focusServiceId) {
@@ -5482,26 +5513,7 @@ export const getAssetItemDetail = async (req, res) => {
                 itemObj.services = services.map(slimService);
             }
             if (Array.isArray(itemObj.documents)) {
-                itemObj.documents = itemObj.documents.map((d) => ({
-                    _id: d._id,
-                    type: d.type,
-                    name: d.name,
-                    documentType: d.documentType,
-                    title: d.title,
-                    description: d.description,
-                    issueDate: d.issueDate,
-                    expiryDate: d.expiryDate,
-                    fee: d.fee,
-                    amount: d.amount,
-                    status: d.status,
-                    isLive: d.isLive,
-                    archiveReason: d.archiveReason,
-                    meta: d.meta,
-                    createdAt: d.createdAt,
-                    updatedAt: d.updatedAt,
-                    attachment: d.attachment || null,
-                    hasAttachment: Boolean(d.attachment),
-                }));
+                itemObj.documents = slimVehicleDocumentsForPaint(itemObj.documents);
             }
             if (Array.isArray(itemObj.images) && itemObj.images.length > 2) {
                 itemObj.images = itemObj.images.slice(0, 2);
@@ -5521,6 +5533,7 @@ export const getAssetItemDetail = async (req, res) => {
             }
 
             itemObj.deferredAttachmentSigning = true;
+            itemObj.hasInvoiceFile = Boolean(item.hasInvoiceFile);
             itemObj.canRespondToServiceWorkflow = false;
             itemObj.canApproveAssetCreation = false;
             itemObj.assetController = null;
@@ -5531,30 +5544,8 @@ export const getAssetItemDetail = async (req, res) => {
                 typeName: item?.typeId?.name || '',
             });
 
-            // Heal stuck inspection status before light paint so Profile Status % is correct.
-            const inspStatusLight = String(item.vehicleInspectionStatus || '').toLowerCase();
-            if (['active', 'draft', 'pending_hr'].includes(inspStatusLight)) {
-                try {
-                    const { healOrphanedVehicleInspectionStatus } = await import(
-                        '../utils/healOrphanedVehicleInspectionStatus.js'
-                    );
-                    const healResult = await healOrphanedVehicleInspectionStatus(item._id);
-                    if (healResult?.healed && healResult.asset) {
-                        item.vehicleInspectionStatus =
-                            healResult.asset.vehicleInspectionStatus ?? null;
-                        item.vehicleInspectionHandoverHistoryId =
-                            healResult.asset.vehicleInspectionHandoverHistoryId ?? null;
-                        if (Array.isArray(healResult.asset.documents)) {
-                            item.documents = healResult.asset.documents;
-                        }
-                    }
-                } catch (healInspErr) {
-                    console.warn(
-                        '[getAssetItemDetail] inspection heal (light) failed:',
-                        healInspErr?.message || healInspErr,
-                    );
-                }
-            }
+            // Inspection heal reloads the full documents array. Keep it off first paint;
+            // the background block below still repairs stuck inspection status.
 
             // Keep photo/imagePreview as storage keys on light paint.
             // Vehicle header loads via /storage/file proxy — browser Wasabi signed URLs often break (DNS/CORS).
@@ -5578,26 +5569,7 @@ export const getAssetItemDetail = async (req, res) => {
             itemObj.vehicleInspectionHandoverHistoryId =
                 item.vehicleInspectionHandoverHistoryId ?? null;
             if (Array.isArray(item.documents)) {
-                itemObj.documents = item.documents.map((d) => ({
-                    _id: d._id,
-                    type: d.type,
-                    name: d.name,
-                    documentType: d.documentType,
-                    title: d.title,
-                    description: d.description,
-                    issueDate: d.issueDate,
-                    expiryDate: d.expiryDate,
-                    fee: d.fee,
-                    amount: d.amount,
-                    status: d.status,
-                    isLive: d.isLive,
-                    archiveReason: d.archiveReason,
-                    meta: d.meta,
-                    createdAt: d.createdAt,
-                    updatedAt: d.updatedAt,
-                    attachment: d.attachment || null,
-                    hasAttachment: Boolean(d.attachment),
-                }));
+                itemObj.documents = slimVehicleDocumentsForPaint(item.documents);
             }
 
             // Pay-status sync already runs in the background block below.
@@ -5617,7 +5589,7 @@ export const getAssetItemDetail = async (req, res) => {
                         await healOrphanedVehicleInspectionStatus(assetIdForBg);
 
                         const bgItem = await AssetItem.findById(assetIdForBg).select(
-                            'services activeServiceWorkflow onServiceActive status assignedTo plateEmirate plateNumber assetId name currentKilometer nextServiceDate vehicleProfileActivationStatus vehicleInspectionStatus vehicleBrand modelYear imagePreview photo images documents registrationExpiryDate insuranceExpiryDate typeId',
+                            'services activeServiceWorkflow onServiceActive status assignedTo plateEmirate plateNumber assetId name currentKilometer nextServiceDate vehicleProfileActivationStatus vehicleInspectionStatus vehicleBrand modelYear imagePreview photo images registrationExpiryDate insuranceExpiryDate typeId',
                         );
                         if (!bgItem) return;
                         try {
@@ -5649,7 +5621,9 @@ export const getAssetItemDetail = async (req, res) => {
                             const { syncVehicleProfileIncompleteNotifications } = await import(
                                 '../utils/syncVehicleProfileIncompleteNotifications.js'
                             );
-                            await syncVehicleProfileIncompleteNotifications(bgItem, {
+                            const profileAsset = bgItem.toObject();
+                            profileAsset.documents = await loadSlimVehicleDocumentsForPaint(assetIdForBg);
+                            await syncVehicleProfileIncompleteNotifications(profileAsset, {
                                 reason: 'Vehicle detail opened while profile incomplete',
                                 sendEmail: true,
                             });
@@ -6144,6 +6118,21 @@ export const getAssetItemDetail = async (req, res) => {
         }
 
         const itemObj = item.toObject();
+        if (slimVehicleDocumentsForDetail) {
+            itemObj.documents =
+                slimDocumentsForPaint ||
+                slimVehicleDocumentsForPaint(itemObj.documents, {
+                    keepEmbeddedAttachments: wantDocumentSigning,
+                });
+            itemObj.hasInvoiceFile = Boolean(hasInvoiceFile || itemObj.invoiceFile);
+            if (!wantDocumentSigning) {
+                itemObj.invoiceFile = null;
+                itemObj.deferredAttachmentSigning = true;
+            } else if (isEmbeddedAttachmentValue(itemObj.invoiceFile)) {
+                // Keep the 300KB+ PDF out of the document-tab JSON; the UI loads it on click.
+                itemObj.invoiceFile = null;
+            }
+        }
 
         // Always expose who must Accept + Waiting name (fixes stale UI for already-pending assigns).
         try {
@@ -6180,6 +6169,21 @@ export const getAssetItemDetail = async (req, res) => {
             }
         } catch {
             /* non-fatal */
+        }
+
+        if (slimVehicleDocumentsForDetail) {
+            itemObj.documents =
+                slimDocumentsForPaint ||
+                slimVehicleDocumentsForPaint(itemObj.documents, {
+                    keepEmbeddedAttachments: wantDocumentSigning,
+                });
+            itemObj.hasInvoiceFile = Boolean(hasInvoiceFile || itemObj.invoiceFile);
+            if (!wantDocumentSigning) {
+                itemObj.invoiceFile = null;
+                itemObj.deferredAttachmentSigning = true;
+            } else if (isEmbeddedAttachmentValue(itemObj.invoiceFile)) {
+                itemObj.invoiceFile = null;
+            }
         }
 
         // Clear info-only Accept/Reject outcome bells once the user opens the asset
@@ -6395,6 +6399,9 @@ export const getAssetItemDetail = async (req, res) => {
                         if (Array.isArray(remarkObj.extraQuotations)) {
                             remarkObj.extraQuotations = await signRemarkImages(remarkObj.extraQuotations);
                         }
+                        if (remarkObj.tireConditionUrl) {
+                            remarkObj.tireConditionUrl = await signKey(remarkObj.tireConditionUrl);
+                        }
                         service.remark = JSON.stringify(remarkObj);
                     }
                 } catch (_e) {
@@ -6520,9 +6527,10 @@ export const getAssetItemDetail = async (req, res) => {
                     ...servicesToSign.map((s) => signOneService(s)),
                 ];
             } else if (wantDocumentSigning) {
-                // Document tab on-demand: sign docs/header/accessories only.
+                // Document tab: keep storage keys. The viewer loads files through /storage/file,
+                // and S3 HeadObject signing was adding several seconds per attachment.
                 itemObj.deferredAttachmentSigning = false;
-                signTasks = [...nonServiceAttachmentSignTasks, vehicleAccessoriesListSignTask];
+                signTasks = [];
             } else {
                 // Vehicle details upgrade: always sign header photo; skip heavy doc/service fan-out.
                 signTasks = [...headerSignTasks];
@@ -6794,23 +6802,34 @@ export const getAssetItemDetail = async (req, res) => {
         }
 
         // Cache-only pay status before response; live Zoho unpaid checks run after send.
-        try {
-            const paySyncDoc = await AssetItem.findById(item._id).select('services');
-            if (paySyncDoc) {
-                const { updatedCount } = await syncVehicleServicePaymentStatusFromZoho(paySyncDoc, {
-                    fetchLive: false,
-                });
-                if (updatedCount > 0) {
-                    itemObj.services = paySyncDoc.services;
+        // Deferred first paint skips this extra services read — background sync covers it.
+        if (!deferHeavyServiceSigning) {
+            try {
+                const paySyncDoc = await AssetItem.findById(item._id).select('services');
+                if (paySyncDoc) {
+                    const { updatedCount } = await syncVehicleServicePaymentStatusFromZoho(paySyncDoc, {
+                        fetchLive: false,
+                    });
+                    if (updatedCount > 0) {
+                        itemObj.services = paySyncDoc.services;
+                    }
                 }
+            } catch (paySyncErr) {
+                console.warn(
+                    '[getAssetItemDetail] Zoho pay cache sync failed:',
+                    paySyncErr?.message || paySyncErr,
+                );
             }
-        } catch (paySyncErr) {
-            console.warn(
-                '[getAssetItemDetail] Zoho pay cache sync failed:',
-                paySyncErr?.message || paySyncErr,
-            );
         }
 
+        if (process.env.NODE_ENV !== 'production') {
+            const mode = wantDocumentSigning
+                ? 'documents'
+                : deferHeavyServiceSigning
+                    ? 'deferred'
+                    : 'full';
+            console.log(`[getAssetItemDetail] ${mode} ${id} ${Date.now() - detailStartedAt}ms`);
+        }
         res.status(200).json(itemObj);
 
         // After response: background oil/shop sync so UI is not blocked (data unchanged; next visit sees updates).
@@ -6887,6 +6906,39 @@ export const getAssetItemDetail = async (req, res) => {
         return;
     } catch (error) {
         res.status(500).json({ message: 'Server Error' });
+    }
+};
+
+// @desc    Stream a vehicle invoice without putting base64 PDFs on the detail payload
+// @route   GET /api/AssetItem/detail/:id/invoice
+// @access  Private
+export const getAssetItemInvoice = async (req, res) => {
+    try {
+        const item = await AssetItem.findById(req.params.id).select('invoiceFile').lean();
+        const raw = String(item?.invoiceFile || '').trim();
+        if (!raw) {
+            return res.status(404).json({ message: 'Invoice not found' });
+        }
+        if (raw.startsWith('data:')) {
+            const match = raw.match(/^data:([^;,]+)?(;base64)?,(.*)$/s);
+            if (!match) {
+                return res.status(404).json({ message: 'Invoice not found' });
+            }
+            const mimeType = match[1] || 'application/pdf';
+            const buffer = match[2]
+                ? Buffer.from(match[3], 'base64')
+                : Buffer.from(decodeURIComponent(match[3] || ''), 'utf8');
+            res.setHeader('Content-Type', mimeType);
+            res.setHeader('Content-Disposition', 'inline; filename="invoice.pdf"');
+            return res.send(buffer);
+        }
+        const signed = await signOrKeepAttachmentUrl(raw);
+        if (signed && /^https?:\/\//i.test(String(signed))) {
+            return res.redirect(String(signed));
+        }
+        return res.status(404).json({ message: 'Invoice not found' });
+    } catch (error) {
+        return res.status(500).json({ message: 'Server Error' });
     }
 };
 
@@ -13064,6 +13116,38 @@ export const getHistoryRecord = async (req, res) => {
         }
 
         try {
+            const pendingStatus = String(
+                recordForResponse?.details?.pendingServicePhotoReview?.status || '',
+            ).toLowerCase();
+            if (pendingStatus === 'pending') {
+                const assetForPhotos = await AssetItem.findById(record.assetId);
+                if (assetForPhotos) {
+                    const { applyPendingServicePhotoReviewDirectly } = await import(
+                        '../utils/applyServiceBodyConditionReplacements.js'
+                    );
+                    const photoResult = await applyPendingServicePhotoReviewDirectly(
+                        assetForPhotos,
+                        historyId,
+                    );
+                    if (photoResult?.applied) {
+                        recordForResponse = await AssetHistory.findById(historyId)
+                            .populate('performedBy', 'firstName lastName employeeId signature')
+                            .populate({
+                                path: 'assignedTo',
+                                select: 'firstName lastName employeeId primaryReportee enablePortalAccess companyEmail signature',
+                                populate: {
+                                    path: 'primaryReportee',
+                                    select: 'firstName lastName employeeId signature',
+                                },
+                            });
+                    }
+                }
+            }
+        } catch {
+            /* non-fatal */
+        }
+
+        try {
             const assetMeta = await AssetItem.findById(record.assetId)
                 .select('pendingActionDetails assignmentType assignedDays')
                 .lean();
@@ -14561,6 +14645,7 @@ export const addAssetService = async (req, res) => {
                     supportingFileUrls.push({
                         url: uploadResult.publicId,
                         name: file.name || 'Supporting file',
+                        mime: file.mime || file.mimeType || '',
                     });
                 } catch (error) {
                     return res.status(500).json({ message: 'Failed to upload supporting files' });
@@ -14624,6 +14709,7 @@ export const addAssetService = async (req, res) => {
         if (supportingFileUrls.length) {
             remarkObj.supportingFiles = supportingFileUrls;
         }
+        applyInitiateFilesToAdminReview(remarkObj, serviceType);
         remarkObj.requestStatus =
             isVehicleAssetForServiceGate() &&
                 (String(serviceType || '').trim() === 'Oil Service' || isVehicleServiceTabRequestType(serviceType)) &&
@@ -21030,27 +21116,41 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
             await syncPendingAssignmentDashboardRowsForUser(relevantIds, targetEmployeeId);
             await healStaleOilServicePendingDashboardActions();
         }
-        if (scope !== 'tools') {
-            await syncVehicleAccessFuelReminder().catch((err) => {
-                console.error('[VehicleFuel] access fuel reminder sync failed:', err?.message || err);
+        const runVehicleInboxMaintenance = async () => {
+            if (scope !== 'tools') {
+                await syncVehicleAccessFuelReminder().catch((err) => {
+                    console.error('[VehicleFuel] access fuel reminder sync failed:', err?.message || err);
+                });
+            }
+            // Admin Officer bell: one notice per service the fleet list still shows as Pending,
+            // from create/initiate until that service is completed.
+            if (seesOpenVehicleServices && scope !== 'tools') {
+                await restoreMissingAdminOfficerServiceTracks();
+            }
+            // Accounts bell: put Make Payment tasks back so open cards show for Accounts.
+            if (scope === 'vehicle') {
+                await restoreMissingFleetHandoverNotices();
+            }
+            if (isAccountsRoleHolder && scope !== 'tools') {
+                await restoreMissingOilAccountsMakePaymentNotifications();
+                const { restoreMissingShopMakePaymentNotifications } = await import(
+                    '../utils/vehicleShopServiceScheduled.js'
+                );
+                await restoreMissingShopMakePaymentNotifications();
+            }
+        };
+        // Badge/sidebar skipSync must not hold vehicle details behind fleet-wide restores.
+        if (skipSync) {
+            setImmediate(() => {
+                void runVehicleInboxMaintenance().catch((err) => {
+                    console.error(
+                        '[getPendingAssetDashboardInbox] vehicle maintenance:',
+                        err?.message || err,
+                    );
+                });
             });
-        }
-        // Admin Officer bell: one notice per service the fleet list still shows as Pending,
-        // from create/initiate until that service is completed.
-        if (seesOpenVehicleServices && scope !== 'tools') {
-            await restoreMissingAdminOfficerServiceTracks();
-        }
-        // Accounts bell (including skipSync sidebar loads): put Make Payment tasks back
-        // before the inbox query, so open Make Payment cards show for the current Accounts person.
-        if (scope === 'vehicle') {
-            await restoreMissingFleetHandoverNotices();
-        }
-        if (isAccountsRoleHolder && scope !== 'tools') {
-            await restoreMissingOilAccountsMakePaymentNotifications();
-            const { restoreMissingShopMakePaymentNotifications } = await import(
-                '../utils/vehicleShopServiceScheduled.js'
-            );
-            await restoreMissingShopMakePaymentNotifications();
+        } else {
+            await runVehicleInboxMaintenance();
         }
 
         const parseExtra3 = (raw) => {

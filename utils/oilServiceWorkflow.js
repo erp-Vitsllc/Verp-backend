@@ -2628,7 +2628,7 @@ export async function advanceOilCashAfterAccountsApprove(asset, wf, actorName) {
     const liveForPay = parseOilServiceRemark(service);
     if (!remarkHasGaragePayAccount(liveForPay)) {
         throw new Error(
-            'Each payable-from line needs a Chart of Accounts and amount before Accounts can approve and create the Zoho bill.',
+            'Select a Chart of Accounts and enter the invoice amount before Accounts can approve and create the Zoho bill.',
         );
     }
 
