@@ -106,7 +106,7 @@ export function buildVehicleServiceScheduledEmailHtml(p = {}) {
             <p><strong>Additional Instructions</strong><br/>${esc(display(p.instructions)).replace(/\n/g, '<br/>')}</p>
             <p><strong>Documents to Submit</strong><br/>${documentHtml}</p>
             <p>Please ensure the vehicle is delivered to the garage as scheduled.</p>
-            <p><strong>View Service Schedule:</strong> <a href="${esc(detailsUrl)}">${esc(detailsUrl)}</a></p>
+            <p><a href="${esc(detailsUrl)}"><strong>View Service Schedule</strong></a></p>
             <p>Regards,<br/>VERP – Vehicle Management System</p>
         </div>`;
 }

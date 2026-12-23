@@ -16,6 +16,7 @@ import { userIsFlowchartAdminOfficerEmployeeOnly } from '../utils/assetApprovalH
 import { isVehicleSold, SOLD_VEHICLE_LOCKED_MESSAGE } from '../utils/vehicleSoldGate.js';
 import { adminEnteredTheServiceDetails } from '../utils/vehicleServiceActors.js';
 import { assertServiceKmReading } from '../utils/vehicleServiceKmReading.js';
+import { assertPdfAttachment } from './inventory/pdfAttachment.js';
 import {
     actorMayManageOilService,
     userIsOilServiceAdminOfficer,
@@ -439,6 +440,9 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
             ? invoice
             : null;
     const shopBlob = shopInvoice?.data ? shopInvoice : null;
+    assertPdfAttachment(completionBlob);
+    assertPdfAttachment(shopBlob);
+    if (!isCarWashService) assertPdfAttachment(invoice);
 
     let carWashInvoiceUrl = String(sub.invoice || '').trim() || null;
     if (isCarWashService && invoice?.data) {
@@ -1367,6 +1371,7 @@ function clearAccountsApprovalStamps(remark) {
     delete remark.accountsGarageApprovedByName;
     delete remark.accountsApprovedAt;
     delete remark.accountsApprovedByName;
+    delete remark.scheduleEmailAt;
 }
 
 function clearScheduleAndCompletionStamps(remark) {
@@ -1382,6 +1387,7 @@ function clearScheduleAndCompletionStamps(remark) {
     delete remark.whatsAppCompletedMissingNumber;
     delete remark.whatsAppScheduleNotifiedAt;
     delete remark.whatsAppScheduleMissingNumber;
+    delete remark.scheduledOwnerEmailAt;
 }
 
 /** Drop approvals that come after the stage a rejection returns to. */

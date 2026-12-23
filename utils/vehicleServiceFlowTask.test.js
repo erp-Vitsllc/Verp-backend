@@ -146,3 +146,43 @@ test("an old waiting HR step does not retry the approval mail", () => {
     });
     assert.equal(focusedServiceNeedsApprovalEmailRetry(asset, service), false);
 });
+
+test("a recent Accounts approval retries the missing schedule mail", () => {
+    const { asset, service } = serviceAsset("scheduled_service", {
+        requestStatus: "submitted",
+        workflowStage: "scheduled_service",
+        accountsQuoteApprovedAt: new Date().toISOString(),
+    });
+    assert.equal(focusedServiceNeedsApprovalEmailRetry(asset, service), true);
+});
+
+test("an already stamped schedule step does not retry the mail", () => {
+    const { asset, service } = serviceAsset("scheduled_service", {
+        requestStatus: "submitted",
+        workflowStage: "scheduled_service",
+        accountsQuoteApprovedAt: new Date().toISOString(),
+        scheduleEmailAt: new Date().toISOString(),
+    });
+    assert.equal(focusedServiceNeedsApprovalEmailRetry(asset, service), false);
+});
+
+test("a recent Complete Service step retries the missing owner schedule mail", () => {
+    const { asset, service } = serviceAsset("scheduled_service", {
+        requestStatus: "submitted",
+        workflowStage: "scheduled_service",
+        garageSubmittedAt: new Date().toISOString(),
+        serviceScheduleCompletedAt: new Date().toISOString(),
+    });
+    assert.equal(focusedServiceNeedsApprovalEmailRetry(asset, service), true);
+});
+
+test("an already stamped Complete Service step does not retry the owner schedule mail", () => {
+    const { asset, service } = serviceAsset("scheduled_service", {
+        requestStatus: "submitted",
+        workflowStage: "scheduled_service",
+        garageSubmittedAt: new Date().toISOString(),
+        serviceScheduleCompletedAt: new Date().toISOString(),
+        scheduledOwnerEmailAt: new Date().toISOString(),
+    });
+    assert.equal(focusedServiceNeedsApprovalEmailRetry(asset, service), false);
+});

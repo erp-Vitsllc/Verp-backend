@@ -1096,7 +1096,8 @@ export async function approveOilAccountsQuote(asset, serviceId, reqUser, payment
     }
 
     const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
-    await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: !scheduleAlreadySaved }).catch((error) => {
+    const liveForScheduleMail = await AssetItem.findById(asset._id);
+    await syncVehicleServiceFlowFromAsset(liveForScheduleMail || asset, serviceId, { email: !scheduleAlreadySaved }).catch((error) => {
         console.error('[OilService] Flow task handoff failed:', error?.message || error);
     });
     const { maybeNotifyVehicleServiceScheduledWhatsApp } = await import('./vehicleServiceAssigneeWhatsApp.js');

@@ -3,7 +3,7 @@ import DashboardAction from '../models/DashboardAction.js';
 import EmployeeBasic from '../models/EmployeeBasic.js';
 import TaskManagerTask from '../models/TaskManagerTask.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
-import { sendVehicleServiceWorkflowEmail, buildVehicleServiceStepMail, buildVehicleServiceHrApprovalMail, buildVehicleServiceHrRejectionMail, buildVehicleServiceAccountsRejectionMail, buildVehicleServiceHrResubmitMail, buildVehicleServiceAccountsApprovalMail, buildVehicleServiceAccountsResubmitMail, buildVehicleServicePaymentMail, sendVehicleServiceCreatedAdminEmail } from './sendVehicleServiceWorkflowEmail.js';
+import { sendVehicleServiceWorkflowEmail, buildVehicleServiceStepMail, buildVehicleServiceHrApprovalMail, buildVehicleServiceHrRejectionMail, buildVehicleServiceAccountsRejectionMail, buildVehicleServiceHrResubmitMail, buildVehicleServiceAccountsApprovalMail, buildVehicleServiceAccountsResubmitMail, buildVehicleServicePaymentMail, buildVehicleServiceScheduleMail, sendVehicleServiceCreatedAdminEmail } from './sendVehicleServiceWorkflowEmail.js';
 import { buildEmailDedupeKey } from './emailDispatch.js';
 import { finishWorkflowTasksForActions, pushTaskHistory, createdHistoryEntry } from './employeeWorkflowTask.js';
 import {
@@ -84,6 +84,22 @@ function garageSubmitted(remark) {
         || remark.scheduleSubmitStatus
         || remark.oilServiceScheduledAt,
     );
+}
+
+function accountsApprovedForSchedule(remark = {}) {
+    return Boolean(
+        String(
+            remark.accountsQuoteApprovedAt
+            || remark.accountsApprovedAt
+            || remark.accountsGarageApprovedAt
+            || '',
+        ).trim(),
+    );
+}
+
+function adminScheduleStillOpen(remark = {}) {
+    return !String(remark.garageSubmittedByName || '').trim()
+        && !String(remark.serviceScheduleCompletedAt || '').trim();
 }
 
 /**
@@ -438,7 +454,7 @@ function recentWorkflowStamp(...values) {
     });
 }
 
-/** Retry a missed HR or Accounts approval letter for a request that is still waiting on that step. */
+/** Retry a missed HR, Accounts, or Schedule letter for a request that is still waiting on that step. */
 export function focusedServiceNeedsApprovalEmailRetry(asset, service) {
     if (!asset || !service) return false;
     const remark = parseRemark(service);
@@ -476,7 +492,54 @@ export function focusedServiceNeedsApprovalEmailRetry(asset, service) {
             remark.accountsResubmittedAt,
         );
     }
+    if (
+        role === 'schedule'
+        && !remark.awaitingResend
+        && accountsApprovedForSchedule(remark)
+        && adminScheduleStillOpen(remark)
+        && !String(remark.scheduleEmailAt || '').trim()
+    ) {
+        return recentWorkflowStamp(
+            remark.accountsQuoteApprovedAt,
+            remark.accountsApprovedAt,
+            remark.accountsGarageApprovedAt,
+        );
+    }
+    if (
+        role === 'complete'
+        && !remark.awaitingResend
+        && !String(remark.scheduledOwnerEmailAt || '').trim()
+    ) {
+        return recentWorkflowStamp(
+            remark.serviceScheduleCompletedAt,
+            remark.garageSubmittedAt,
+            remark.scheduleSubmittedAt,
+            remark.oilServiceScheduledAt,
+        );
+    }
     return false;
+}
+
+async function sendCompleteServiceOwnerScheduleMail(asset, service) {
+    const AssetItem = (await import('../models/AssetItem.js')).default;
+    const populated = await AssetItem.findById(asset._id)
+        .populate({
+            path: 'assignedTo',
+            select: 'firstName lastName employeeId companyEmail workEmail personalEmail email company',
+            populate: [
+                { path: 'primaryReportee', select: 'firstName lastName employeeId companyEmail workEmail' },
+                { path: 'company', select: 'name nickName email' },
+            ],
+        })
+        .lean();
+    const liveService = (populated?.services || []).find((row) => String(row?._id) === String(service._id)) || service;
+    const { sendVehicleServiceScheduledNotificationEmail } = await import('./sendVehicleServiceScheduledNotificationEmail.js');
+    return sendVehicleServiceScheduledNotificationEmail({
+        asset: populated || asset,
+        remark: parseRemark(liveService),
+        service: liveService,
+        serviceTypeLabel: liveService?.serviceType || '',
+    });
 }
 
 export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email = true } = {}) {
@@ -746,6 +809,41 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
     const sendPaymentMail = holder.role === 'payment'
         && !holder.remark?.awaitingResend
         && !holder.remark?.paymentEmailAt;
+    const sendScheduleMail = holder.role === 'schedule'
+        && !holder.remark?.awaitingResend
+        && accountsApprovedForSchedule(holder.remark)
+        && adminScheduleStillOpen(holder.remark)
+        && !holder.remark?.scheduleEmailAt;
+    const completeOwnerMailMissing = holder.role === 'complete'
+        && !holder.remark?.awaitingResend
+        && !String(holder.remark?.scheduledOwnerEmailAt || '').trim();
+    const sendCompleteOwnerMail = completeOwnerMailMissing && (
+        email
+        || recentWorkflowStamp(
+            holder.remark?.serviceScheduleCompletedAt,
+            holder.remark?.garageSubmittedAt,
+            holder.remark?.scheduleSubmittedAt,
+            holder.remark?.oilServiceScheduledAt,
+        )
+    );
+    if (sendCompleteOwnerMail) {
+        const ownerMail = await sendCompleteServiceOwnerScheduleMail(asset, service).catch((error) => {
+            console.error('[VehicleService] Complete Service owner schedule email failed:', error?.message || error);
+            return { ok: false, reason: 'error' };
+        });
+        if (ownerMail?.ok || ownerMail?.reason === 'duplicate') {
+            const stored = parseRemark(service);
+            stored.scheduledOwnerEmailAt = stored.scheduledOwnerEmailAt || new Date().toISOString();
+            service.remark = JSON.stringify(stored);
+            if (holder.remark) holder.remark.scheduledOwnerEmailAt = stored.scheduledOwnerEmailAt;
+            asset.markModified?.('services');
+            if (typeof asset.save === 'function') {
+                await asset.save().catch((error) => {
+                    console.error('[VehicleService] Could not store owner schedule mail stamp:', error?.message || error);
+                });
+            }
+        }
+    }
     const rejectedFrom = String(holder.remark?.workflowRejectedFrom || '').toLowerCase();
     const sendHrRejectionMail = holder.role === 'admin'
         && Boolean(holder.remark?.awaitingResend)
@@ -753,7 +851,7 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
     const sendAccountsRejectionMail = holder.role === 'admin'
         && Boolean(holder.remark?.awaitingResend)
         && (rejectedFrom === 'accounts' || rejectedFrom === 'pending_accounts');
-    if (email && (assigneeChanged || !keep || sendHrApprovalMail || sendAccountsApprovalMail || sendPaymentMail || sendHrRejectionMail || sendAccountsRejectionMail || sendHrResubmitMail || sendAccountsResubmitMail)) {
+    if (email && holder.role !== 'complete' && (assigneeChanged || !keep || sendHrApprovalMail || sendAccountsApprovalMail || sendPaymentMail || sendScheduleMail || sendHrRejectionMail || sendAccountsRejectionMail || sendHrResubmitMail || sendAccountsResubmitMail)) {
         const linkPath = vehicleServiceDetailsPath(asset._id, service._id, holder.serviceType);
         const detailRows = serviceEmailRows(holder, service);
         let cc = [];
@@ -827,6 +925,13 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                           accountsName: assigneeName,
                           requesterName,
                       })
+                    : sendScheduleMail
+                      ? buildVehicleServiceScheduleMail({
+                          asset,
+                          service,
+                          remark: holder.remark || {},
+                          adminName: assigneeName,
+                      })
                     : buildVehicleServiceStepMail({
                           role: holder.role,
                           asset,
@@ -873,6 +978,13 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                             String(service._id || ''),
                             String(holder.remark?.vehicleServiceCompletedAt || holder.remark?.oilServiceEndedAt || ''),
                         ])
+                        : sendScheduleMail
+                        ? buildEmailDedupeKey([
+                            'VehicleServiceSchedule',
+                            String(asset._id || ''),
+                            String(service._id || ''),
+                            String(holder.remark?.accountsQuoteApprovedAt || holder.remark?.accountsApprovedAt || holder.remark?.accountsGarageApprovedAt || ''),
+                        ])
                         : '',
                 }).catch((error) => {
                     console.error('[VehicleService] Flow task email failed:', error?.message || error);
@@ -880,7 +992,7 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                 })
                 : { sent: false, reason: 'build_failed' };
             const mailDelivered = Boolean(mailResult?.sent || mailResult?.reason === 'duplicate');
-            if (mailDelivered && (sendHrApprovalMail || sendHrResubmitMail || sendAccountsApprovalMail || sendAccountsResubmitMail || sendPaymentMail)) {
+            if (mailDelivered && (sendHrApprovalMail || sendHrResubmitMail || sendAccountsApprovalMail || sendAccountsResubmitMail || sendPaymentMail || sendScheduleMail)) {
                 const stored = parseRemark(service);
                 if (sendHrApprovalMail || sendHrResubmitMail) {
                     stored.hrApprovalEmailAt = stored.hrApprovalEmailAt || new Date().toISOString();
@@ -894,6 +1006,9 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                 }
                 if (sendPaymentMail) {
                     stored.paymentEmailAt = stored.paymentEmailAt || new Date().toISOString();
+                }
+                if (sendScheduleMail) {
+                    stored.scheduleEmailAt = stored.scheduleEmailAt || new Date().toISOString();
                 }
                 if (sendAccountsResubmitMail) {
                     stored.accountsResubmitEmailPending = false;
@@ -913,6 +1028,9 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                     }
                     if (sendPaymentMail) {
                         holder.remark.paymentEmailAt = stored.paymentEmailAt;
+                    }
+                    if (sendScheduleMail) {
+                        holder.remark.scheduleEmailAt = stored.scheduleEmailAt;
                     }
                     if (sendAccountsResubmitMail) {
                         holder.remark.accountsResubmitEmailPending = false;
