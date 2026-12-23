@@ -1565,13 +1565,13 @@ async function notifyStakeholders({
 
 /**
  * Admin Officer dashboard/task when oil goes On Service.
- * Assignees already get the formal "Vehicle Service Scheduled Notification" on Accounts Approve
- * (cash) or Admin schedule (warranty) — do not send the short On Service letter to them again.
+ * Assignees already get the formal "Vehicle Service Scheduled Notification" when Admin
+ * completes Schedule/Reschedule — do not send the short On Service letter.
  */
 async function notifyOilServiceWentLiveIfNeeded(
     asset,
     serviceRecordId,
-    { detailLine, skipEmail = false } = {},
+    { detailLine } = {},
 ) {
     const wf = asset?.activeServiceWorkflow;
     if (!wf || wf.oilServiceLiveNotifiedAt) return false;
@@ -1611,7 +1611,7 @@ async function notifyOilServiceWentLiveIfNeeded(
             detailLine: message,
             detailRows: scheduleRows,
             oilStage: 'on_service',
-            skipEmail,
+            skipEmail: true,
         });
     }
 

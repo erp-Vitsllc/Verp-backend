@@ -164,6 +164,7 @@ async function notifyShopServiceRecipients({
     dashboardMeta,
     cc = [],
     pendingStage = '',
+    skipEmail = false,
 }) {
     const service = (Array.isArray(asset?.services) ? asset.services : []).find(
         (s) => String(s?._id) === String(serviceRecordId),
@@ -179,17 +180,19 @@ async function notifyShopServiceRecipients({
             actionLabel,
             extra2: detailLine,
         });
-        await sendVehicleServiceWorkflowEmail({
-            recipient,
-            asset,
-            stageLabel: copy.stageLabel,
-            actionLabel: copy.actionLabel,
-            detailLine: copy.detailLine,
-            detailRows,
-            serviceReqNo,
-            linkPath,
-            cc,
-        });
+        if (!skipEmail) {
+            await sendVehicleServiceWorkflowEmail({
+                recipient,
+                asset,
+                stageLabel: copy.stageLabel,
+                actionLabel: copy.actionLabel,
+                detailLine: copy.detailLine,
+                detailRows,
+                serviceReqNo,
+                linkPath,
+                cc,
+            });
+        }
         if (recipient._id) {
             await syncDashboardAction({
                 requestId: asset._id,
@@ -341,7 +344,8 @@ async function notifyShopServiceWentLiveIfNeeded({
     const remark = parseRemark(service);
     const scheduleRows = buildShopScheduleEmailDetailRows(remark, serviceTypeLabel);
 
-    // Oil parity: On Service email goes to Admin only (assignee already got formal scheduled letter).
+    // Formal scheduled letter already went to the assigned user. Keep the Admin inbox task.
+    // Do not send the short On Service pending letter.
     if (adminOfficer?._id) {
         await notifyShopServiceRecipients({
             asset: populated,
@@ -354,6 +358,7 @@ async function notifyShopServiceWentLiveIfNeeded({
             linkPath,
             dashboardMeta,
             pendingStage: 'On Service',
+            skipEmail: true,
         });
     }
 
