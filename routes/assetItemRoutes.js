@@ -937,10 +937,10 @@ router.put('/bulk/on-service-action', protect, requireAssetControllerOrAdmin, (r
 });
 router.put('/:id/assign', protect, requireAssetAssignAccess, assignAssetItem);
 router.put('/:id/transfer-assignee', protect, requireAssetControllerOrAdmin, transferAssigneeAsset);
+router.put('/bulk/respond', protect, bulkRespondToAssignment);
 router.put('/:id/respond', protect, respondToAssignment);
 router.put('/:id/force-assign', protect, forceAssignUnacknowledgedToolsAsset);
 router.put('/:id/revert-pending-assignment', protect, revertUnacknowledgedToolsAssignment);
-router.put('/bulk/respond', protect, bulkRespondToAssignment);
 router.post('/transfer', protect, requireAssetControllerOrAdmin, transferAsset);
 router.put('/bulk/approve-creation', protect, requireAssetControllerOrAdmin, bulkRespondToAssetCreation);
 router.put('/:id/approve-creation', protect, requireAssetCreationApprover, respondToAssetCreation);

@@ -349,6 +349,13 @@ function historyEntryForMonth(salaryDoc, ym) {
         matching.sort((a, b) => String(historyFromMonth(b) || '').localeCompare(String(historyFromMonth(a) || '')));
         return matching[0];
     }
+    const started = history
+        .filter((entry) => {
+            const from = historyFromMonth(entry);
+            return Boolean(from) && (!ym || from <= ym);
+        })
+        .sort((a, b) => String(historyFromMonth(b) || '').localeCompare(String(historyFromMonth(a) || '')));
+    if (started.length) return started[0];
     const openRows = history.filter((entry) => !entry?.toDate);
     if (openRows.length) {
         openRows.sort((a, b) => String(historyFromMonth(b) || '').localeCompare(String(historyFromMonth(a) || '')));
@@ -359,30 +366,45 @@ function historyEntryForMonth(salaryDoc, ym) {
     return salaryDoc || null;
 }
 
-function pickAmount(primary, fallback) {
-    const fromPrimary = money(primary);
-    if (fromPrimary > 0) return fromPrimary;
-    return money(fallback);
+function historyAmount(value) {
+    return money(value);
 }
 
-/** History row for the slip month, with current salary-structure fields filled in. */
+function historyStructureTotal(entry) {
+    if (!entry) return 0;
+    const extras = Array.isArray(entry.additionalAllowances) ? entry.additionalAllowances : [];
+    const extraSum = extras.reduce((sum, row) => sum + money(row?.amount), 0);
+    const extraHasVehicle = extras.some((row) => String(row?.type || '').toLowerCase().includes('vehicle'));
+    const extraHasFuel = extras.some((row) => String(row?.type || '').toLowerCase().includes('fuel'));
+    const stored = money(entry.totalSalary);
+    const computed =
+        money(entry.basic) +
+        money(entry.houseRentAllowance) +
+        money(entry.otherAllowance) +
+        (extraHasVehicle ? 0 : money(entry.vehicleAllowance)) +
+        (extraHasFuel ? 0 : money(entry.fuelAllowance)) +
+        extraSum;
+    return stored > 0 ? stored : computed;
+}
+
+/** History row for the slip month. A 0 allowance on that row stays 0. */
 function resolvedSalaryEntry(salaryDoc, ym) {
     const history = historyEntryForMonth(salaryDoc, ym);
     if (!history) return salaryDoc || null;
     if (!salaryDoc || history === salaryDoc) return history;
     const histExtras = Array.isArray(history.additionalAllowances) ? history.additionalAllowances : [];
-    const docExtras = Array.isArray(salaryDoc.additionalAllowances) ? salaryDoc.additionalAllowances : [];
+    const totalSalary = historyStructureTotal({ ...history, additionalAllowances: histExtras });
     return {
         ...salaryDoc,
         ...history,
-        basic: pickAmount(history.basic, salaryDoc.basic),
-        houseRentAllowance: pickAmount(history.houseRentAllowance, salaryDoc.houseRentAllowance),
-        otherAllowance: pickAmount(history.otherAllowance, salaryDoc.otherAllowance),
-        vehicleAllowance: pickAmount(history.vehicleAllowance, salaryDoc.vehicleAllowance),
-        fuelAllowance: pickAmount(history.fuelAllowance, salaryDoc.fuelAllowance),
-        totalSalary: pickAmount(history.totalSalary, salaryDoc.totalSalary),
-        monthlySalary: pickAmount(history.monthlySalary, salaryDoc.monthlySalary),
-        additionalAllowances: histExtras.length ? histExtras : docExtras,
+        basic: historyAmount(history.basic),
+        houseRentAllowance: historyAmount(history.houseRentAllowance),
+        otherAllowance: historyAmount(history.otherAllowance),
+        vehicleAllowance: historyAmount(history.vehicleAllowance),
+        fuelAllowance: historyAmount(history.fuelAllowance),
+        totalSalary,
+        monthlySalary: totalSalary,
+        additionalAllowances: histExtras,
     };
 }
 

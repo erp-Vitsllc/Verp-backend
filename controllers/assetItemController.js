@@ -9128,6 +9128,10 @@ export const respondToAssignment = async (req, res) => {
             return res.status(400).json({ message: 'Invalid action.' });
         }
 
+        if (!mongoose.Types.ObjectId.isValid(id) || String(new mongoose.Types.ObjectId(id)) !== String(id)) {
+            return res.status(400).json({ message: 'Invalid asset ID' });
+        }
+
         const item = await AssetItem.findById(id)
             .populate({
                 path: 'assignedTo',
@@ -10429,7 +10433,8 @@ export const respondToAssignment = async (req, res) => {
         }
         res.status(200).json(payload);
     } catch (error) {
-        res.status(500).json({ message: 'Server Error' });
+        console.error('respondToAssignment:', error);
+        res.status(500).json({ message: error?.message || 'Server Error' });
     }
 };
 
@@ -12109,6 +12114,49 @@ export const respondBulkAssignmentGroup = async (req, res) => {
     }
 };
 
+const readReturnBulkAssetIds = (req, currentId) => {
+    const raw = Array.isArray(req.body?.bulkAssetIds)
+        ? req.body.bulkAssetIds.map((value) => String(value).trim()).filter(Boolean)
+        : [];
+    return Array.from(new Set([String(currentId), ...raw])).filter((id) =>
+        mongoose.Types.ObjectId.isValid(id),
+    );
+};
+
+const returnAssetHolderKey = (asset) => {
+    const assignedTo = asset?.assignedTo?._id || asset?.assignedTo;
+    if (assignedTo) return `employee:${String(assignedTo)}`;
+    const company = asset?.assignedCompany?._id || asset?.assignedCompany;
+    if (company) return `company:${String(company)}`;
+    return '';
+};
+
+const clearReturnedToolsAsset = (asset) => {
+    asset.assignedTo = null;
+    asset.assignedCompany = null;
+    asset.assignedToType = null;
+    asset.assignedBy = null;
+    asset.acceptedBy = null;
+    asset.status = 'Unassigned';
+    asset.acceptanceStatus = 'Accepted';
+    asset.actionRequiredBy = null;
+    asset.pendingAction = null;
+    asset.pendingActionDetails = null;
+    asset.assignmentType = null;
+    asset.assignedDays = null;
+    asset.assignedDate = null;
+    asset.temporaryEndDate = null;
+    asset.temporaryReminderSentAt = null;
+    asset.temporaryExpiredSentAt = null;
+    asset.negotiationHistory = [];
+    asset.ownership = null;
+};
+
+const loadReturnEmailAssets = async (assetIds) =>
+    AssetItem.find({ _id: { $in: assetIds } })
+        .populate('assignedTo', 'firstName lastName employeeId')
+        .populate('assignedCompany', 'name companyId');
+
 // @desc    Return an asset item (unassign)
 // @route   PUT /api/AssetItem/:id/return
 // @access  Private
@@ -12436,6 +12484,8 @@ export const returnAssetItem = async (req, res) => {
                         remarks: item.pendingActionDetails?.reason || 'Return requested.',
                         attachments: singleReturnAttachments,
                         extra: String(item.pendingActionDetails?.requestedAt || item._id),
+                        to: [assetController],
+                        cc: requesterEmp ? [requesterEmp] : [],
                     });
                 } catch (e) {
                     // non-fatal
@@ -12554,14 +12604,17 @@ export const returnAssetItem = async (req, res) => {
                     `Bulk return for ${bulkAssets.length} asset(s). ${reason}`,
                     bulkReturnAttachments
                 );
+                const bulkAssetsForEmail = await loadReturnEmailAssets(bulkAssetIdsOrdered);
                 await emitToolsAssetEmail({
                     req,
                     action: 'Return Asset',
                     status: 'Pending Approval',
-                    assets: bulkAssets,
+                    assets: bulkAssetsForEmail.length ? bulkAssetsForEmail : bulkAssets,
                     remarks: `Bulk return for ${bulkAssets.length} asset(s). ${reason}`,
                     attachments: bulkReturnAttachments,
                     extra: bulkAssetIdsOrdered.slice().sort().join(','),
+                    to: [assetController],
+                    cc: requesterEmp ? [requesterEmp] : [],
                 });
             } catch (e) {
                 // non-fatal
@@ -12581,6 +12634,144 @@ export const returnAssetItem = async (req, res) => {
         if (directUnassign && !acDirectUnassign) {
             return res.status(403).json({
                 message: 'Only the Asset Controller can unassign this asset directly.',
+            });
+        }
+
+        // Asset Controller bulk unassign must clear every selected asset and send one email with the full list.
+        const acBulkReturnIds = readReturnBulkAssetIds(req, item._id);
+        if (acDirectUnassign && !fleetVehicle && !req.body?.reassignTo && acBulkReturnIds.length > 1) {
+            const bulkDocs = await AssetItem.find({ _id: { $in: acBulkReturnIds } });
+            if (bulkDocs.length !== acBulkReturnIds.length) {
+                return res.status(404).json({ message: 'One or more assets not found' });
+            }
+
+            const primaryHolder = returnAssetHolderKey(item);
+            if (!primaryHolder) {
+                return res.status(400).json({ message: 'This asset is not assigned.' });
+            }
+
+            for (const asset of bulkDocs) {
+                if (returnAssetHolderKey(asset) !== primaryHolder) {
+                    return res.status(400).json({
+                        message: 'All selected assets must belong to the same holder.',
+                    });
+                }
+                if (asset.pendingAction) {
+                    return res.status(400).json({
+                        message: `Asset ${asset.assetId} already has a pending "${asset.pendingAction}" request.`,
+                    });
+                }
+                if (String(asset.status || '').trim() !== 'Assigned') {
+                    return res.status(400).json({
+                        message: `Asset ${asset.assetId} must be Assigned to return.`,
+                    });
+                }
+            }
+
+            const orderedBulkDocs = acBulkReturnIds
+                .map((id) => bulkDocs.find((asset) => String(asset._id) === String(id)))
+                .filter(Boolean);
+            const prevAssignedTo = item.assignedTo;
+            const emailSnapshots = await loadReturnEmailAssets(acBulkReturnIds);
+            const snapshotById = new Map(emailSnapshots.map((asset) => [String(asset._id), asset]));
+            const typeIds = new Set();
+
+            for (const asset of orderedBulkDocs) {
+                const snapshotSource = snapshotById.get(String(asset._id));
+                const returnSnapshot = snapshotSource
+                    ? snapshotSource.toObject()
+                    : asset.toObject();
+                clearReturnedToolsAsset(asset);
+                await asset.save();
+                if (asset.typeId) typeIds.add(String(asset.typeId));
+
+                await AssetHistory.create({
+                    assetId: asset._id,
+                    action: 'Returned',
+                    assignedTo: prevAssignedTo,
+                    performedBy: req.user._id,
+                    details: {
+                        ...returnSnapshot,
+                        isBulk: true,
+                        bulkAssetIds: acBulkReturnIds,
+                        reason: req.body?.reason || 'Unassigned by Asset Controller',
+                    },
+                });
+            }
+
+            for (const typeId of typeIds) {
+                await updateAssetTypeCounts(typeId);
+            }
+
+            const returnedAssets = orderedBulkDocs;
+            const assetLabels = returnedAssets
+                .map((asset) => `${asset.assetId || ''} ${asset.name || ''}`.trim())
+                .filter(Boolean);
+            const bulkNote = `The Asset Controller unassigned ${returnedAssets.length} assets. They are no longer assigned to you.`;
+
+            if (prevAssignedTo) {
+                try {
+                    const employee = await EmployeeBasic.findById(prevAssignedTo)
+                        .select('firstName lastName employeeId companyEmail workEmail personalEmail email primaryReportee')
+                        .populate('primaryReportee', 'firstName lastName companyEmail workEmail personalEmail email')
+                        .lean()
+                        .catch(() => null);
+                    const companyMail = String(employee?.companyEmail || employee?.workEmail || '').trim();
+                    if (employee && !companyMail) {
+                        const EmployeeContact = (await import('../models/EmployeeContact.js')).default;
+                        const { sendAutomatedWhatsApp, AUTOMATED_WHATSAPP } = await import('../utils/whatsappAutomation.js');
+                        const contact = await EmployeeContact.findOne({ employeeId: employee.employeeId })
+                            .select('whatsappNumber')
+                            .lean();
+                        const phone = String(contact?.whatsappNumber || '').trim();
+                        if (phone) {
+                            const assetLabel = assetLabels.join(', ') || `${returnedAssets.length} assets`;
+                            await sendAutomatedWhatsApp({
+                                phone,
+                                templateName: AUTOMATED_WHATSAPP.assetUnassigned,
+                                bodyParams: [employee.firstName || 'there', assetLabel],
+                                extras: {
+                                    source: 'auto',
+                                    employeeId: employee.employeeId,
+                                    contactName: `${employee.firstName || ''} ${employee.lastName || ''}`.trim(),
+                                },
+                                session: {
+                                    text: `${employee.firstName || 'Hello'}, ${bulkNote} Assets: ${assetLabel}.`.trim(),
+                                },
+                            });
+                        }
+                    } else if (employee) {
+                        await sendAssignedEmployeeActionEmail({
+                            asset: returnedAssets[0],
+                            employee,
+                            action: 'Return Asset',
+                            performedBy: req.user.employeeId || 'Asset Controller',
+                            details: `${bulkNote} ${assetLabels.join(', ')}`.trim(),
+                        });
+                    }
+                } catch (e) {
+                    // non-fatal
+                }
+            }
+
+            await emitToolsAssetEmail({
+                req,
+                action: 'Return Asset',
+                status: 'Completed',
+                assets: emailSnapshots.length ? emailSnapshots : returnedAssets,
+                remarks: req.body?.reason || bulkNote,
+                extra: acBulkReturnIds.slice().sort().join(','),
+                to: assetController ? [assetController] : [],
+                cc: prevAssignedTo ? [prevAssignedTo] : [],
+            });
+
+            const primaryAsset =
+                returnedAssets.find((asset) => String(asset._id) === String(item._id)) || returnedAssets[0];
+            return res.status(200).json({
+                message: `${returnedAssets.length} assets unassigned. One notification includes every selected asset.`,
+                asset: primaryAsset,
+                bulkCount: returnedAssets.length,
+                assets: returnedAssets,
             });
         }
 
@@ -12673,12 +12864,15 @@ export const returnAssetItem = async (req, res) => {
                 reason,
                 [],
             ).catch(() => null);
+            const bulkDocsForEmail = await loadReturnEmailAssets(bulkAssetIdsOrdered);
             await emitToolsAssetEmail({
                 req,
                 action: 'Return Asset',
                 status: 'Pending Approval',
-                assets: bulkDocs,
-                remarks: reason,
+                assets: bulkDocsForEmail.length ? bulkDocsForEmail : bulkDocs,
+                remarks: isBulk
+                    ? `Bulk return for ${bulkDocs.length} asset(s). ${reason}`
+                    : reason,
                 extra: bulkAssetIdsOrdered.slice().sort().join(','),
             });
 

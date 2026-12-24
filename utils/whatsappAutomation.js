@@ -22,6 +22,10 @@ export const AUTOMATED_WHATSAPP = Object.freeze({
     assetForce: 'verp_asset_force',
     assetUnassigned: 'verp_asset_unassigned',
     salarySlip: 'verp_salary_slip',
+    serviceScheduled: 'verp_service_scheduled',
+    serviceRescheduled: 'verp_service_rescheduled',
+    serviceCompleted: 'verp_service_completed',
+    serviceCancelled: 'verp_service_cancelled',
 });
 
 export function whatsAppTemplateParam(value, fallback = '-') {
@@ -90,6 +94,7 @@ export async function sendAutomatedWhatsApp({
     bodyParams = [],
     document = null,
     extras = {},
+    urlButtonSuffix = '',
 } = {}) {
     const file = document?.buffer?.length ? document : null;
     const resolved = await resolveLiveTemplate(templateName, Boolean(file), bodyParams);
@@ -127,5 +132,14 @@ export async function sendAutomatedWhatsApp({
     const components = fitted.length
         ? [{ type: 'body', parameters: fitted.map((text) => ({ type: 'text', text })) }]
         : [];
+    const buttonSuffix = String(urlButtonSuffix || '').trim().replace(/^\/+/, '');
+    if (resolved.spec?.urlButtonDynamic && buttonSuffix) {
+        components.push({
+            type: 'button',
+            sub_type: 'url',
+            index: String(resolved.spec.urlButtonIndex ?? 0),
+            parameters: [{ type: 'text', text: whatsAppTemplateParam(buttonSuffix) }],
+        });
+    }
     return sendTemplateMessage(phone, resolved.name, language, components, extras);
 }

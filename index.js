@@ -340,7 +340,7 @@ function startScheduledJobs() {
     every(24 * 60 * 60 * 1000, "FleetHandoverEscalation", processFleetHandoverEscalation);
 
     later(80 * 1000, "ToolsAssignmentAckEscalation", processToolsAssignmentAckEscalation);
-    every(6 * 60 * 60 * 1000, "ToolsAssignmentAckEscalation", processToolsAssignmentAckEscalation);
+    every(15 * 60 * 1000, "ToolsAssignmentAckEscalation", processToolsAssignmentAckEscalation);
 
     later(60 * 1000, "AccidentAssets", processAccidentAssets);
     scheduleDailyAtMidnight(() => processAccidentAssets(), { name: "AccidentAssets" });

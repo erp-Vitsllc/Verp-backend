@@ -14,9 +14,12 @@ import { isValidWhatsAppPhone, normalizeWhatsAppPhone } from './normalizeWhatsAp
 import { AUTOMATED_WHATSAPP, sendAutomatedWhatsApp } from './whatsappAutomation.js';
 
 export const TOOLS_ACK_ESCALATION_DAYS = 3;
+export const TOOLS_ACK_AUTO_ASSIGN_HOURS = 24;
 export const TOOLS_ACK_ESCALATION_TYPE = 'Asset Assignment Escalation';
 export const TOOLS_ACK_ESCALATION_MESSAGE =
     'This user is not responding. You can force assign him or return the assignment.';
+export const TOOLS_ACK_AUTO_ASSIGN_MESSAGE =
+    'Your asset was auto assigned because you did not take action. Please check your assets.';
 
 const refId = (value) => {
     if (!value) return null;
@@ -30,6 +33,16 @@ export function wholeDaysSince(dateValue, now = new Date()) {
     const startUtc = Date.UTC(start.getFullYear(), start.getMonth(), start.getDate());
     const nowUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
     return Math.floor((nowUtc - startUtc) / 86400000);
+}
+
+export function hoursSince(dateValue, now = new Date()) {
+    const start = new Date(dateValue);
+    if (Number.isNaN(start.getTime())) return -1;
+    return (now.getTime() - start.getTime()) / 3600000;
+}
+
+export function isToolsAckAutoAssignDue(requestedAt, now = new Date()) {
+    return hoursSince(requestedAt, now) >= TOOLS_ACK_AUTO_ASSIGN_HOURS;
 }
 
 export function captureToolsAssignmentPrior(item) {
@@ -285,10 +298,17 @@ function clearAckMeta(item) {
     item.markModified('pendingActionDetails');
 }
 
-export async function notifyForceAssignedEmployee(asset) {
-    const assignee = asset?.assignedTo;
-    const assetName = asset?.name || 'This asset';
-    const text = `${assetName} is assigned to you forcefully, for further details contact asset controller`;
+export async function notifyForceAssignedEmployee(asset, { auto = false, assets = null } = {}) {
+    const rows = Array.isArray(assets) && assets.length ? assets : [asset].filter(Boolean);
+    const assignee = rows[0]?.assignedTo || asset?.assignedTo;
+    const assetName = rows[0]?.name || asset?.name || 'This asset';
+    const assetLabels = rows
+        .map((row) => `${row?.assetId || ''} ${row?.name || ''}`.trim())
+        .filter(Boolean);
+    const text = auto
+        ? `${TOOLS_ACK_AUTO_ASSIGN_MESSAGE}${assetLabels.length ? ` ${assetLabels.join(', ')}.` : ''}`
+        : `${assetName} is assigned to you forcefully, for further details contact asset controller`;
+    const action = auto ? 'Auto Assign' : 'Force Assign';
     const companyEmail = String(assignee?.companyEmail || '').trim();
     if (companyEmail) {
         const transport = mailer();
@@ -296,16 +316,16 @@ export async function notifyForceAssignedEmployee(asset) {
         const { notifyToolsAssetAction, buildToolsTransactionId } = await import('./toolsAssetNotification.js');
         const result = await notifyToolsAssetAction({
             transactionId: buildToolsTransactionId({
-                action: 'Force Assign',
+                action,
                 status: 'Assigned',
-                assets: [asset],
+                assets: rows,
                 extra: String(assignee?._id || assignee?.employeeId || ''),
             }),
-            action: 'Force Assign',
+            action,
             status: 'Assigned',
-            assets: [asset],
+            assets: rows,
             requester: assignee,
-            performedBy: { name: 'Asset Controller' },
+            performedBy: { name: auto ? 'System' : 'Asset Controller' },
             remarks: text,
             to: [assignee],
         });
@@ -324,7 +344,7 @@ export async function notifyForceAssignedEmployee(asset) {
     const result = await sendAutomatedWhatsApp({
         phone,
         templateName: AUTOMATED_WHATSAPP.assetForce,
-        bodyParams: [assetName],
+        bodyParams: [auto ? assetLabels.join(', ') || assetName : assetName],
         extras: {
             source: 'auto',
             employeeId: assignee.employeeId,
@@ -336,7 +356,12 @@ export async function notifyForceAssignedEmployee(asset) {
     return { channel: 'whatsapp', sent: result?.success !== false && !result?.error, reason: result?.error || '' };
 }
 
-export async function forceAssignPendingToolsAsset({ assetId, actorEmployeeId }) {
+export async function forceAssignPendingToolsAsset({
+    assetId,
+    actorEmployeeId,
+    auto = false,
+    skipNotify = false,
+} = {}) {
     const item = await AssetItem.findById(assetId)
         .populate('typeId', 'name')
         .populate('assignedTo', 'firstName lastName employeeId companyEmail');
@@ -351,6 +376,7 @@ export async function forceAssignPendingToolsAsset({ assetId, actorEmployeeId })
         preserveParking: item.onLeaveActive === true,
     });
     if (actorEmployeeId) item.acceptedBy = actorEmployeeId;
+    else if (assigneeId) item.acceptedBy = assigneeId;
     item.actionRequiredBy = null;
     item.pendingAction = null;
     const holderName = `${item.assignedTo?.firstName || ''} ${item.assignedTo?.lastName || ''}`.trim();
@@ -364,26 +390,33 @@ export async function forceAssignPendingToolsAsset({ assetId, actorEmployeeId })
         assignedTo: assigneeId,
         assignedToType: 'Employee',
         performedBy: actorEmployeeId || undefined,
-        comments: 'Force assigned by the asset controller because the employee did not respond.',
+        comments: auto
+            ? 'Auto assigned after 24 hours because the employee did not take action.'
+            : 'Force assigned by the asset controller because the employee did not respond.',
         date: new Date(),
     });
 
-    await closeToolsAssignmentEscalation(item._id, actorEmployeeId, 'Force assigned');
+    await closeToolsAssignmentEscalation(item._id, actorEmployeeId, auto ? 'Auto assigned' : 'Force assigned');
     await closeCompletedAssignmentNotificationsForAssets([item._id], actorEmployeeId).catch(() => null);
 
     let notify = { channel: 'none', sent: false };
-    try {
-        notify = await notifyForceAssignedEmployee(item);
-    } catch (error) {
-        console.error('[ToolsAckEscalation] Force-assign notice failed:', error?.message || error);
+    if (!skipNotify) {
+        try {
+            notify = await notifyForceAssignedEmployee(item, { auto });
+        } catch (error) {
+            console.error('[ToolsAckEscalation] Force-assign notice failed:', error?.message || error);
+        }
     }
 
     return {
         status: 200,
-        message: notify.sent
-            ? 'Asset force assigned. The employee has been notified.'
-            : 'Asset force assigned. The employee has no company email or WhatsApp number on file.',
+        message: auto
+            ? 'Asset auto assigned because the employee did not take action.'
+            : notify.sent
+                ? 'Asset force assigned. The employee has been notified.'
+                : 'Asset force assigned. The employee has no company email or WhatsApp number on file.',
         notify,
+        asset: item,
     };
 }
 
@@ -576,6 +609,37 @@ export async function processToolsAssignmentAckEscalation() {
             .populate('assignedTo', 'firstName lastName employeeId companyEmail')
             .limit(300);
 
+        const autoAssignedByEmployee = new Map();
+        const waitingForController = [];
+        for (const item of candidates) {
+            if (!isToolsEmployeeAckPending(item)) continue;
+            const requestedAt = await resolveRequestedAt(item);
+            if (requestedAt && isToolsAckAutoAssignDue(requestedAt)) {
+                const result = await forceAssignPendingToolsAsset({
+                    assetId: item._id,
+                    auto: true,
+                    skipNotify: true,
+                });
+                if (result.status === 200 && result.asset) {
+                    const employeeKey = String(refId(result.asset.assignedTo) || '');
+                    if (!employeeKey) continue;
+                    const group = autoAssignedByEmployee.get(employeeKey) || [];
+                    group.push(result.asset);
+                    autoAssignedByEmployee.set(employeeKey, group);
+                }
+                continue;
+            }
+            waitingForController.push(item);
+        }
+
+        for (const assets of autoAssignedByEmployee.values()) {
+            try {
+                await notifyForceAssignedEmployee(assets[0], { auto: true, assets });
+            } catch (error) {
+                console.error('[ToolsAckEscalation] Auto-assign notice failed:', error?.message || error);
+            }
+        }
+
         const controller = await getResolvedAssetControllerEmployee();
         if (!controller?._id) {
             console.warn('[ToolsAckEscalation] No asset controller is configured.');
@@ -583,7 +647,7 @@ export async function processToolsAssignmentAckEscalation() {
         }
 
         const newlyDue = [];
-        for (const item of candidates) {
+        for (const item of waitingForController) {
             if (!isToolsEmployeeAckPending(item)) continue;
             const already = !!item.pendingActionDetails?.toolsAssignmentAck?.escalationNotifiedAt;
             await openToolsForceAssignForController(item, controller, { sendEmail: false });

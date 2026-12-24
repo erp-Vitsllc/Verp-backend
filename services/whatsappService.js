@@ -76,6 +76,10 @@ function parseTemplateSpec(row) {
     const header = components.find((item) => String(item?.type || '').toUpperCase() === 'HEADER');
     const body = components.find((item) => String(item?.type || '').toUpperCase() === 'BODY');
     const bodyText = String(body?.text || '').trim();
+    const buttonGroup = components.find((item) => String(item?.type || '').toUpperCase() === 'BUTTONS');
+    const buttons = Array.isArray(buttonGroup?.buttons) ? buttonGroup.buttons : [];
+    const urlButtonIndex = buttons.findIndex((button) => String(button?.type || '').toUpperCase() === 'URL');
+    const urlButton = urlButtonIndex >= 0 ? buttons[urlButtonIndex] : null;
     return {
         name: String(row?.name || '').trim(),
         status: String(row?.status || '').trim(),
@@ -84,6 +88,8 @@ function parseTemplateSpec(row) {
         headerFormat: String(header?.format || '').toUpperCase(),
         body: bodyText,
         bodyParamCount: templateBodyParamCount(bodyText),
+        urlButtonIndex,
+        urlButtonDynamic: Boolean(urlButton && /\{\{\d+\}\}/.test(String(urlButton.url || ''))),
     };
 }
 
