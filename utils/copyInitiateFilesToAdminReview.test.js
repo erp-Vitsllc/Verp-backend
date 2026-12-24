@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     applyInitiateFilesToAdminReview,
+    filterAdminReviewPhotosToKeep,
     isInitiateDocumentFile,
     isInitiateImageFile,
+    keepAdminReviewPhotos,
 } from './copyInitiateFilesToAdminReview.js';
 
 test('classifies initiate images and documents', () => {
@@ -52,6 +54,46 @@ test('does not copy oil service initiate files into admin review', () => {
     assert.equal(remark.accidentImages, undefined);
     assert.equal(remark.bodyWorkImages, undefined);
     assert.equal(remark.tireConditionUrl, undefined);
+});
+
+test('keeps remaining rectification photos by storage key', () => {
+    const kept = keepAdminReviewPhotos(
+        [
+            { url: 'asset-service-attachments/keep.jpg', name: 'keep.jpg' },
+            { url: 'asset-service-attachments/drop.jpg', name: 'drop.jpg' },
+        ],
+        [{ url: 'asset-service-attachments/from-initiate.jpg', name: 'from-initiate.jpg', mime: 'image/jpeg' }],
+        [
+            {
+                url: 'https://files.example/asset-service-attachments/keep.jpg?X-Amz-Signature=abc',
+                name: 'keep.jpg',
+            },
+            {
+                url: 'https://files.example/asset-service-attachments/from-initiate.jpg?X-Amz-Signature=abc',
+                name: 'from-initiate.jpg',
+            },
+        ],
+    );
+    assert.deepEqual(kept, [
+        { url: 'asset-service-attachments/keep.jpg', name: 'keep.jpg' },
+        { url: 'asset-service-attachments/from-initiate.jpg', name: 'from-initiate.jpg', mime: 'image/jpeg' },
+    ]);
+});
+
+test('drops initiate photos that were removed from admin review', () => {
+    const filtered = filterAdminReviewPhotosToKeep(
+        [
+            { url: 'asset-service-attachments/keep.jpg', name: 'keep.jpg' },
+            { url: 'asset-service-attachments/removed.jpg', name: 'removed.jpg' },
+            { url: 'asset-service-attachments/new.jpg', name: 'new.jpg' },
+        ],
+        [{ url: 'asset-service-attachments/keep.jpg', name: 'keep.jpg' }],
+        [{ url: 'asset-service-attachments/new.jpg', name: 'new.jpg' }],
+    );
+    assert.deepEqual(filtered, [
+        { url: 'asset-service-attachments/keep.jpg', name: 'keep.jpg' },
+        { url: 'asset-service-attachments/new.jpg', name: 'new.jpg' },
+    ]);
 });
 
 test('does not overwrite an existing accident other document', () => {

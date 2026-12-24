@@ -534,12 +534,22 @@ export async function maybeAdvanceShopToScheduledAfterGarageIfAccountsDone(
     if (!accountsDone) return asset;
 
     const stage = String(wf.stage || '').toLowerCase();
-    if (stage === SHOP_SERVICE_SCHEDULED_STAGE || stage === SHOP_SERVICE_PENDING_BILLING || stage === SHOP_SERVICE_BILLED) {
+    if (stage === SHOP_SERVICE_PENDING_BILLING || stage === SHOP_SERVICE_BILLED) {
         return asset;
     }
 
     const { startD, endD } = resolveServiceWindowDates(wf, remark);
     if (!startD || !endD) return asset;
+
+    // Accounts can mark the stage scheduled before Admin saves the garage dates.
+    // Schedule WhatsApp still has to go out once those dates are saved.
+    if (stage === SHOP_SERVICE_SCHEDULED_STAGE) {
+        const { maybeNotifyVehicleServiceScheduledWhatsApp } = await import('./vehicleServiceAssigneeWhatsApp.js');
+        await maybeNotifyVehicleServiceScheduledWhatsApp(asset, service).catch((error) => {
+            console.error('[ShopService] Schedule WhatsApp failed:', error?.message || error);
+        });
+        return asset;
+    }
 
     return advanceShopServiceToScheduledAfterAccountsApprove(asset, wf, actorName, {
         serviceTypeLabel,
@@ -563,6 +573,17 @@ export async function sendFormalVehicleServiceScheduledAfterAdminSchedule({
     serviceRecordId,
     serviceTypeLabel = 'Vehicle Service',
 } = {}) {
+    const liveAsset = typeof asset?.save === 'function'
+        ? asset
+        : await AssetItem.findById(asset?._id || asset);
+    const liveService = liveAsset?.services?.id?.(serviceRecordId) || null;
+    if (liveAsset && liveService) {
+        const { maybeNotifyVehicleServiceScheduledWhatsApp } = await import('./vehicleServiceAssigneeWhatsApp.js');
+        await maybeNotifyVehicleServiceScheduledWhatsApp(liveAsset, liveService).catch((error) => {
+            console.error('[ShopService] Schedule WhatsApp failed:', error?.message || error);
+        });
+    }
+
     const populated = await AssetItem.findById(asset._id || asset)
         .populate({
             path: 'assignedTo',

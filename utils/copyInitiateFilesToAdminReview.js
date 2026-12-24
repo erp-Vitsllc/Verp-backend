@@ -60,6 +60,57 @@ function asAdminPhoto(file) {
     };
 }
 
+function storedPhotoUrl(file) {
+    const id = photoIdentity(file);
+    if (id.startsWith('asset-service-attachments/')) return id;
+    const raw = fileUrl(file);
+    if (raw && !/^https?:/i.test(raw) && !raw.startsWith('data:')) return raw;
+    return id || raw;
+}
+
+/** Remaining saved rectification photos, matched by storage key rather than signed URL. */
+export function keepAdminReviewPhotos(storedPhotos, supportingFiles, keepList) {
+    const pool = [];
+    if (Array.isArray(storedPhotos)) pool.push(...storedPhotos);
+    if (Array.isArray(supportingFiles)) {
+        for (const file of supportingFiles) {
+            if (isInitiateImageFile(file)) pool.push(file);
+        }
+    }
+    const byId = new Map();
+    for (const file of pool) {
+        const id = photoIdentity(file);
+        if (!id || byId.has(id)) continue;
+        const url = storedPhotoUrl(file);
+        if (!url) continue;
+        byId.set(id, {
+            url,
+            name: fileName(file) || 'Photo',
+            ...(fileMime(file) ? { mime: fileMime(file) } : {}),
+        });
+    }
+    const kept = [];
+    const seen = new Set();
+    for (const row of Array.isArray(keepList) ? keepList : []) {
+        const id = photoIdentity(row);
+        if (!id || seen.has(id)) continue;
+        const match = byId.get(id);
+        if (!match) continue;
+        seen.add(id);
+        kept.push(match);
+    }
+    return kept;
+}
+
+export function filterAdminReviewPhotosToKeep(photos, keepList, extraPhotos = []) {
+    const allowed = new Set(
+        [...(Array.isArray(keepList) ? keepList : []), ...(Array.isArray(extraPhotos) ? extraPhotos : [])]
+            .map(photoIdentity)
+            .filter(Boolean),
+    );
+    return (Array.isArray(photos) ? photos : []).filter((photo) => allowed.has(photoIdentity(photo)));
+}
+
 /**
  * Copy Initiate supporting images/docs into Vehicle Admin Review fields
  * when that service type actually has those upload slots.

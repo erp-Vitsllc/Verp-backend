@@ -589,7 +589,7 @@ export const createAssetType = async (req, res) => {
                         subjectName: requesterDisplayName,
                         requestedByName: requesterDisplayName,
                         extra1: isBulkCreation
-                            ? `Bulk creation (${createdAssets.length}) — ${name}`
+                            ? 'Bulk creation'
                             : `${first.assetId} — ${first.name}`,
                         extra2: fleetVehicle
                             ? `Vehicle creation — HR review (${requesterDisplayName})`

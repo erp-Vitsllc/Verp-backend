@@ -2139,6 +2139,54 @@ function oilServiceCompleteAllowed(asset, service) {
 }
 
 /**
+ * Admin Officer may correct Next Oil Change KM at any time, including after Complete Service.
+ */
+export async function updateOilServiceNextChangeKm(asset, serviceId, nextChangeKm) {
+    const service = asset.services?.id?.(serviceId);
+    if (!service) throw new Error('Service record not found');
+    if (String(service.serviceType || '').trim() !== 'Oil Service') {
+        throw new Error('Next oil change KM can only be updated on an oil service.');
+    }
+
+    const remark = parseOilServiceRemark(service);
+    const requestStatus = String(remark.requestStatus || '').toLowerCase();
+    if (requestStatus === 'cancelled' || requestStatus === 'canceled') {
+        throw new Error('Cancelled services cannot be updated.');
+    }
+
+    const nextKm = Number(nextChangeKm);
+    if (!Number.isFinite(nextKm) || nextKm < 0) {
+        throw new Error('Next oil change KM is required.');
+    }
+
+    const currentKmCandidates = [
+        remark.serviceKmReading,
+        remark.currentKm,
+        service?.currentKm,
+        asset?.currentKilometer,
+    ];
+    let currentKm = null;
+    for (const raw of currentKmCandidates) {
+        const n = Number(raw);
+        if (Number.isFinite(n) && n >= 0) {
+            currentKm = n;
+            break;
+        }
+    }
+    if (currentKm != null && nextKm < currentKm) {
+        throw new Error(
+            `Next service KM must be equal to or more than current KM (${currentKm.toLocaleString()}).`,
+        );
+    }
+
+    remark.nextChangeKm = nextKm;
+    service.remark = JSON.stringify(remark);
+    asset.markModified('services');
+    await asset.save();
+    return asset;
+}
+
+/**
  * Save oil service details draft (no workflow advance).
  */
 export async function saveOilServiceDetailsDraft(asset, serviceId, serviceUpdates) {

@@ -3,7 +3,11 @@ import AssetType from '../models/AssetType.js';
 import AssetHistory from '../models/AssetHistory.js';
 import EmployeeBasic from '../models/EmployeeBasic.js';
 import { uploadDocumentToS3 } from '../utils/s3Upload.js';
-import { applyInitiateFilesToAdminReview } from '../utils/copyInitiateFilesToAdminReview.js';
+import {
+    applyInitiateFilesToAdminReview,
+    filterAdminReviewPhotosToKeep,
+    keepAdminReviewPhotos,
+} from '../utils/copyInitiateFilesToAdminReview.js';
 import { syncDashboardAction } from '../utils/syncDashboard.js';
 import { closeAdminOfficerServiceTrackNotification } from '../utils/vehicleServiceAdminOfficerNotification.js';
 import { getDepartmentHOD, isUserInFlowchart } from '../utils/getDepartmentHOD.js';
@@ -416,6 +420,7 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
         quotation3,
         tireCondition,
         bodyWorkImages,
+        bodyWorkImageKeep,
         extraQuotations,
         extraQuotationKeep,
         accidentImages,
@@ -735,8 +740,15 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
             remarkMeta.zohoBills = bills;
         }
     }
+    const uploadedBodyWorkImages = [];
+    if (Array.isArray(bodyWorkImageKeep)) {
+        remarkMeta.bodyWorkImages = keepAdminReviewPhotos(
+            remarkMeta.bodyWorkImages,
+            remarkMeta.supportingFiles,
+            bodyWorkImageKeep,
+        );
+    }
     if (Array.isArray(bodyWorkImages) && bodyWorkImages.length) {
-        const uploaded = [];
         for (const img of bodyWorkImages) {
             if (!img?.data) continue;
             try {
@@ -745,7 +757,7 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
                     'asset-service-attachments',
                     img.name || `body-work-image-${Date.now()}.jpg`,
                 );
-                uploaded.push({
+                uploadedBodyWorkImages.push({
                     url: uploadResult.publicId,
                     name: img.name || 'Rectification photo',
                 });
@@ -754,9 +766,9 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
                 throw new Error('Failed to upload rectification photos');
             }
         }
-        if (uploaded.length) {
+        if (uploadedBodyWorkImages.length) {
             const existing = Array.isArray(remarkMeta.bodyWorkImages) ? remarkMeta.bodyWorkImages : [];
-            remarkMeta.bodyWorkImages = [...existing, ...uploaded];
+            remarkMeta.bodyWorkImages = [...existing, ...uploadedBodyWorkImages];
         }
     }
     if (Array.isArray(extraQuotations) || Array.isArray(extraQuotationKeep)) {
@@ -1008,10 +1020,18 @@ export async function mergeWorkflowServiceRecord(asset, serviceRecordId, body) {
     }
 
     applyInitiateFilesToAdminReview(remarkMeta, sub.serviceType);
+    if (Array.isArray(bodyWorkImageKeep)) {
+        remarkMeta.bodyWorkImages = filterAdminReviewPhotosToKeep(
+            remarkMeta.bodyWorkImages,
+            bodyWorkImageKeep,
+            uploadedBodyWorkImages,
+        );
+    }
 
     if (
         remark !== undefined ||
         tireCondition?.data ||
+        Array.isArray(bodyWorkImageKeep) ||
         (Array.isArray(bodyWorkImages) && bodyWorkImages.length) ||
         (Array.isArray(accidentImages) && accidentImages.length) ||
         returnOtherDoc?.data ||

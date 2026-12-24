@@ -138,7 +138,9 @@ import {
     saveOilServiceDetailsDraft,
     submitOilServiceDetails,
     updateOilServiceDates,
+    updateOilServiceNextChangeKm,
     userMayEditOilServiceDates,
+    actorMayAdminScheduleShopService,
     approveOilAccountsQuote,
     userMayApproveOilAccountsQuote,
     closeOilServicePendingDashboardActions,
@@ -1233,7 +1235,7 @@ export const healMisroutedAssignmentInboxTasks = async () => {
                             requestedByName:
                                 `${assignerEmp?.firstName || 'System'} ${assignerEmp?.lastName || ''}`.trim(),
                             assignmentType: asset.assignmentType,
-                            extra1: `Bulk assignment (${bulkAssetIds.length || 1} assets)`,
+                            extra1: 'Bulk assignment',
                         });
                         foundBulkRow = true;
                         // Do not re-email: assign path already sent; this only restores the inbox row.
@@ -5558,6 +5560,29 @@ export const getAssetItemDetail = async (req, res) => {
             }
         }
 
+        const slimVehicleAccessoriesListEntriesForPaint = (entries) =>
+            entries.map((entry) => {
+                const next = {
+                    _id: entry._id,
+                    kind: entry.kind || 'manual',
+                    sourceHistoryId: entry.sourceHistoryId || null,
+                    replacedKey: entry.replacedKey || null,
+                    changedByKey: entry.changedByKey || null,
+                    createdAt: entry.createdAt,
+                    updatedAt: entry.updatedAt,
+                };
+                for (const key of ['spareTyre', 'toolsKit', 'scissorJack', 'firstAidKit', 'fireExtinguisher']) {
+                    const row = entry?.[key];
+                    if (!row || typeof row !== 'object') continue;
+                    next[key] = {
+                        present: row.present ?? null,
+                        photo: row.photo ?? null,
+                        amount: row.amount ?? null,
+                    };
+                }
+                return next;
+            });
+
         // ─── LIGHT FAST PATH ─────────────────────────────────────────────────
         // Vehicle / oil / service pages use ?light=1 for first paint. Return a
         // trimmed shell immediately — no heals, no S3, no flowchart HOD fan-out
@@ -5668,17 +5693,9 @@ export const getAssetItemDetail = async (req, res) => {
                 itemObj.images = itemObj.images.slice(0, 2);
             }
             if (Array.isArray(itemObj.vehicleAccessoriesListEntries)) {
-                itemObj.vehicleAccessoriesListEntries = itemObj.vehicleAccessoriesListEntries.map((e) => ({
-                    _id: e._id,
-                    name: e.name,
-                    accessoryName: e.accessoryName,
-                    quantity: e.quantity,
-                    status: e.status,
-                    notes: e.notes,
-                    createdAt: e.createdAt,
-                    updatedAt: e.updatedAt,
-                    hasAttachment: Boolean(e.attachment || e.file || e.url),
-                }));
+                itemObj.vehicleAccessoriesListEntries = slimVehicleAccessoriesListEntriesForPaint(
+                    itemObj.vehicleAccessoriesListEntries,
+                );
             }
 
             itemObj.deferredAttachmentSigning = true;
@@ -6433,17 +6450,9 @@ export const getAssetItemDetail = async (req, res) => {
                 itemObj.images = itemObj.images.slice(0, 2);
             }
             if (Array.isArray(itemObj.vehicleAccessoriesListEntries)) {
-                itemObj.vehicleAccessoriesListEntries = itemObj.vehicleAccessoriesListEntries.map((e) => ({
-                    _id: e._id,
-                    name: e.name,
-                    accessoryName: e.accessoryName,
-                    quantity: e.quantity,
-                    status: e.status,
-                    notes: e.notes,
-                    createdAt: e.createdAt,
-                    updatedAt: e.updatedAt,
-                    hasAttachment: Boolean(e.attachment || e.file || e.url),
-                }));
+                itemObj.vehicleAccessoriesListEntries = slimVehicleAccessoriesListEntriesForPaint(
+                    itemObj.vehicleAccessoriesListEntries,
+                );
             }
             if (Array.isArray(itemObj.accessories)) {
                 itemObj.accessories = itemObj.accessories.map((a) => ({
@@ -7703,21 +7712,24 @@ export const assignAssetItem = async (req, res) => {
                         if (!dashboardPatch.extra3) {
                             dashboardUpdate.$unset = { extra3: 1 };
                         }
-                        await DashboardAction.findOneAndUpdate(
-                            {
-                                requestId: item._id,
-                                requestType: 'Asset Assignment',
-                                status: 'Pending',
-                                ...(fleetVehicle && fleetHandoverHistoryId
-                                    ? { extra3: { $regex: '"handoverViewerRole"\\s*:\\s*"actor"', $options: 'i' } }
-                                    : {}),
-                            },
-                            dashboardUpdate,
-                            { upsert: true, new: true, setDefaultsOnInsert: true },
-                        );
-                        await healDuplicatePendingAssignmentDashboardRows(item._id).catch(() => null);
-                        // Ensure Accept task sits on primary reportee when assignee has no ERP User
-                        await healMisroutedAssignmentInboxTasks().catch(() => null);
+                        // Bulk reassign writes one grouped inbox row after the whole batch succeeds.
+                        if (!req.skipAssignmentInboxRow) {
+                            await DashboardAction.findOneAndUpdate(
+                                {
+                                    requestId: item._id,
+                                    requestType: 'Asset Assignment',
+                                    status: 'Pending',
+                                    ...(fleetVehicle && fleetHandoverHistoryId
+                                        ? { extra3: { $regex: '"handoverViewerRole"\\s*:\\s*"actor"', $options: 'i' } }
+                                        : {}),
+                                },
+                                dashboardUpdate,
+                                { upsert: true, new: true, setDefaultsOnInsert: true },
+                            );
+                            await healDuplicatePendingAssignmentDashboardRows(item._id).catch(() => null);
+                            // Ensure Accept task sits on primary reportee when assignee has no ERP User
+                            await healMisroutedAssignmentInboxTasks().catch(() => null);
+                        }
                         if (fleetVehicle && fleetHandoverHistoryId && assigner?._id) {
                             await upsertHandoverAssignerDashboardAction({
                                 asset: item,
@@ -8350,7 +8362,7 @@ export const bulkAssignAssetItems = async (req, res) => {
                         subjectName: `${subjectEmp?.firstName || ''} ${subjectEmp?.lastName || ''}`.trim(),
                         requestedByName: `${assigner?.firstName || 'System'} ${assigner?.lastName || ''}`.trim(),
                         assignmentType,
-                        extra1: `Bulk assignment (${assetIds.length} assets)`,
+                        extra1: 'Bulk assignment',
                     });
                 } else if (assets.length === 1) {
                     const one = assets[0];
@@ -8532,12 +8544,23 @@ export const bulkReassignAssetItems = async (req, res) => {
         }
 
         const results = [];
+        const previousByAssetId = new Map();
         for (const row of items) {
             const assetId = row?.assetId || row?._id;
             const assignedTo = row?.assignedTo;
             if (!assetId || !assignedTo) {
                 results.push({ id: assetId || null, ok: false, message: 'Missing asset or assignee' });
                 continue;
+            }
+            const before = await AssetItem.findById(assetId)
+                .select('assignedTo assignedToType')
+                .populate('assignedTo', 'firstName lastName')
+                .lean();
+            if (before?.assignedTo) {
+                previousByAssetId.set(String(assetId), {
+                    revertToEmployeeId: before.assignedTo._id || before.assignedTo,
+                    revertToDisplayName: `${before.assignedTo.firstName || ''} ${before.assignedTo.lastName || ''}`.trim(),
+                });
             }
             const captured = { statusCode: 200, body: null };
             const fakeRes = {
@@ -8561,6 +8584,7 @@ export const bulkReassignAssetItems = async (req, res) => {
                     assetPhoto: row.assetPhoto,
                 },
                 skipToolsAssetEmail: true,
+                skipAssignmentInboxRow: true,
             });
             await assignAssetItem(fakeReq, fakeRes);
             if (captured.statusCode >= 400) {
@@ -8576,6 +8600,20 @@ export const bulkReassignAssetItems = async (req, res) => {
 
         const successIds = results.filter((row) => row.ok).map((row) => row.id).filter(Boolean);
         if (successIds.length) {
+            try {
+                await groupPendingBulkReassignmentInbox({
+                    assetIds: successIds,
+                    previousByAssetId,
+                    requestedByName: `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim()
+                        || req.user?.name
+                        || req.user?.employeeId
+                        || 'System',
+                    actionedBy: req.user?.employeeObjectId || req.user?._id || null,
+                });
+            } catch (groupErr) {
+                console.error('[bulkReassignAssetItems] Failed to group inbox tasks:', groupErr?.message || groupErr);
+                await createIndividualPendingAssignmentInboxRows(successIds).catch(() => null);
+            }
             const rows = await AssetItem.find({ _id: { $in: successIds } }).lean();
             let bulkReassignAttachments = [];
             try {
@@ -8819,7 +8857,7 @@ export const bulkAssignAssetItemsToCompany = async (req, res) => {
                     subjectName: companyName,
                     requestedByName: `${assigner?.firstName || 'System'} ${assigner?.lastName || ''}`.trim(),
                     assignmentType,
-                    extra1: `Bulk company assignment (${assetIds.length} assets)`,
+                    extra1: 'Bulk company assignment',
                     extraMeta: {
                         assignedToType: 'Company',
                         companyId: String(targetCompany._id),
@@ -10715,6 +10753,159 @@ const findPendingBulkAssignmentDashboardRows = async (bulkGroupId) => {
     });
 };
 
+const pendingActionDetailsObject = (item) => {
+    const raw = item?.pendingActionDetails;
+    if (!raw || typeof raw !== 'object') return {};
+    if (typeof raw.toObject === 'function') return raw.toObject();
+    return { ...raw };
+};
+
+const createIndividualPendingAssignmentInboxRows = async (assetIds = []) => {
+    const pending = await AssetItem.find({
+        _id: { $in: assetIds },
+        status: 'Pending',
+        acceptanceStatus: 'Pending',
+        actionRequiredBy: { $ne: null },
+    })
+        .populate('assignedTo', 'employeeId firstName lastName')
+        .populate('assignedCompany', 'name companyId')
+        .populate('actionRequiredBy', 'employeeId')
+        .populate('assignedBy', 'firstName lastName');
+
+    for (const item of pending) {
+        if (item.pendingActionDetails?.bulkAssignment?.groupId) continue;
+        const actor = item.actionRequiredBy;
+        const actorId = actor?._id || actor;
+        if (!actorId) continue;
+        const subjectName =
+            item.assignedToType === 'Company'
+                ? item.assignedCompany?.name || 'Company'
+                : `${item.assignedTo?.firstName || ''} ${item.assignedTo?.lastName || ''}`.trim();
+        const subjectEmployeeId =
+            item.assignedToType === 'Company'
+                ? item.assignedCompany?.companyId || ''
+                : item.assignedTo?.employeeId || '';
+        const assigner = item.assignedBy;
+        const requestedByName = assigner
+            ? `${assigner.firstName || 'System'} ${assigner.lastName || ''}`.trim()
+            : 'System';
+        await DashboardAction.findOneAndUpdate(
+            {
+                requestId: item._id,
+                requestType: 'Asset Assignment',
+                status: 'Pending',
+            },
+            {
+                $set: {
+                    assignedTo: actorId,
+                    assignedToEmpId: actor?.employeeId,
+                    requestId: item._id,
+                    requestType: 'Asset Assignment',
+                    subjectEmployeeId,
+                    subjectName,
+                    requestedByName,
+                    extra1: `${item.assetId} — ${item.name}`,
+                    extra2: item.assignmentType || '',
+                    status: 'Pending',
+                },
+                $unset: { extra3: 1 },
+                $setOnInsert: { requestedDate: new Date() },
+            },
+            { upsert: true, setDefaultsOnInsert: true },
+        );
+    }
+};
+
+/** After bulk reassign, pending assets for the same actor become one grouped inbox task. */
+const groupPendingBulkReassignmentInbox = async ({
+    assetIds = [],
+    previousByAssetId = new Map(),
+    requestedByName = 'System',
+    actionedBy = null,
+}) => {
+    const pending = await AssetItem.find({
+        _id: { $in: assetIds },
+        status: 'Pending',
+        acceptanceStatus: 'Pending',
+        actionRequiredBy: { $ne: null },
+    })
+        .populate('assignedTo', 'employeeId firstName lastName')
+        .populate('assignedCompany', 'name companyId')
+        .populate('actionRequiredBy', 'employeeId');
+
+    const groups = new Map();
+    for (const item of pending) {
+        const actorId = String(item.actionRequiredBy?._id || item.actionRequiredBy || '');
+        if (!actorId) continue;
+        const holderKey =
+            item.assignedToType === 'Company'
+                ? `Company:${String(item.assignedCompany?._id || item.assignedCompany || '')}`
+                : `Employee:${String(item.assignedTo?._id || item.assignedTo || '')}`;
+        const key = `${holderKey}|${actorId}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(item);
+    }
+
+    const groupedIds = new Set();
+    for (const rows of groups.values()) {
+        if (rows.length < 2) continue;
+        const groupId = new mongoose.Types.ObjectId().toString();
+        const assetIdStrings = rows.map((row) => String(row._id));
+        for (const item of rows) {
+            const previous = previousByAssetId.get(String(item._id)) || {};
+            const details = pendingActionDetailsObject(item);
+            details.bulkAssignment = {
+                groupId,
+                assetIds: assetIdStrings,
+                revertToEmployeeId: previous.revertToEmployeeId || null,
+                revertToDisplayName: previous.revertToDisplayName || '',
+            };
+            item.pendingActionDetails = details;
+            item.markModified('pendingActionDetails');
+            await item.save();
+            groupedIds.add(String(item._id));
+        }
+
+        const first = rows[0];
+        const actor = first.actionRequiredBy;
+        const subjectName =
+            first.assignedToType === 'Company'
+                ? first.assignedCompany?.name || 'Company'
+                : `${first.assignedTo?.firstName || ''} ${first.assignedTo?.lastName || ''}`.trim();
+        const subjectEmployeeId =
+            first.assignedToType === 'Company'
+                ? first.assignedCompany?.companyId || ''
+                : first.assignedTo?.employeeId || '';
+
+        await supersedeOverlappingPendingBulkAssignmentRows(assetIdStrings, actionedBy);
+        await ensureBulkAssignmentDashboardRow({
+            bulkGroupId: groupId,
+            bulkAssetIds: assetIdStrings,
+            actionRequiredBy: actor?._id || actor,
+            assignedToEmpId: actor?.employeeId,
+            subjectEmployeeId,
+            subjectName,
+            requestedByName,
+            assignmentType: first.assignmentType,
+            extra1: 'Bulk assignment',
+            extraMeta:
+                first.assignedToType === 'Company'
+                    ? {
+                        assignedToType: 'Company',
+                        companyId: String(first.assignedCompany?._id || first.assignedCompany || ''),
+                    }
+                    : null,
+        });
+    }
+
+    const leftoverIds = pending
+        .map((item) => String(item._id))
+        .filter((id) => !groupedIds.has(id));
+    if (leftoverIds.length) {
+        await createIndividualPendingAssignmentInboxRows(leftoverIds);
+    }
+};
+
 /** Create or re-attach the single inbox notification for an AC bulk assignment batch. */
 const ensureBulkAssignmentDashboardRow = async ({
     bulkGroupId,
@@ -10778,7 +10969,7 @@ const ensureBulkAssignmentDashboardRow = async ({
         subjectEmployeeId: subjectEmployeeId || undefined,
         subjectName: subjectName || '',
         requestedByName: requestedByName || 'System',
-        extra1: extra1 || `Bulk assignment (${assetIdStrings.length} assets)`,
+        extra1: extra1 || 'Bulk assignment',
         extra2: inboxFields.extra2,
         extra3:
             typeof inboxFields.extra3 === 'string'
@@ -10885,6 +11076,69 @@ const resolveBulkInboxAssetIds = (row) => {
     }
     const ids = meta?.assetIds || meta?.bulkAssetIds;
     return Array.isArray(ids) ? ids : [];
+};
+
+const compactBulkInboxLabel = (row) => {
+    const meta = parseDashboardExtra3(row.extra3);
+    const isBulk =
+        row.isBulk === true ||
+        meta?.isBulkAssignment === true ||
+        meta?.isBulkCreation === true ||
+        meta?.isBulk === true;
+    if (!isBulk) return row.extra1;
+    let label = String(row.extra1 || '').trim();
+    if (!label) return 'Bulk request';
+    label = label.replace(/\s*\(\s*\d+\s+assets?\s*\)/gi, '');
+    label = label.replace(/\s*\(\s*\d+\s*\)/gi, '');
+    const colon = label.indexOf(':');
+    if (colon > 0) label = label.slice(0, colon);
+    label = label.replace(/\s+[—–-]\s+.*$/, '').trim();
+    return label || 'Bulk request';
+};
+
+const bulkInboxMemberIds = (row) => {
+    const meta = parseDashboardExtra3(row.extra3);
+    return []
+        .concat(row.bulkAssetIds || [])
+        .concat(meta?.bulkAssetIds || [])
+        .concat(meta?.assetIds || [])
+        .map((id) => String(id || '').trim())
+        .filter(Boolean);
+};
+
+/** Hide per-asset bells when those assets already belong to one bulk notification. */
+const hideIndividualRowsCoveredByBulk = (rows) => {
+    const assignmentMembers = new Set();
+    const actionMembers = new Map();
+    for (const row of rows) {
+        const meta = parseDashboardExtra3(row.extra3);
+        const ids = bulkInboxMemberIds(row);
+        const type = String(row.requestType || '');
+        if (meta?.isBulkAssignment === true || row.bulkKind === 'assignment') {
+            ids.forEach((id) => assignmentMembers.add(id));
+        }
+        if (row.isBulk && ids.length > 1 && row.bulkKind !== 'assignment') {
+            if (!actionMembers.has(type)) actionMembers.set(type, new Set());
+            ids.forEach((id) => actionMembers.get(type).add(id));
+        }
+    }
+    return rows.filter((row) => {
+        const meta = parseDashboardExtra3(row.extra3);
+        if (
+            row.isBulk ||
+            meta?.isBulkAssignment === true ||
+            meta?.isBulk === true ||
+            meta?.isBulkCreation === true
+        ) {
+            return true;
+        }
+        const id = String(row.primaryAssetId || row.requestObjectId || '');
+        const type = String(row.requestType || '');
+        if (!id) return true;
+        if ((type === 'Asset Assignment' || type === 'Asset') && assignmentMembers.has(id)) return false;
+        if (actionMembers.get(type)?.has(id)) return false;
+        return true;
+    });
 };
 
 /** One inbox row per bulk batch — keep newest when duplicates share group id or asset set. */
@@ -11167,7 +11421,7 @@ const syncPendingAssignmentDashboardRowsForUser = async (relevantIds, targetEmpl
                     subjectName,
                     requestedByName,
                     assignmentType: item.assignmentType,
-                    extra1: `Bulk assignment (${bulkAssetIds.length} assets)`,
+                    extra1: 'Bulk assignment',
                     extraMeta:
                         item.assignedToType === 'Company'
                             ? {
@@ -11566,7 +11820,8 @@ export const respondBulkAssignmentGroup = async (req, res) => {
                 return res.status(400).json({ message: 'One or more asset ids are not part of this pending batch.' });
             }
         }
-        // Unselected assets stay Pending — partial accept/reject is allowed.
+        // Individual details-page responses may still leave other assets pending.
+        // The bulk modal sends checked assets as accepted and unchecked assets as rejected.
         const remainingPending = expectedIds.size - accepted.length - rejected.length;
 
         const first = allInGroup[0];
@@ -12256,10 +12511,9 @@ export const returnAssetItem = async (req, res) => {
             }
 
             const primaryAsset = bulkAssets.find((a) => a._id.toString() === currentIdStr) || bulkAssets[0];
-            const assetSummary = bulkAssets.map((a) => `${a.assetId} — ${a.name || ''}`).join('; ');
             const extra1 =
                 bulkAssets.length > 1
-                    ? `Bulk Return (${bulkAssets.length} assets): ${assetSummary.substring(0, 200)}${assetSummary.length > 200 ? '...' : ''}`
+                    ? 'Bulk Return'
                     : `${primaryAsset.assetId} — ${primaryAsset.name || ''}`;
 
             if (bulkAssets.length > 1) {
@@ -12403,7 +12657,7 @@ export const returnAssetItem = async (req, res) => {
                 subjectName: waitingName || 'Approver',
                 requestedByName: requesterName,
                 extra1: isBulk
-                    ? `Bulk Return (${bulkDocs.length} assets)`
+                    ? 'Bulk Return'
                     : `${primaryAsset.assetId} — ${primaryAsset.name || ''}`,
                 extra2: 'Return Asset',
                 extra3: isBulk
@@ -14066,6 +14320,10 @@ export const updateHistoryReceiverAssessment = async (req, res) => {
             if (!row || typeof row !== 'object') {
                 return res.status(400).json({ message: `${label}: select Yes or No.` });
             }
+            // Partial accessory saves may include unanswered items as null. Leave those unchanged.
+            if (partial && row.present == null) {
+                continue;
+            }
             if (typeof row.present !== 'boolean') {
                 return res.status(400).json({ message: `${label}: select Yes or No.` });
             }
@@ -15524,6 +15782,7 @@ const ROLE_FILE_BODY_KEYS = [
     'quotation3',
     'tireCondition',
     'bodyWorkImages',
+    'bodyWorkImageKeep',
     'accidentImages',
     'returnOtherDoc',
     'returnOtherDocs',
@@ -16419,6 +16678,27 @@ export const retryGarageZohoBillHandler = async (req, res) => {
         });
     } catch (error) {
         return res.status(400).json({ message: error.message || 'Could not create Zoho garage bill' });
+    }
+};
+
+export const updateOilServiceNextChangeKmHandler = async (req, res) => {
+    try {
+        const { id, serviceId } = req.params;
+        const asset = await AssetItem.findById(id).populate('assignedTo', 'firstName lastName employeeId');
+        if (!asset) return res.status(404).json({ message: 'Asset not found' });
+
+        const allowed = await actorMayAdminScheduleShopService(req.user);
+        if (!allowed) {
+            return res.status(403).json({
+                message: 'Only the Admin Officer can update next oil change KM.',
+            });
+        }
+
+        await updateOilServiceNextChangeKm(asset, serviceId, req.body?.nextChangeKm);
+        const fresh = await AssetItem.findById(asset._id).populate('assignedTo', 'firstName lastName employeeId');
+        return res.json({ message: 'Next oil change KM updated', asset: fresh });
+    } catch (error) {
+        return res.status(400).json({ message: error.message || 'Could not update next oil change KM' });
     }
 };
 
@@ -17674,9 +17954,8 @@ export const bulkRequestAssetAction = async (req, res) => {
             const primaryAsset = assets[0];
             const dashboardRequestType = actionType === 'End of Life' ? 'Asset End of Life' :
                 actionType === 'Leave' ? 'Asset Leave' : 'Asset Loss Damage';
-            const assetSummary = assets.map(a => `${a.assetId} — ${a.name}`).join('; ');
             const extra1 = assets.length > 1
-                ? `Bulk ${actionType} (${assets.length} assets): ${assetSummary.substring(0, 200)}${assetSummary.length > 200 ? '...' : ''}`
+                ? `Bulk ${actionType}`
                 : `${primaryAsset.assetId} — ${primaryAsset.name}`;
             if (assets.length > 1) {
                 await supersedeOverlappingPendingBulkActionRows(
@@ -22533,6 +22812,11 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
             if (assignmentInboxSeen.has(assetKey)) return false;
             assignmentInboxSeen.add(assetKey);
             return true;
+        });
+
+        items = hideIndividualRowsCoveredByBulk(items).map((row) => {
+            const extra1 = compactBulkInboxLabel(row);
+            return extra1 === row.extra1 ? row : { ...row, extra1 };
         });
 
         // Admin Officer: never show Accounts Make Payment / Zoho pending (Accounts flowchart only).
