@@ -22628,6 +22628,7 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
                 dashboardActionId: da._id,
                 requestType: da.requestType,
                 requestedDate: da.requestedDate,
+                createdAt: da.createdAt || null,
                 actionedDate: da.actionedDate,
                 dashboardStatus: da.status,
                 requestedByName: da.requestedByName,

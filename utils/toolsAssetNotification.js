@@ -10,6 +10,7 @@ import {
     buildEmailDedupeKey,
     sendErpEmail,
 } from './emailDispatch.js';
+import { resolveEmailSubjectTag } from './setupEmailSubjectTag.js';
 
 export const TOOLS_ASSET_EMAIL_MODULE = 'ToolsAsset';
 
@@ -56,6 +57,79 @@ function personName(person) {
     if (person.name) return String(person.name);
     const named = `${person.firstName || ''} ${person.lastName || ''}`.trim();
     return named || person.employeeId || person.email || '—';
+}
+
+function usablePersonName(person) {
+    const named = personName(person);
+    if (!named || named === '—') return '';
+    const employeeId = String(person?.employeeId || '').trim();
+    if (employeeId && named === employeeId) return '';
+    return named;
+}
+
+export function isRequestedToolsStatus(status) {
+    const value = String(status || '').trim().toLowerCase();
+    return value.includes('pending') || value.includes('due') || value === 'requested';
+}
+
+function assetHolderName(asset) {
+    if (asset?.assignedTo && typeof asset.assignedTo === 'object') {
+        return usablePersonName(asset.assignedTo) || personName(asset.assignedTo);
+    }
+    return String(asset?.assignedCompany?.name || asset?.holderName || '').trim();
+}
+
+function uniqueHolderNames(assets = []) {
+    const names = [];
+    const seen = new Set();
+    for (const asset of toolsAssetsOnly(assets)) {
+        const name = assetHolderName(asset);
+        const key = name.toLowerCase();
+        if (!name || name === '—' || seen.has(key)) continue;
+        seen.add(key);
+        names.push(name);
+    }
+    return names;
+}
+
+function fallbackTargetName(action, status) {
+    const actionText = String(action || '').toLowerCase();
+    const statusText = String(status || '').toLowerCase();
+    const requested = isRequestedToolsStatus(status);
+    if (actionText.includes('return') && !requested) return 'Store';
+    if (actionText.includes('return')) return 'Asset Controller';
+    if (statusText.includes('hr')) return 'HR';
+    if (statusText.includes('management')) return 'Management';
+    if (actionText.includes('creation') || actionText.includes('created')) return 'Asset Controller';
+    if (actionText.includes('end of life') || actionText.includes('loss')) return 'Asset Controller';
+    return '';
+}
+
+function isHandoverAction(action) {
+    const actionText = String(action || '').toLowerCase();
+    return /assign|reassign|transfer/.test(actionText);
+}
+
+export function buildToolsAssetEmailSubject({
+    action,
+    status,
+    employeeName,
+    targetName,
+    assets = [],
+} = {}) {
+    const phase = isRequestedToolsStatus(status) ? 'Requested' : 'Done';
+    const who = String(employeeName || '').trim() || 'Employee';
+    const what = String(action || 'Asset action').trim();
+    const whom = String(targetName || '').trim();
+    const rows = toolsAssetsOnly(assets);
+    const assetBit =
+        rows.length === 1 && rows[0]?.assetId
+            ? ` — ${rows[0].assetId}`
+            : rows.length > 1
+                ? ` — ${rows.length} assets`
+                : '';
+    const toBit = whom ? ` to ${whom}` : '';
+    return `${phase} ${who} ${what}${toBit}${assetBit}`;
 }
 
 function formatDate(value = new Date()) {
@@ -106,6 +180,7 @@ export function buildToolsAssetEmailHtml({
     const rows = toolsAssetsOnly(assets);
     const count = rows.length || (Array.isArray(assets) ? assets.length : 0);
     const pill = statusPill(status);
+    const environment = resolveEmailSubjectTag();
     const tableRows = (rows.length ? rows : assets)
         .map((asset, index) => {
             const holder =
@@ -129,7 +204,7 @@ export function buildToolsAssetEmailHtml({
     <tr>
       <td style="background:#1b365d;padding:18px 22px;">
         <div style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:0.04em;">VEGA DIGITAL</div>
-        <div style="color:#d6e0ee;font-size:13px;margin-top:4px;">VERP – Tools Asset Management</div>
+        <div style="color:#d6e0ee;font-size:13px;margin-top:4px;">VERP – Tools Asset Management · ${escapeHtml(environment)}</div>
       </td>
     </tr>
     <tr>
@@ -141,6 +216,7 @@ export function buildToolsAssetEmailHtml({
     <tr>
       <td style="padding:8px 22px 4px;">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+          ${fieldRow('Environment', environment)}
           ${fieldRow('Request number', requestNumber)}
           ${fieldRow('Action', action)}
           ${fieldRow('Requester', personName(requester))}
@@ -195,6 +271,51 @@ async function loadEmployee(ref) {
         .populate('primaryReportee', 'firstName lastName employeeId companyEmail workEmail status profileStatus')
         .lean()
         .catch(() => null);
+}
+
+async function loadEmployeeForDisplay(ref) {
+    if (!ref) return null;
+    if (typeof ref === 'object' && usablePersonName(ref)) return ref;
+    const loaded = await loadEmployee(ref?.employeeObjectId || ref?._id || ref);
+    if (loaded && usablePersonName(loaded)) return loaded;
+    const employeeId = String(ref?.employeeId || '').trim();
+    if (!employeeId) return loaded || (typeof ref === 'object' ? ref : null);
+    return EmployeeBasic.findOne({ employeeId })
+        .select('firstName lastName employeeId companyEmail workEmail email')
+        .lean()
+        .catch(() => loaded || ref);
+}
+
+async function resolveToolsPersonName(ref) {
+    const loaded = await loadEmployeeForDisplay(ref);
+    return usablePersonName(loaded) || usablePersonName(ref) || personName(loaded || ref).replace(/^—$/, '');
+}
+
+async function hydrateAssetHolders(assets = []) {
+    const rows = [];
+    for (const asset of toolsAssetsOnly(assets)) {
+        const plain = typeof asset?.toObject === 'function' ? asset.toObject() : { ...asset };
+        if (plain.assignedTo && typeof plain.assignedTo !== 'object') {
+            plain.assignedTo = await loadEmployeeForDisplay(plain.assignedTo);
+        }
+        rows.push(plain);
+    }
+    return rows;
+}
+
+async function resolveToolsSubjectTarget({ action, status, assets = [], to = [] } = {}) {
+    const hydrated = await hydrateAssetHolders(assets);
+    const holders = uniqueHolderNames(hydrated);
+    if (isHandoverAction(action) && holders.length === 1) return holders[0];
+    if (isHandoverAction(action) && holders.length > 1) return `${holders.length} employees`;
+
+    const recipient = Array.isArray(to) ? to.find(Boolean) : to;
+    const recipientName = await resolveToolsPersonName(recipient);
+    if (recipientName) return recipientName;
+
+    if (holders.length === 1) return holders[0];
+    if (holders.length > 1) return `${holders.length} employees`;
+    return fallbackTargetName(action, status);
 }
 
 function emailOf(person) {
@@ -300,12 +421,28 @@ export async function sendToolsAssetNotification({
 
     const tx = String(transactionId || buildToolsTransactionId({ action, status, assets: rows })).trim();
     const count = rows.length;
-    const subject = `${action || 'Asset action'} — ${count} asset${count === 1 ? '' : 's'} — ${status}`;
+    const requesterDisplay = await loadEmployeeForDisplay(requester);
+    const performedDisplay = await loadEmployeeForDisplay(performedBy);
+    const requested = isRequestedToolsStatus(status);
+    const employeeName = await resolveToolsPersonName(requested ? (requesterDisplay || performedDisplay) : (performedDisplay || requesterDisplay));
+    const targetName = await resolveToolsSubjectTarget({
+        action,
+        status,
+        assets: rows,
+        to,
+    });
+    const subject = buildToolsAssetEmailSubject({
+        action,
+        status,
+        employeeName,
+        targetName,
+        assets: rows,
+    });
     const html = buildToolsAssetEmailHtml({
         requestNumber: requestNumber || tx,
         action,
-        requester,
-        performedBy,
+        requester: requesterDisplay || requester,
+        performedBy: performedDisplay || performedBy,
         date,
         status,
         remarks,

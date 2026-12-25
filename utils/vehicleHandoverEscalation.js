@@ -404,14 +404,7 @@ export async function refreshHandoverEscalationReminders({
         });
     }
 
-    await DashboardAction.updateMany(
-        {
-            requestId: asset._id,
-            requestType: 'Asset Assignment',
-            status: 'Pending',
-        },
-        { $set: { requestedDate: new Date() } },
-    );
+    // Keep the original notification time. A reminder must not rewrite when the work arrived.
 
     await sendFleetHandoverReminderEmail({
         asset,

@@ -3,11 +3,12 @@ export function serviceSkipsHrAccounts() {
     return false;
 }
 
-/** Paying services open Schedule only after HR and Accounts have both approved. */
-export function scheduleBeforeApprovalMessage(remark = {}) {
-    const skip = serviceSkipsHrAccounts(remark);
-    if (skip) return '';
-    const hrDone = Boolean(
+export function isWarrantyServicePayment(remark = {}) {
+    return String(remark?.amountMode || '').toLowerCase() === 'warranty';
+}
+
+function hrApprovalDone(remark = {}) {
+    return Boolean(
         String(
             remark?.hrScheduleApprovedAt
             || remark?.hrApprovedAt
@@ -17,6 +18,16 @@ export function scheduleBeforeApprovalMessage(remark = {}) {
             || '',
         ).trim(),
     );
+}
+
+/** Paying services open Schedule only after HR and Accounts have both approved. Warranty needs HR only. */
+export function scheduleBeforeApprovalMessage(remark = {}) {
+    const skip = serviceSkipsHrAccounts(remark);
+    if (skip) return '';
+    const hrDone = hrApprovalDone(remark);
+    if (isWarrantyServicePayment(remark)) {
+        return hrDone ? '' : 'Complete HR Approval before Schedule.';
+    }
     const accountsDone = Boolean(
         String(
             remark?.accountsQuoteApprovedAt

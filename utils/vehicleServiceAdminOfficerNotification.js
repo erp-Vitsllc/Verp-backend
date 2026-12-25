@@ -77,7 +77,7 @@ export async function foldIntoAdminOfficerServiceTrackIfOpen({
     });
     if (!track?._id) return false;
 
-    const patch = { requestedDate: new Date(), assignedTo: adminOfficer._id, assignedToEmpId: adminOfficer.employeeId };
+    const patch = { assignedTo: adminOfficer._id, assignedToEmpId: adminOfficer.employeeId };
     if (extra1 != null) patch.extra1 = extra1;
     if (extra2 != null) patch.extra2 = extra2;
     await DashboardAction.updateOne({ _id: track._id }, { $set: patch });
@@ -203,11 +203,11 @@ export async function refreshAdminOfficerServiceTrack({
                     ? `${subjectEmp.firstName || ''} ${subjectEmp.lastName || ''}`.trim()
                     : '',
                 requestedByName: resolvedRequester,
-                requestedDate: new Date(),
                 extra1: adminCopy.extra1,
                 extra2: adminCopy.extra2,
                 extra3,
             },
+            $setOnInsert: { requestedDate: new Date() },
         },
         { upsert: true, new: true, setDefaultsOnInsert: true },
     );
@@ -476,11 +476,11 @@ export async function notifyAdminOfficerOnVehicleServiceCreated({
                     ? `${subjectEmp.firstName || ''} ${subjectEmp.lastName || ''}`.trim()
                     : '',
                 requestedByName: actorName,
-                requestedDate: new Date(),
                 extra1: adminCopy.extra1,
                 extra2: adminCopy.extra2,
                 extra3,
             },
+            $setOnInsert: { requestedDate: new Date() },
         },
         { upsert: true, new: true, setDefaultsOnInsert: true },
     );

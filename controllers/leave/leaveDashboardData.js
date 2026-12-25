@@ -1268,7 +1268,7 @@ export async function getLeavePendingInbox(req, res) {
                     canDecide: true,
                 }),
                 message: summary,
-                requestedDate: group.sortAt || new Date(),
+                requestedDate: group.sortAt || null,
             };
         });
 
@@ -1363,7 +1363,8 @@ export async function getLeavePendingInbox(req, res) {
                     canDecide: true,
                 }),
                 message: summary,
-                requestedDate: change.createdAt || new Date(),
+                requestedDate: change.createdAt || null,
+                createdAt: change.createdAt || null,
             });
         }
 

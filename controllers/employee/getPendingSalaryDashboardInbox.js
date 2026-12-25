@@ -78,7 +78,7 @@ async function buildPendingEnrollmentInboxItems(excludeEmployeeKeys = new Set())
             status: { $ne: 'Left User' },
             ...REAL_EMPLOYEE_MONGO_FILTER,
         })
-            .select('employeeId firstName lastName status profileStatus')
+            .select('employeeId firstName lastName status profileStatus createdAt')
             .lean()
             .maxTimeMS(12000),
         SalaryEnrollment.find({}).select('employeeId').lean().maxTimeMS(8000),
@@ -119,7 +119,8 @@ async function buildPendingEnrollmentInboxItems(excludeEmployeeKeys = new Set())
         items.push({
             dashboardActionId: `enroll-pending-${employeeId}`,
             requestType: SALARY_ENROLLMENT_REQUEST_TYPE,
-            requestedDate: new Date(),
+            requestedDate: emp.createdAt || null,
+            createdAt: emp.createdAt || null,
             requestedByName: '',
             subjectName: name,
             subjectEmployeeId: employeeId,
@@ -165,6 +166,7 @@ function mapDashboardInboxItem(da, profileById, monthDmfById, approverLabel = 'H
             dashboardActionId: da._id,
             requestType: SALARY_ENROLLMENT_REQUEST_TYPE,
             requestedDate: da.requestedDate,
+            createdAt: da.createdAt || null,
             requestedByName: da.requestedByName || '',
             subjectName: name,
             subjectEmployeeId: employeeId,
@@ -206,6 +208,7 @@ function mapDashboardInboxItem(da, profileById, monthDmfById, approverLabel = 'H
         dashboardActionId: da._id,
         requestType: type,
         requestedDate: da.requestedDate,
+        createdAt: da.createdAt || null,
         requestedByName: da.requestedByName || '',
         subjectName: da.subjectName || employeeId || monthKey,
         subjectEmployeeId: employeeId,

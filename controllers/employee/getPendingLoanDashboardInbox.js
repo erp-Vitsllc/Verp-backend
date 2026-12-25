@@ -72,6 +72,7 @@ function loanInboxItem(loan, da, subjectLabel) {
         dashboardActionId: da?._id || null,
         requestType: typeLabel,
         requestedDate: da?.requestedDate || loan?.createdAt || null,
+        createdAt: da?.createdAt || loan?.createdAt || null,
         requestedByName: da?.requestedByName || '',
         subjectName: subjectLabel,
         extra1: amountLabel,

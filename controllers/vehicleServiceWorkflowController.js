@@ -2536,8 +2536,11 @@ export const respondVehicleServiceWorkflow = async (req, res) => {
                 'assignedTo',
                 'firstName lastName employeeId',
             );
+            const oilHrRemark = parseRemarkMeta(oilHrFresh?.services?.id?.(wf.serviceRecordId)?.remark);
             return res.json({
-                message: 'HR approved schedule — vehicle can go On Service on the start date.',
+                message: isOilServiceCashPayment(oilHrRemark)
+                    ? 'HR approved schedule — vehicle can go On Service on the start date.'
+                    : 'HR approved — service scheduling is open.',
                 asset: oilHrFresh,
             });
         }

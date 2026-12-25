@@ -14,7 +14,7 @@ import {
 import { vehicleServicePendingCopy, requesterNameFromService, personRequesterName, originalVehicleServiceRequester } from './vehicleServiceNotificationCopy.js';
 import { getWorkflowContextForService } from './vehicleServiceWorkflowResolve.js';
 import { canonicalTaskNumber, parseTaskNumber } from './taskNumber.js';
-import { serviceSkipsHrAccounts } from './vehicleServiceScheduleOrder.js';
+import { isWarrantyServicePayment, serviceSkipsHrAccounts } from './vehicleServiceScheduleOrder.js';
 import { adminEnteredTheServiceDetails } from './vehicleServiceActors.js';
 import { rejectionWorkUpdateText } from './taskManagerModule.js';
 import { activityLane } from './taskDuplicateKey.js';
@@ -86,7 +86,21 @@ function garageSubmitted(remark) {
     );
 }
 
+function hrApprovedForSchedule(remark = {}) {
+    return Boolean(
+        String(
+            remark.hrScheduleApprovedAt
+            || remark.hrApprovedAt
+            || remark.hrPaymentApprovedAt
+            || remark.hrReviewApprovedAt
+            || remark.hrOnServiceApprovedAt
+            || '',
+        ).trim(),
+    );
+}
+
 function accountsApprovedForSchedule(remark = {}) {
+    if (isWarrantyServicePayment(remark)) return hrApprovedForSchedule(remark);
     return Boolean(
         String(
             remark.accountsQuoteApprovedAt
@@ -125,6 +139,10 @@ export function decideVehicleServiceFlowRole(remark = {}, wf = {}) {
     if ((step === 'admin' || step === 'pending_admin_officer') && adminEnteredTheServiceDetails(remark)) return 'hr';
     if (step === 'admin' || step === 'pending_admin_officer') return 'admin';
     if (step === 'payment' || step === 'pending_billing') return 'payment';
+    if (isWarrantyServicePayment(remark) && (step === 'accounts' || step === 'pending_accounts')) {
+        if (workIsFinished(remark)) return 'done';
+        return garageSubmitted(remark) ? 'complete' : 'schedule';
+    }
     if (step === 'accounts' || (step === 'pending_accounts' && !workIsFinished(remark))) return 'accounts';
     if (step === 'pending_accounts' && workIsFinished(remark)) return 'payment';
     if (step === 'schedule' || (stage === 'scheduled_service' && !garageSubmitted(remark) && resendStep !== 'complete')) {
@@ -503,6 +521,9 @@ export function focusedServiceNeedsApprovalEmailRetry(asset, service) {
             remark.accountsQuoteApprovedAt,
             remark.accountsApprovedAt,
             remark.accountsGarageApprovedAt,
+            remark.hrScheduleApprovedAt,
+            remark.hrApprovedAt,
+            remark.hrPaymentApprovedAt,
         );
     }
     if (
@@ -983,7 +1004,7 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                             'VehicleServiceSchedule',
                             String(asset._id || ''),
                             String(service._id || ''),
-                            String(holder.remark?.accountsQuoteApprovedAt || holder.remark?.accountsApprovedAt || holder.remark?.accountsGarageApprovedAt || ''),
+                            String(holder.remark?.accountsQuoteApprovedAt || holder.remark?.accountsApprovedAt || holder.remark?.accountsGarageApprovedAt || holder.remark?.hrScheduleApprovedAt || holder.remark?.hrApprovedAt || ''),
                         ])
                         : '',
                 }).catch((error) => {

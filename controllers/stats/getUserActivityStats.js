@@ -1251,7 +1251,7 @@ export const getUserActivityStats = async (req, res) => {
 
         // Fallback when activation was submitted but DashboardAction sync is missing or assignee drifted.
         const submittedCompanies = await Company.find({ activationStatus: { $in: ["submitted", "hold"] } })
-            .select("_id name companyId nickName activationSubmittedTo activationSubmittedBy activationStatus updatedAt")
+            .select("_id name companyId nickName activationSubmittedTo activationSubmittedBy activationStatus updatedAt createdAt")
             .lean()
             .maxTimeMS(6000);
 
@@ -1290,7 +1290,7 @@ export const getUserActivityStats = async (req, res) => {
                         id: reqIdStr,
                         type: "Company Activation",
                         requestedBy: co.name || "Company",
-                        requestedDate: co.updatedAt || new Date(),
+                        requestedDate: co.updatedAt || co.createdAt || null,
                         actionedDate: null,
                         status: "On Hold",
                         extra1: `[Company profile] Activation request placed on hold by HR`,
@@ -1313,7 +1313,7 @@ export const getUserActivityStats = async (req, res) => {
                 id: reqIdStr,
                 type: "Company Activation",
                 requestedBy: co.name || "Company",
-                requestedDate: co.updatedAt || new Date(),
+                requestedDate: co.updatedAt || co.createdAt || null,
                 actionedDate: null,
                 status: "Pending",
                 extra1: `[Company profile] Company submitted for activation review`,

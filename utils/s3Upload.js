@@ -465,6 +465,27 @@ export async function refreshStoredAttachmentUrls(items) {
  * @param {number} expiresIn - Expiration time in seconds (default 86400 = 24 hours)
  * @returns {Promise<string>} Signed URL
  */
+function signedDownloadFileName(key) {
+    const base = String(key || '').split('/').pop() || '';
+    const uuidPrefix =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i;
+    const uuidStem =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const extMatch = base.match(/^(.*?)(\.[A-Za-z0-9]{1,8})$/);
+    const stem = extMatch ? extMatch[1] : base;
+    const ext = extMatch ? extMatch[2] : '.pdf';
+    let name = base;
+    if (uuidPrefix.test(stem)) {
+        const recovered = stem.replace(uuidPrefix, '').trim();
+        name = recovered && !uuidStem.test(recovered) && !/^file$/i.test(recovered)
+            ? `${recovered}${ext}`
+            : `Document${ext}`;
+    } else if (uuidStem.test(stem) || /^file-[0-9a-f-]{36}$/i.test(stem) || !base) {
+        name = `Document${ext}`;
+    }
+    return name.replace(/[<>:"/\\|?*\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim() || `Document${ext}`;
+}
+
 export const getSignedFileUrl = async (key, expiresIn = 86400) => {
     try {
         if (!key) return null;
@@ -484,6 +505,19 @@ export const getSignedFileUrl = async (key, expiresIn = 86400) => {
 
         const resolvedBucket = (await resolveBucketForKey(key)) || bucketName;
         if (!resolvedBucket) return null;
+
+        const fileName = signedDownloadFileName(key);
+        const asciiName = fileName.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '');
+        try {
+            const namedCommand = new GetObjectCommand({
+                Bucket: resolvedBucket,
+                Key: key,
+                ResponseContentDisposition: `inline; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+            });
+            return await getSignedUrl(s3Client, namedCommand, { expiresIn });
+        } catch (namedError) {
+            console.warn('[getSignedFileUrl] named download fallback', namedError?.message || namedError);
+        }
 
         const command = new GetObjectCommand({
             Bucket: resolvedBucket,

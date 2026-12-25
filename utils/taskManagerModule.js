@@ -20,6 +20,7 @@ import {
 } from "./taskSectionPath.js";
 import { resolveVehicleExpiryFocusCard, resolveVehicleExpiryTab } from "./vehicleExpiryScanUtils.js";
 import { isGeneralHubRequestType } from "./employeeHubRequestTypes.js";
+import { inboxStoredTimes, preserveRequestedDateUpdate } from "./preserveNotificationRequestedDate.js";
 
 export { isGeneralHubRequestType };
 
@@ -874,7 +875,7 @@ export async function publishReassignmentNotices(task, {
         });
         await DashboardAction.findOneAndUpdate(
             { requestId: row.requestId, requestType: "Task Manager" },
-            {
+            preserveRequestedDateUpdate({
                 assignedTo: row.employeeId,
                 assignedToEmpId: row.empId || "",
                 requestId: row.requestId,
@@ -883,12 +884,11 @@ export async function publishReassignmentNotices(task, {
                 subjectEmployeeId: row.empId || "",
                 subjectName: "",
                 requestedByName: "Task Manager",
-                requestedDate: new Date(),
                 extra1: taskName || "Task",
                 extra2: label || (forNewAssignee ? "This task was reassigned to you" : `Reassigned to: ${messageName}`),
                 extra3,
                 actionedDate: null,
-            },
+            }),
             { upsert: true, new: true, setDefaultsOnInsert: true },
         );
         nextNotices.push({
@@ -940,7 +940,7 @@ export async function upsertTaskNotice(task, {
     const path = taskOpenPath(taskKey);
     await DashboardAction.findOneAndUpdate(
         { requestId: row.requestId, requestType: "Task Manager" },
-        {
+        preserveRequestedDateUpdate({
             assignedTo: employeeId,
             assignedToEmpId: row.empId || "",
             requestId: row.requestId,
@@ -949,7 +949,6 @@ export async function upsertTaskNotice(task, {
             subjectEmployeeId: row.empId || "",
             subjectName: "",
             requestedByName: "Task Manager",
-            requestedDate: new Date(),
             extra1: taskName || "Task",
             extra2: String(noticeText || "").trim() || "Task update",
             extra3: JSON.stringify({
@@ -963,7 +962,7 @@ export async function upsertTaskNotice(task, {
                 reassignedToName: "",
             }),
             actionedDate: null,
-        },
+        }),
         { upsert: true, new: true, setDefaultsOnInsert: true },
     );
     task.closeRequest = {
@@ -1292,6 +1291,52 @@ async function omitGeneralTaskBellRows(rows) {
     return kept;
 }
 
+/** Hide Task Manager copies when the source work is already finished, or attach the source id. */
+async function omitFinishedSourceTaskInboxRows(rows) {
+    if (!rows.length) return rows;
+    const taskIds = [];
+    for (const row of rows) {
+        const meta = readTaskInboxMeta(row.extra3);
+        const id = String(meta.taskManagerId || row.requestObjectId || "").trim();
+        if (isObjectId(id)) taskIds.push(id);
+        const key = String(meta.taskKey || "").trim();
+        if (isObjectId(key)) taskIds.push(key);
+    }
+    if (!taskIds.length) return rows;
+    const tasks = await TaskManagerTask.find({ _id: { $in: [...new Set(taskIds)] } })
+        .select("_id sourceDashboardActionId status")
+        .lean();
+    const taskById = Object.fromEntries(tasks.map((task) => [String(task._id), task]));
+    const sourceIds = [...new Set(tasks.map((task) => String(task.sourceDashboardActionId || "")).filter(isObjectId))];
+    const sources = sourceIds.length
+        ? await DashboardAction.find({ _id: { $in: sourceIds } }).select("_id status").lean()
+        : [];
+    const sourceById = Object.fromEntries(sources.map((source) => [String(source._id), source]));
+    const stale = [];
+    const kept = [];
+    for (const row of rows) {
+        const meta = readTaskInboxMeta(row.extra3);
+        const task = taskById[String(meta.taskManagerId || row.requestObjectId || "")]
+            || taskById[String(meta.taskKey || "")];
+        const sourceId = String(task?.sourceDashboardActionId || "").trim();
+        if (sourceId) row.sourceDashboardActionId = sourceId;
+        const source = sourceId ? sourceById[sourceId] : null;
+        const sourceOpen = source && (source.status === "Pending" || source.status === "On Hold");
+        if (sourceId && !sourceOpen) {
+            if (row.dashboardActionId) stale.push(row.dashboardActionId);
+            continue;
+        }
+        kept.push(row);
+    }
+    if (stale.length) {
+        await DashboardAction.updateMany(
+            { _id: { $in: stale }, requestType: "Task Manager", status: "Pending" },
+            { $set: { status: "Dismissed", actionedDate: new Date(), comment: "Closed: source work is finished." } },
+        );
+    }
+    return kept;
+}
+
 export async function loadTaskManagerInboxItems(assigneeClauses, moduleName, options = {}) {
     const moduleKey = String(moduleName || "").trim();
     if (!Array.isArray(assigneeClauses) || !assigneeClauses.length || !moduleKey) return [];
@@ -1313,7 +1358,7 @@ export async function loadTaskManagerInboxItems(assigneeClauses, moduleName, opt
     let mapped = rows.map((da) => ({
         dashboardActionId: da._id,
         requestType: da.requestType,
-        requestedDate: da.requestedDate,
+        ...inboxStoredTimes(da),
         requestedByName: da.requestedByName,
         subjectName: da.subjectName,
         extra1: da.extra1,
@@ -1322,6 +1367,7 @@ export async function loadTaskManagerInboxItems(assigneeClauses, moduleName, opt
         requestObjectId: da.requestId,
         primaryAssetId: "",
         asset: null,
+        status: da.status || "Pending",
     }));
     try {
         mapped = await omitUnopenableReassignmentNotices(mapped);
@@ -1335,6 +1381,11 @@ export async function loadTaskManagerInboxItems(assigneeClauses, moduleName, opt
         mapped = await omitGeneralTaskBellRows(mapped);
     } catch (error) {
         console.error("General task bell cleanup failed:", error);
+    }
+    try {
+        mapped = await omitFinishedSourceTaskInboxRows(mapped);
+    } catch (error) {
+        console.error("Finished source task inbox cleanup failed:", error);
     }
     return dedupeTaskInboxRows(mapped);
 }
@@ -1355,7 +1406,7 @@ export async function syncManualTaskNotification(task) {
     });
     return DashboardAction.findOneAndUpdate(
         { requestId: task._id, requestType: "Task Manager" },
-        {
+        preserveRequestedDateUpdate({
             assignedTo: task.assignee,
             assignedToEmpId: task.assigneeEmpId || "",
             requestId: task._id,
@@ -1366,12 +1417,11 @@ export async function syncManualTaskNotification(task) {
             subjectEmployeeId: task.assigneeEmpId || "",
             subjectName: task.assigneeName || "",
             requestedByName: task.requestedByName || "",
-            requestedDate: task.createdAt || new Date(),
             extra1: task.taskName || "Task",
             extra2: task.description || "",
             extra3,
             actionedDate: closed ? new Date() : null,
-        },
+        }, task.createdAt || new Date()),
         { upsert: true, new: true, setDefaultsOnInsert: true },
     );
 }

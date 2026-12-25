@@ -305,6 +305,7 @@ export const getPendingFineDashboardInbox = async (req, res) => {
                 dashboardActionId: da._id,
                 requestType: isGroup ? 'Group Fine Request' : 'Fine',
                 requestedDate: da.requestedDate,
+                createdAt: da.createdAt || null,
                 requestedByName: da.requestedByName,
                 subjectName: subjectLabel,
                 extra1: da.extra1 || fine?.fineType || '',

@@ -877,7 +877,9 @@ export async function userMayEditOilServiceDates(reqUser, asset, serviceId) {
 
     const stage = String(wf.stage || '').toLowerCase();
     if (stage === 'pending_admin_officer') return false;
-    if (stage !== 'rejected' && !String(remark.accountsQuoteApprovedAt || '').trim()) return false;
+    const warrantyReady = !isOilServiceCashPayment(remark)
+        && Boolean(String(remark.hrScheduleApprovedAt || remark.hrApprovedAt || remark.hrPaymentApprovedAt || '').trim());
+    if (stage !== 'rejected' && !warrantyReady && !String(remark.accountsQuoteApprovedAt || '').trim()) return false;
     // Admin Officer may schedule/reschedule anytime until Complete Service / billed.
     if (
         stage === STAGE_COMPLETE ||
@@ -1797,6 +1799,9 @@ export async function activateOilServiceOnStartDate(
     if (isOilServiceCashPayment(remark) && !String(remark.accountsQuoteApprovedAt || '').trim()) {
         return false;
     }
+    if (!isOilServiceCashPayment(remark) && !String(remark.hrScheduleApprovedAt || remark.hrApprovedAt || remark.hrPaymentApprovedAt || '').trim()) {
+        return false;
+    }
     // Never go Ready/On Service if Admin skipped garage/date fields.
     if (!isOilScheduleFieldsComplete(remark)) {
         return false;
@@ -1916,11 +1921,9 @@ export async function submitOilServiceAssignment(asset, serviceId, req) {
     const requesterName = await getRequesterName(req.user);
     const previousStatus = asset.status;
     const isCash = isOilServiceCashPayment(remark);
-    if (isCash) {
-        const { scheduleBeforeApprovalMessage } = await import('./vehicleServiceScheduleOrder.js');
-        const blocked = scheduleBeforeApprovalMessage(remark);
-        if (blocked) throw new Error(blocked);
-    }
+    const { scheduleBeforeApprovalMessage } = await import('./vehicleServiceScheduleOrder.js');
+    const blocked = scheduleBeforeApprovalMessage(remark);
+    if (blocked) throw new Error(blocked);
     const hrAlreadyApproved = Boolean(
         String(remark.hrScheduleApprovedAt || remark.hrPaymentApprovedAt || '').trim(),
     );
@@ -2132,6 +2135,7 @@ function oilServiceCompleteAllowed(asset, service) {
         Boolean(String(remark.garageSubmittedByName || '').trim()) ||
         Boolean(String(remark.oilServiceScheduledAt || '').trim());
     if (!scheduleSubmitted) return false;
+    if (!isOilServiceCashPayment(remark)) return true;
     if (!String(remark.accountsQuoteApprovedAt || remark.accountsApprovedAt || '').trim()) {
         return false;
     }
@@ -2321,12 +2325,13 @@ export async function submitOilServiceDetails(asset, serviceId, serviceUpdates, 
     }
 
     const serviceRow = asset.services.id(serviceId);
+    const isCash = isOilServiceCashPayment(remark);
     const hasGarageInvoice =
         Boolean(String(serviceRow?.shopInvoice || '').trim()) ||
         Boolean(String(remark.garageInvoiceUrl || '').trim()) ||
         Boolean(String(remark.garageInvoiceName || '').trim()) ||
         Boolean(String(remark.shopInvoiceName || '').trim());
-    if (!hasGarageInvoice) {
+    if (isCash && !hasGarageInvoice) {
         throw new Error('Garage invoice is required before completing the service.');
     }
 
@@ -2341,19 +2346,24 @@ export async function submitOilServiceDetails(asset, serviceId, serviceUpdates, 
         }
     }
 
-    const isCash = isOilServiceCashPayment(remark);
     // Pay Account / Zoho bill are collected on Make Payment (pending_accounts) — not required here.
 
     const actorName = await getRequesterName(req.user);
     remark.serviceDetailsDraft = false;
     remark.oilServiceEndedAt = new Date().toISOString();
     remark.serviceCompletedByName = actorName;
-    remark.billingStatus = 'pending';
+    remark.billingStatus = isCash ? 'pending' : 'not_required';
+    if (!isCash) {
+        remark.paymentStatus = 'Warranty';
+        remark.amountMode = 'warranty';
+    }
 
     recordOilServiceActivity(asset, service, serviceId, {
         type: 'service_completed',
         byName: actorName,
-        note: 'Oil service ended — sent to Accounts for payment and bill',
+        note: isCash
+            ? 'Oil service ended — sent to Accounts for payment and bill'
+            : 'Oil service ended — Warranty, no Accounts payment',
     });
 
     if (bindActive) {
@@ -2382,14 +2392,62 @@ export async function submitOilServiceDetails(asset, serviceId, serviceUpdates, 
         }
     }
 
+    remark.vehicleServiceCompleted = 'live';
+    remark.vehicleServiceCompletedAt = new Date().toISOString();
+    remark.serviceWorkStatus = 'complete';
+    wf.serviceWorkCompleted = true;
+
+    if (!isCash) {
+        wf.stage = STAGE_COMPLETE;
+        remark.workflowStage = STAGE_COMPLETE;
+        asset.services.id(serviceId).remark = JSON.stringify(remark);
+        commitWorkflowContext(asset, serviceId, { wf, bindActive });
+        asset.markModified('services');
+        await asset.save();
+        try {
+            const { notifyAssignedVehicleServiceWhatsApp } = await import('./vehicleServiceAssigneeWhatsApp.js');
+            await notifyAssignedVehicleServiceWhatsApp(asset, asset.services.id(serviceId), 'completed');
+        } catch (whatsAppErr) {
+            console.error('[OilService] Complete WhatsApp failed:', whatsAppErr?.message || whatsAppErr);
+        }
+
+        const populated = await AssetItem.findById(asset._id)
+            .populate({
+                path: 'assignedTo',
+                select: 'firstName lastName employeeId companyEmail workEmail personalEmail email company',
+                populate: { path: 'company', select: 'name' },
+            })
+            .lean();
+        const adminOfficerForClose = await getDepartmentHOD('admincontroller');
+        await closeOilServiceStageDashboardActions(asset._id, serviceId, {
+            assignedTo: adminOfficerForClose?._id || null,
+            oilStage: 'on_service',
+            comment: 'Complete Service submitted',
+            actionedBy: req.user?.employeeObjectId || req.user?._id || null,
+        });
+        await notifyOilServiceDetailsCompleted({
+            asset,
+            serviceRecordId: serviceId,
+            detailLine: 'Warranty oil service completed',
+            actionedBy: req.user?.employeeObjectId || req.user?._id || null,
+        });
+        await sendVehicleServiceCompletedNotificationEmail({
+            asset: populated || asset,
+            remark,
+            service: asset.services?.id?.(serviceId) || serviceRow || null,
+            serviceTypeLabel: 'Oil Service',
+        });
+        const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+        await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
+            console.error('[OilService] Warranty complete handoff failed:', error?.message || error);
+        });
+        return { asset: populated, zohoBillSync: null, routedTo: 'complete' };
+    }
+
     // Complete Service → Accounts payment and bill.
     {
         wf.stage = STAGE_PENDING_ACCOUNTS;
-        wf.serviceWorkCompleted = true;
         remark.workflowStage = STAGE_PENDING_ACCOUNTS;
-        remark.vehicleServiceCompleted = 'live';
-        remark.vehicleServiceCompletedAt = new Date().toISOString();
-        remark.serviceWorkStatus = 'complete';
         asset.services.id(serviceId).remark = JSON.stringify(remark);
         commitWorkflowContext(asset, serviceId, { wf, bindActive });
         asset.markModified('services');
@@ -2589,13 +2647,55 @@ export async function advanceOilCashAfterHrApprove(asset, wf, actorName) {
     const service = asset.services?.id?.(serviceId);
     if (!service) throw new Error('Service record not found');
     const remark = parseOilServiceRemark(service);
+    const warrantyPay = !isOilServiceCashPayment(remark);
+    remark.hrScheduleApprovedAt = new Date().toISOString();
+    remark.hrScheduleApprovedByName = actorName || '';
+    remark.hrApprovedAt = remark.hrApprovedAt || remark.hrScheduleApprovedAt;
+    remark.hrApprovedByName = remark.hrApprovedByName || actorName || '';
+    remark.hrPaymentApprovedAt = remark.hrScheduleApprovedAt;
+    remark.hrPaymentApprovedByName = actorName || '';
+
+    if (warrantyPay) {
+        wf.stage = STAGE_SCHEDULED;
+        remark.workflowStage = STAGE_SCHEDULED;
+        service.remark = JSON.stringify(remark);
+        recordOilServiceActivity(asset, service, serviceId, {
+            type: 'hr_approved',
+            byName: actorName,
+            note: 'HR approved warranty service — Schedule is open',
+        });
+        asset.activeServiceWorkflow = wf;
+        persistWorkflowSnapshot(asset);
+        asset.markModified('activeServiceWorkflow');
+        asset.markModified('services');
+        await asset.save();
+
+        const populated = await AssetItem.findById(asset._id)
+            .populate('assignedTo', 'firstName lastName employeeId companyEmail workEmail personalEmail email')
+            .lean();
+        const hr = await getDepartmentHOD('hr');
+        await closeOilServiceStageDashboardActions(asset._id, serviceId, {
+            assignedTo: hr?._id || null,
+            oilStage: 'hr_approval',
+            comment: 'HR approved warranty service',
+        });
+        await closeOilServiceStageDashboardActions(asset._id, serviceId, {
+            assignedTo: hr?._id || null,
+            oilStage: 'schedule_hr_open',
+            comment: 'HR approved — Schedule/HR open task closed',
+        });
+
+        const { syncVehicleServiceFlowFromAsset } = await import('./vehicleServiceFlowTask.js');
+        const liveForScheduleMail = await AssetItem.findById(asset._id);
+        await syncVehicleServiceFlowFromAsset(liveForScheduleMail || asset, serviceId, { email: true }).catch((error) => {
+            console.error('[OilService] Warranty schedule handoff failed:', error?.message || error);
+        });
+        return populated;
+    }
+
     // HR then Accounts. Schedule stays closed until Accounts approves.
     wf.stage = STAGE_PENDING_ACCOUNTS;
     remark.workflowStage = STAGE_PENDING_ACCOUNTS;
-    remark.hrScheduleApprovedAt = new Date().toISOString();
-    remark.hrScheduleApprovedByName = actorName || '';
-    remark.hrPaymentApprovedAt = remark.hrScheduleApprovedAt;
-    remark.hrPaymentApprovedByName = actorName || '';
     service.remark = JSON.stringify(remark);
 
     recordOilServiceActivity(asset, service, serviceId, {

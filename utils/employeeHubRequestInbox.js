@@ -22,6 +22,7 @@ export function mapHubRequestToInboxItem(row) {
         dashboardActionId: id,
         requestType: type,
         requestedDate: row.createdAt,
+        createdAt: row.createdAt || null,
         requestedByName: row.requesterName || 'Employee',
         subjectName: row.requesterName || 'Employee',
         extra1: String(row.description || '').slice(0, 180),

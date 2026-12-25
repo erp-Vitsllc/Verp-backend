@@ -80,6 +80,7 @@ export const getPendingRewardDashboardInbox = async (req, res) => {
                 dashboardActionId: da._id,
                 requestType: da.requestType,
                 requestedDate: da.requestedDate,
+                createdAt: da.createdAt || null,
                 requestedByName: da.requestedByName,
                 subjectName: subjectLabel,
                 extra1: da.extra1 || reward?.rewardType || '',

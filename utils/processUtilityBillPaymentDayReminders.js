@@ -768,7 +768,6 @@ async function createUtilityTypeBell({
                 subjectName:
                     `${accounts.firstName || ''} ${accounts.lastName || ''}`.trim() || 'Accounts',
                 requestedByName: 'System',
-                requestedDate: new Date(),
                 extra1: `${type} · ${monthLabel}`,
                 extra2: text,
                 extra3: JSON.stringify({
@@ -785,6 +784,7 @@ async function createUtilityTypeBell({
                     detailsPath: '/HRM/Asset/UtilityBills',
                 }),
             },
+            $setOnInsert: { requestedDate: new Date() },
             $unset: { subjectEmployeeId: '' },
         },
         { upsert: true, new: true, setDefaultsOnInsert: true },

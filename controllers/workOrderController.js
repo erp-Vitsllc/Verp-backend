@@ -3460,7 +3460,6 @@ async function completeSalesKickOff(req, res, order, actorName) {
                 assignedTo: manager._id,
                 assignedToEmpId: manager.employeeId || '',
                 status: 'Pending',
-                requestedDate: new Date(),
                 extra1: notice.extra1,
                 extra2: notice.extra2,
                 extra3: JSON.stringify({

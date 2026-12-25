@@ -45,6 +45,20 @@ test("each workflow stage maps to the employee who must act", () => {
     );
     assert.equal(decideVehicleServiceFlowRole(submitted, { stage: "pending_hr" }), "hr");
     assert.equal(decideVehicleServiceFlowRole(submitted, { stage: "pending_accounts" }), "accounts");
+    assert.equal(
+        decideVehicleServiceFlowRole(
+            { ...submitted, amountMode: "warranty", hrApprovedAt: "2026-12-21T07:10:00.000Z" },
+            { stage: "scheduled_service" },
+        ),
+        "schedule",
+    );
+    assert.equal(
+        decideVehicleServiceFlowRole(
+            { ...submitted, amountMode: "warranty", hrApprovedAt: "2026-12-21T07:10:00.000Z" },
+            { stage: "pending_accounts" },
+        ),
+        "schedule",
+    );
     assert.equal(decideVehicleServiceFlowRole(submitted, { stage: "scheduled_service" }), "schedule");
     assert.equal(
         decideVehicleServiceFlowRole(
@@ -145,6 +159,17 @@ test("an old waiting HR step does not retry the approval mail", () => {
         assignmentSubmittedAt: "2026-08-18T06:24:22.889Z",
     });
     assert.equal(focusedServiceNeedsApprovalEmailRetry(asset, service), false);
+});
+
+test("a recent warranty HR approval retries the missing schedule mail", () => {
+    const { asset, service } = serviceAsset("scheduled_service", {
+        requestStatus: "submitted",
+        workflowStage: "scheduled_service",
+        amountMode: "warranty",
+        hrApprovedAt: new Date().toISOString(),
+        hrScheduleApprovedAt: new Date().toISOString(),
+    });
+    assert.equal(focusedServiceNeedsApprovalEmailRetry(asset, service), true);
 });
 
 test("a recent Accounts approval retries the missing schedule mail", () => {

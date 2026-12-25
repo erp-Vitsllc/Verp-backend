@@ -8,6 +8,7 @@ import {
     markAttendance,
     mapAttendanceFromEmployee,
     getMyAttendanceMonth,
+    getMyMonthPay,
     getMyAttendanceYearSummary,
     checkInMyAttendance,
     checkOutMyAttendance,
@@ -50,6 +51,7 @@ router.use(protect);
 
 // Self-service (any logged-in linked employee) — register before /:id style routes
 router.get('/me/year-summary', getMyAttendanceYearSummary);
+router.get('/me/month-pay', getMyMonthPay);
 router.get('/me', getMyAttendanceMonth);
 router.get('/team-tree', getAttendanceTeamTree);
 router.post('/me/check-in', checkInMyAttendance);

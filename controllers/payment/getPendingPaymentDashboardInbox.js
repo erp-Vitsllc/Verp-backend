@@ -49,16 +49,19 @@ export const getPendingPaymentDashboardInbox = async (req, res) => {
         const paymentById = Object.fromEntries(payments.map((p) => [String(p._id), p]));
         const liveRows = await purgeOrphanDashboardActionRows(rows, paymentById);
 
+        const idsToDismiss = [];
         const items = liveRows
             .map((da) => {
                 const payment = paymentById[String(da.requestId)];
-                if (!['Processing', 'Pending'].includes(payment.status)) {
+                if (!payment || !['Processing', 'Pending'].includes(payment.status)) {
+                    if (da._id) idsToDismiss.push(da._id);
                     return null;
                 }
                 return {
                     dashboardActionId: da._id,
                     requestType: da.requestType,
                     requestedDate: da.requestedDate,
+                    createdAt: da.createdAt || null,
                     requestedByName: da.requestedByName,
                     subjectName: da.subjectName || payment?.paidByName || 'Payment',
                     extra1: da.extra1 || payment?.paymentType || '',
@@ -78,6 +81,19 @@ export const getPendingPaymentDashboardInbox = async (req, res) => {
                 };
             })
             .filter(Boolean);
+
+        if (idsToDismiss.length) {
+            await DashboardAction.updateMany(
+                { _id: { $in: idsToDismiss }, status: 'Pending' },
+                {
+                    $set: {
+                        status: 'Dismissed',
+                        actionedDate: new Date(),
+                        comment: 'Closed: payment is no longer waiting',
+                    },
+                },
+            );
+        }
 
         const taskItems = await loadTaskManagerInboxItems(assigneeClauses, 'payment');
         const merged = [...items, ...taskItems];

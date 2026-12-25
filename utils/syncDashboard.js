@@ -23,6 +23,7 @@ import {
     requesterNameForActor,
 } from "./employeeWorkflowTask.js";
 import { ensureOpenNoticeTasks } from "./ensureOpenNoticeTasks.js";
+import { preserveRequestedDateUpdate } from "./preserveNotificationRequestedDate.js";
 
 function rowMeta(extra3) {
     if (!extra3) return null;
@@ -330,7 +331,7 @@ export const syncDashboardAction = async (data) => {
                           }));
                 await DashboardAction.findOneAndUpdate(
                     { requestId, assignedTo: assignee._id, requestType },
-                    {
+                    preserveRequestedDateUpdate({
                         assignedTo: assignee._id,
                         assignedToEmpId: assignee.employeeId,
                         requestId,
@@ -339,7 +340,6 @@ export const syncDashboardAction = async (data) => {
                         subjectEmployeeId: subj.employeeId,
                         subjectName: subjectNameDisplay,
                         requestedByName: requestedByName || '',
-                        requestedDate: new Date(),
                         extra1: outcomeExtra1,
                         extra2: subj.designation || '',
                         extra3:
@@ -348,7 +348,7 @@ export const syncDashboardAction = async (data) => {
                         actionedDate: new Date(),
                         actionedBy: actionedBy || null,
                         comment: comment || '',
-                    },
+                    }),
                     { upsert: true, new: true, setDefaultsOnInsert: true },
                 );
             }
@@ -368,7 +368,7 @@ export const syncDashboardAction = async (data) => {
                     `[Company profile] HR ${status.toLowerCase()} your activation — please review the comments and update the profile.`;
                 await DashboardAction.findOneAndUpdate(
                     { requestId, assignedTo: assignee._id, requestType },
-                    {
+                    preserveRequestedDateUpdate({
                         assignedTo: assignee._id,
                         assignedToEmpId: assignee.employeeId,
                         requestId,
@@ -377,7 +377,6 @@ export const syncDashboardAction = async (data) => {
                         subjectEmployeeId: subj.employeeId || subj.companyId || "",
                         subjectName: subjectNameDisplay,
                         requestedByName: requestedByName || "",
-                        requestedDate: new Date(),
                         extra1: outcomeExtra1,
                         extra2: extra2 || "",
                         extra3:
@@ -389,7 +388,7 @@ export const syncDashboardAction = async (data) => {
                         actionedDate: new Date(),
                         actionedBy: actionedBy || null,
                         comment: comment || "",
-                    },
+                    }),
                     { upsert: true, new: true, setDefaultsOnInsert: true },
                 );
             }
@@ -408,7 +407,7 @@ export const syncDashboardAction = async (data) => {
                     `[Fleet] HR ${status.toLowerCase()} your vehicle activation — please review the comments and update the profile.`;
                 await DashboardAction.findOneAndUpdate(
                     { requestId, assignedTo: assignee._id, requestType },
-                    {
+                    preserveRequestedDateUpdate({
                         assignedTo: assignee._id,
                         assignedToEmpId: assignee.employeeId,
                         requestId,
@@ -417,7 +416,6 @@ export const syncDashboardAction = async (data) => {
                         subjectEmployeeId: subj.employeeId || '',
                         subjectName: subjectNameDisplay,
                         requestedByName: requestedByName || '',
-                        requestedDate: new Date(),
                         extra1: outcomeExtra1,
                         extra2: extra2 || '',
                         extra3:
@@ -429,7 +427,7 @@ export const syncDashboardAction = async (data) => {
                         actionedDate: new Date(),
                         actionedBy: actionedBy || null,
                         comment: comment || '',
-                    },
+                    }),
                     { upsert: true, new: true, setDefaultsOnInsert: true },
                 );
             }
@@ -448,7 +446,7 @@ export const syncDashboardAction = async (data) => {
                     '[Loss & Damage] Your request was rejected — you may update and submit again.';
                 await DashboardAction.findOneAndUpdate(
                     { requestId, assignedTo: assignee._id, requestType: 'Asset Loss Damage' },
-                    {
+                    preserveRequestedDateUpdate({
                         assignedTo: assignee._id,
                         assignedToEmpId: assignee.employeeId,
                         requestId,
@@ -457,7 +455,6 @@ export const syncDashboardAction = async (data) => {
                         subjectEmployeeId: subj.employeeId || '',
                         subjectName: subjectNameDisplay,
                         requestedByName: requestedByName || '',
-                        requestedDate: new Date(),
                         extra1: outcomeExtra1,
                         extra2: extra2 || '',
                         extra3:
@@ -469,7 +466,7 @@ export const syncDashboardAction = async (data) => {
                         actionedDate: new Date(),
                         actionedBy: actionedBy || null,
                         comment: comment || '',
-                    },
+                    }),
                     { upsert: true, new: true, setDefaultsOnInsert: true },
                 );
             }
@@ -489,7 +486,7 @@ export const syncDashboardAction = async (data) => {
                     '[Asset creation] Your asset was not approved — update the draft and resubmit for Asset Controller review.';
                 await DashboardAction.findOneAndUpdate(
                     { requestId, assignedTo: assignee._id, requestType: 'Asset Approval' },
-                    {
+                    preserveRequestedDateUpdate({
                         assignedTo: assignee._id,
                         assignedToEmpId: assignee.employeeId,
                         requestId,
@@ -498,7 +495,6 @@ export const syncDashboardAction = async (data) => {
                         subjectEmployeeId: subj.employeeId || '',
                         subjectName: subjectNameDisplay,
                         requestedByName: requestedByName || '',
-                        requestedDate: new Date(),
                         extra1: outcomeExtra1,
                         extra2: extra2 || '',
                         extra3:
@@ -510,7 +506,7 @@ export const syncDashboardAction = async (data) => {
                         actionedDate: new Date(),
                         actionedBy: actionedBy || null,
                         comment: comment || ''
-                    },
+                    }),
                     { upsert: true, new: true, setDefaultsOnInsert: true }
                 );
             }
@@ -617,14 +613,13 @@ export const syncDashboardAction = async (data) => {
                     ? `${subjectEmployee.firstName || ''} ${subjectEmployee.lastName || ''}`.trim() || data.subjectName || 'Vehicle'
                     : data.subjectName || '',
                 requestedByName: requestedByName || '',
-                requestedDate: new Date(),
                 extra1,
                 extra2,
                 ...(pendingExtra3 ? { extra3: pendingExtra3 } : {}),
             };
             const separateSaved = await DashboardAction.findOneAndUpdate(
                 separateFilter,
-                { $set: separateDoc },
+                preserveRequestedDateUpdate(separateDoc),
                 { upsert: true, new: true },
             );
             if (isLeaveAttendanceTaskType(requestType)) {

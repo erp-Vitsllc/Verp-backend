@@ -1,6 +1,7 @@
 import EmailNotificationLog from '../models/EmailNotificationLog.js';
 import { emailFrontendUrl } from './resolveFrontendBaseUrl.js';
 import { employeeDisplayName } from './resolveEmployeeEmail.js';
+import { appendEmailSubjectTag } from './setupEmailSubjectTag.js';
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -994,10 +995,10 @@ export async function sendErpEmail({
         console.warn('[emailDispatch] permission check skipped:', err?.message || err);
     }
 
-    const finalSubject = buildErpSubject({
+    const finalSubject = appendEmailSubjectTag(buildErpSubject({
         category: metadata?.subjectCategory,
         baseSubject: subject,
-    });
+    }));
 
     await transporter.sendMail({
         from,

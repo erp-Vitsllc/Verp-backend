@@ -8,6 +8,68 @@ function isMissingObjectError(error) {
     return status === 404 || error?.name === 'NoSuchKey' || error?.name === 'NotFound';
 }
 
+const UUID_STEM_RE =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_PREFIX_RE =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i;
+
+function extensionFromContentType(contentType) {
+    const mime = String(contentType || '').toLowerCase();
+    if (mime.includes('png')) return '.png';
+    if (mime.includes('jpeg') || mime.includes('jpg')) return '.jpg';
+    return '.pdf';
+}
+
+function sanitizeDownloadBaseName(name) {
+    return String(name || '')
+        .split(/[/\\]/)
+        .pop()
+        .replace(/[<>:"/\\|?*\u0000-\u001F]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 180);
+}
+
+function recoveredNameFromStorageKey(key) {
+    const base = String(key || '').split('/').pop() || '';
+    if (!base) return '';
+    const extMatch = base.match(/^(.*?)(\.[A-Za-z0-9]{1,8})$/);
+    const stem = extMatch ? extMatch[1] : base;
+    const ext = extMatch ? extMatch[2] : '';
+    if (UUID_PREFIX_RE.test(stem)) {
+        const recovered = stem.replace(UUID_PREFIX_RE, '').trim();
+        if (!recovered || UUID_STEM_RE.test(recovered) || /^file$/i.test(recovered)) return '';
+        return `${recovered}${ext}`;
+    }
+    if (UUID_STEM_RE.test(stem) || /^file-[0-9a-f-]{36}$/i.test(stem)) return '';
+    return base;
+}
+
+function isUnusableDownloadName(name) {
+    const stem = String(name || '')
+        .replace(/\.(pdf|jpe?g|png)$/i, '')
+        .trim();
+    if (!stem) return true;
+    if (UUID_STEM_RE.test(stem) || UUID_PREFIX_RE.test(stem)) return true;
+    return ['document', 'attachment', 'file', 'download', 'untitled'].includes(stem.toLowerCase());
+}
+
+function downloadFileNameFromStorage(key, requestedName, contentType) {
+    const requested = sanitizeDownloadBaseName(requestedName);
+    const recovered = sanitizeDownloadBaseName(recoveredNameFromStorageKey(key));
+    const chosen =
+        (!isUnusableDownloadName(requested) && requested) ||
+        (!isUnusableDownloadName(recovered) && recovered) ||
+        'Document';
+    if (/\.(pdf|jpe?g|png)$/i.test(chosen)) return chosen;
+    return `${chosen}${extensionFromContentType(contentType)}`;
+}
+
+function contentDispositionInline(fileName) {
+    const ascii = String(fileName || 'Document.pdf').replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '');
+    return `inline; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
+}
+
 function pushKey(list, value) {
     const key = String(value || '').trim().replace(/^\/+/, '');
     if (!key || list.includes(key)) return;
@@ -120,10 +182,11 @@ export const streamStorageFile = async (req, res) => {
         }
 
         const contentType = response.ContentType || 'application/octet-stream';
-        const fileName = (key.split('/').pop() || 'document').replace(/[^\w.\-]/g, '_');
+        const requestedName = req.body?.filename ?? req.query?.filename ?? req.query?.name;
+        const fileName = downloadFileNameFromStorage(key, requestedName, contentType);
 
         res.setHeader('Content-Type', contentType);
-        res.setHeader('Content-Disposition', `inline; filename="${fileName}"`);
+        res.setHeader('Content-Disposition', contentDispositionInline(fileName));
         res.setHeader('Cache-Control', 'private, max-age=120');
         res.setHeader('X-Accel-Buffering', 'no');
         if (response.ContentLength != null) {

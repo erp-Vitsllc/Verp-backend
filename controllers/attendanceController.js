@@ -117,6 +117,8 @@ import {
     resolveEmployeePayrollPolicy,
     resolveSickOverflowStatuses,
 } from '../utils/employeeLeavePolicy.js';
+import { loadEmployeeMonthPayFigures } from '../utils/employeeMonthPayFigures.js';
+import { SalarySlipError } from '../utils/buildSalarySlipPayload.js';
 import AttendanceChangeRequest from '../models/AttendanceChangeRequest.js';
 import {
     approvalStageForAttendanceChange,
@@ -2229,6 +2231,50 @@ export async function getMyAttendanceMonth(req, res) {
     }
 }
 
+/**
+ * GET /api/Attendance/me/month-pay?month=YYYY-MM
+ * Same slip figures and HR salary the employee profile uses, for the logged-in employee.
+ */
+export async function getMyMonthPay(req, res) {
+    try {
+        if (mongoose.connection.readyState !== 1) {
+            return res.status(503).json({ message: 'Database not connected.' });
+        }
+
+        const self = await resolveLinkedEmployee(req);
+        if (!self) {
+            return res.status(404).json({ message: 'No linked employee profile found for this user.' });
+        }
+
+        const employee = await EmployeeBasic.findById(self._id)
+            .select('_id employeeId dateOfJoining joiningDate')
+            .lean();
+        if (!employee) {
+            return res.status(404).json({ message: 'Employee not found.' });
+        }
+
+        const month = String(req.query.month || '').trim();
+        let payload = { monthKey: month, figures: null };
+        try {
+            payload = await loadEmployeeMonthPayFigures(employee, month);
+        } catch (slipError) {
+            if (!(slipError instanceof SalarySlipError)) {
+                console.error('[getMyMonthPay] slip figures failed:', slipError);
+            }
+        }
+        if (!payload.monthKey) {
+            return res.status(400).json({ message: 'Salary month is required.' });
+        }
+
+        const calendarPay = await calendarPayForEmployee(employee);
+        return res.json({ ...payload, calendarPay });
+    } catch (error) {
+        const status = error instanceof SalarySlipError ? error.statusCode : 500;
+        console.error('[getMyMonthPay]', error);
+        return res.status(status).json({ message: error.message || 'Failed to load month pay.' });
+    }
+}
+
 const YEAR_SUMMARY_KEYS = [
     'on_leave',
     'sick_leave',
@@ -2314,7 +2360,27 @@ function countScheduleDays(from, to, holidaySet, offWeekdays) {
     return { workingDays, holidayCount, weeklyOffCount };
 }
 
-function serializeLeavePolicy(entitlements) {
+function optionalRuleNumber(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+}
+
+function publicDeductionRule(row) {
+    if (!row || typeof row !== 'object') return null;
+    const minutes = optionalRuleNumber(row.minutes);
+    const events = optionalRuleNumber(row.events);
+    const deduct = String(row.deduct || '').trim().toLowerCase();
+    const title = String(row.title || '').trim();
+    if (!title && !deduct && minutes == null && events == null) return null;
+    return {
+        title,
+        minutes,
+        events: events != null && events > 0 ? events : null,
+        deduct,
+    };
+}
+
+function serializeLeavePolicy(entitlements, policy) {
     if (!entitlements) return null;
     return {
         annualAllowedDays: entitlements.annualAllowedDays,
@@ -2324,6 +2390,8 @@ function serializeLeavePolicy(entitlements) {
         sandwichLeave: entitlements.sandwichLeave,
         authorizedDeductionDays: entitlements.multipliers?.authorized,
         unauthorizedDeductionDays: entitlements.multipliers?.unauthorized,
+        missedPunchRule: publicDeductionRule(policy?.missedPunchRule),
+        extraLateRules: (policy?.extraLateRules || []).map(publicDeductionRule).filter(Boolean),
     };
 }
 
@@ -2453,7 +2521,7 @@ async function calendarPayForEmployee(employee) {
 async function leavePolicyForEmployee(employee) {
     try {
         const policy = await resolveEmployeePayrollPolicy(employee);
-        return serializeLeavePolicy(leavePolicyEntitlements(policy));
+        return serializeLeavePolicy(leavePolicyEntitlements(policy), policy);
     } catch {
         return null;
     }
@@ -3789,6 +3857,8 @@ export async function getAttendancePendingInbox(req, res) {
             timeOut: r.timeOut || '',
             reason: r.hourAdjustReason || '',
             status: 'Pending',
+            requestedDate: r.hourAdjustRequestedAt || r.updatedAt || r.createdAt || null,
+            createdAt: r.createdAt || null,
             extra1: r.date,
             extra2: `Hour request ${r.date}: ${r.hoursApproved || 0} hr`,
             message: `Hour approval for ${r.employeeName || 'employee'} on ${r.date}`,
@@ -3812,6 +3882,8 @@ export async function getAttendancePendingInbox(req, res) {
             flexibleOtHours: r.flexibleOtHours || 0,
             flexibleWorkedHours: r.flexibleWorkedHours || 0,
             status: 'Pending',
+            requestedDate: r.flexibleOtRequestedAt || r.updatedAt || r.createdAt || null,
+            createdAt: r.createdAt || null,
             extra1: r.date,
             extra2: `OT request ${r.date}: ${r.flexibleOtApprovedHours || 0} hr`,
             message: `OT request for ${r.employeeName || 'employee'} on ${r.date}`,
@@ -3956,7 +4028,8 @@ export async function getAttendancePendingInbox(req, res) {
                     leaveRequestStatus: r.leaveRequestStatus || 'pending',
                     approvalStatus: r.leaveRequestStatus || 'pending',
                     status: 'Pending',
-                    requestedDate: r.leaveRequestedAt || null,
+                    requestedDate: r.leaveRequestedAt || r.createdAt || null,
+                    createdAt: r.createdAt || r.leaveRequestedAt || null,
                     extra1: r.leaveRequestFromDate || r.date,
                     extra2: summary,
                     message: summary,

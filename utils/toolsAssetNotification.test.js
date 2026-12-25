@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     buildToolsAssetEmailHtml,
+    buildToolsAssetEmailSubject,
     buildToolsTransactionId,
     isToolsEmailAsset,
     toolsAssetsOnly,
@@ -28,6 +29,7 @@ test('individual and bulk share one template with a details table and count', ()
         link: 'https://erp.example/HRM/Asset',
     });
     assert.match(html, /VEGA DIGITAL/);
+    assert.match(html, /Environment/);
     assert.match(html, /Request number/);
     assert.match(html, /REQ-1/);
     assert.match(html, /Return Asset/);
@@ -59,6 +61,32 @@ test('transaction id is stable for the same bulk set regardless of order', () =>
         ],
     });
     assert.equal(a, b);
+});
+
+test('tools subjects say requested or done, then who did what to whom', () => {
+    assert.equal(
+        buildToolsAssetEmailSubject({
+            action: 'Return Asset',
+            status: 'Pending Approval',
+            employeeName: 'NESMI NESMI',
+            targetName: 'Asset Controller',
+            assets: [
+                { assetId: 'VEGA-ASSET-020' },
+                { assetId: 'VEGA-ASSET-026' },
+            ],
+        }),
+        'Requested NESMI NESMI Return Asset to Asset Controller — 2 assets',
+    );
+    assert.equal(
+        buildToolsAssetEmailSubject({
+            action: 'Assign Asset',
+            status: 'Assigned',
+            employeeName: 'Asset Controller',
+            targetName: 'NESMI NESMI',
+            assets: [{ assetId: 'VEGA-ASSET-020' }],
+        }),
+        'Done Asset Controller Assign Asset to NESMI NESMI — VEGA-ASSET-020',
+    );
 });
 
 test('toolsAssetsOnly drops fleet rows', () => {
