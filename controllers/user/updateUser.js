@@ -1,5 +1,6 @@
 import User from "../../models/User.js";
 import { resolveFrontendBaseUrl, emailFrontendUrl } from '../../utils/resolveFrontendBaseUrl.js';
+import { resolveUserIdentityConflicts } from '../../utils/deactivatedUserIdentity.js';
 import Group from "../../models/Group.js";
 import EmployeeBasic from "../../models/EmployeeBasic.js";
 import { assertLoginThroughCompanyEmail, assertLoginThroughWhatsApp, loginThroughFromBody } from "../../utils/loginThrough.js";
@@ -255,8 +256,11 @@ const updateUserHandler = async (req, res) => {
             const newUsername = username.trim();
             // Check if username is already taken by another user
             if (newUsername !== user.username) {
-                const existingUsername = await User.findOne({ username: newUsername });
-                if (existingUsername) {
+                const identityConflict = await resolveUserIdentityConflicts({
+                    username: newUsername,
+                    excludeUserId: id,
+                });
+                if (identityConflict.field === "username") {
                     return res.status(400).json({ message: "Username already exists" });
                 }
             }
@@ -267,8 +271,11 @@ const updateUserHandler = async (req, res) => {
             const newEmail = email.trim().toLowerCase();
             // Check if email is already taken by another user
             if (newEmail !== user.email) {
-                const existingEmail = await User.findOne({ email: newEmail });
-                if (existingEmail) {
+                const identityConflict = await resolveUserIdentityConflicts({
+                    email: newEmail,
+                    excludeUserId: id,
+                });
+                if (identityConflict.field === "email") {
                     return res.status(400).json({ message: "Email already exists" });
                 }
             }
@@ -328,8 +335,11 @@ const updateUserHandler = async (req, res) => {
                     return res.status(400).json({ message: "Employee not found" });
                 }
                 // Check if another user already has this employeeId
-                const existingUser = await User.findOne({ employeeId, _id: { $ne: id } });
-                if (existingUser) {
+                const identityConflict = await resolveUserIdentityConflicts({
+                    employeeId,
+                    excludeUserId: id,
+                });
+                if (identityConflict.field === "employeeId") {
                     return res.status(400).json({ message: "This employee is already assigned to another user" });
                 }
             }

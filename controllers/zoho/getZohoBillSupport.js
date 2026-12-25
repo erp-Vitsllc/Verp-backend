@@ -15,6 +15,9 @@ export const getZohoBillSupport = async (req, res) => {
         const wantsFullAccounts =
             String(req.query?.fullAccounts || '').trim() === 'true' ||
             String(req.query?.fullAccounts || '').trim() === '1';
+        const refresh =
+            String(req.query?.refresh || '').trim() === 'true' ||
+            String(req.query?.refresh || '').trim() === '1';
         const orgId =
             String(req.query?.organizationId || '').trim() ||
             String(getZohoOrganizationId() || '').trim() ||
@@ -24,7 +27,7 @@ export const getZohoBillSupport = async (req, res) => {
 
         const now = Date.now();
         const cached = supportCacheByKey.get(cacheKey);
-        if (cached && now - cached.at < CACHE_TTL_MS) {
+        if (!refresh && cached && now - cached.at < CACHE_TTL_MS) {
             return res.status(200).json({
                 success: true,
                 data: cached.data,
@@ -38,8 +41,8 @@ export const getZohoBillSupport = async (req, res) => {
 
         const [accounts, locations] = await Promise.all([
             wantsFullAccounts
-                ? fetchPaymentAccounts({ includeInactive: true })
-                : fetchBillExpenseAccounts(),
+                ? fetchPaymentAccounts({ includeInactive: true, refresh })
+                : fetchBillExpenseAccounts({ refresh }),
             fetchLocations(),
         ]);
 

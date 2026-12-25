@@ -3,8 +3,6 @@ import EmployeeContact from "../../models/EmployeeContact.js";
 import EmployeePersonal from "../../models/EmployeePersonal.js";
 import EmployeePassport from "../../models/EmployeePassport.js";
 import EmployeeSalary from "../../models/EmployeeSalary.js";
-import User from "../../models/User.js";
-import bcrypt from "bcryptjs";
 import { getCompleteEmployee } from "../../services/employeeService.js";
 import {
     validateEmployeeAddBody,
@@ -12,6 +10,7 @@ import {
 } from "../../utils/employeeAddValidation.js";
 import { recordActivityAsync } from "../../utils/activityLog.js";
 import { assertRegisteredWhatsAppNumber } from "../../services/whatsappService.js";
+import { findActiveUserByEmail } from "../../utils/deactivatedUserIdentity.js";
 
 // Calculate age from date of birth
 const calculateAge = (dateOfBirth) => {
@@ -119,7 +118,7 @@ export const addEmployee = async (req, res) => {
         const cleanedEmail = validation.normalized.email;
 
         if (enablePortalAccess && cleanedEmail) {
-            const existingUser = await User.findOne({ email: cleanedEmail }).lean();
+            const existingUser = await findActiveUserByEmail(cleanedEmail);
             if (existingUser) {
                 return res.status(400).json({
                     message: "A user account with this email already exists. Disable portal access or use another email.",

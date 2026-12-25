@@ -5,6 +5,7 @@ import bcrypt from "bcryptjs";
 import { isWhatsAppEnabled } from "../../config/whatsapp.js";
 import { resolveEmployeeWhatsAppPhone } from "../../utils/sendToolsAssetWhatsAppReport.js";
 import { sendPortalCredentialsWhatsApp } from "../../utils/sendPortalCredentialsWhatsApp.js";
+import { resolveUserIdentityConflicts } from "../../utils/deactivatedUserIdentity.js";
 
 // Create new user
 export const createUser = async (req, res) => {
@@ -61,15 +62,16 @@ export const createUser = async (req, res) => {
             });
         }
 
-        // Check if username already exists
-        const existingUsername = await User.findOne({ username: username.trim() });
-        if (existingUsername) {
+        // Deactivated user profiles keep their records, but their email/username can be reused.
+        const identityConflict = await resolveUserIdentityConflicts({
+            email: email.trim().toLowerCase(),
+            username: username.trim(),
+            employeeId: employeeId || "",
+        });
+        if (identityConflict.field === "username") {
             return res.status(400).json({ message: "Username already exists" });
         }
-
-        // Check if email already exists
-        const existingEmail = await User.findOne({ email: email.trim().toLowerCase() });
-        if (existingEmail) {
+        if (identityConflict.field === "email") {
             return res.status(400).json({ message: "Email already exists" });
         }
 
@@ -80,9 +82,7 @@ export const createUser = async (req, res) => {
                 return res.status(400).json({ message: "Employee not found" });
             }
 
-            // Check if employee is already a user
-            const existingUser = await User.findOne({ employeeId });
-            if (existingUser) {
+            if (identityConflict.field === "employeeId") {
                 return res.status(400).json({ message: "This employee is already a user" });
             }
         }

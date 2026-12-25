@@ -2157,13 +2157,25 @@ function coaDiskPath(organizationId, includeInactive) {
     return path.join(process.cwd(), 'data', `zoho-coa-${id}-${includeInactive ? 'all' : 'active'}.json`);
 }
 
-async function readCoaDisk(organizationId, includeInactive) {
+async function readCoaDiskRecord(organizationId, includeInactive) {
     try {
         const parsed = JSON.parse(await fs.readFile(coaDiskPath(organizationId, includeInactive), 'utf8'));
-        return Array.isArray(parsed?.rows) ? parsed.rows : [];
+        return {
+            at: Number(parsed?.at) || 0,
+            rows: Array.isArray(parsed?.rows) ? parsed.rows : [],
+        };
     } catch {
-        return [];
+        return { at: 0, rows: [] };
     }
+}
+
+async function readCoaDisk(organizationId, includeInactive) {
+    const record = await readCoaDiskRecord(organizationId, includeInactive);
+    return record.rows;
+}
+
+function isCoaCacheFresh(at) {
+    return Boolean(at) && Date.now() - Number(at) < PAYMENT_ACCOUNTS_CACHE_TTL_MS;
 }
 
 async function writeCoaDisk(organizationId, includeInactive, rows) {
@@ -2176,43 +2188,44 @@ async function writeCoaDisk(organizationId, includeInactive, rows) {
     }
 }
 
-function rememberCoa(cacheKey, rows) {
+function rememberCoa(cacheKey, rows, at = Date.now()) {
     if (!rows?.length) return [];
-    paymentAccountsCache.set(cacheKey, { at: Date.now(), rows });
+    paymentAccountsCache.set(cacheKey, { at: Number(at) || Date.now(), rows });
     return rows;
 }
 
 async function savedCoaRows(cacheKey, organizationId, includeInactive, memoryRows) {
     if (memoryRows?.length) return rememberCoa(cacheKey, memoryRows);
-    const disk = await readCoaDisk(organizationId, includeInactive);
-    if (disk.length) {
+    const disk = await readCoaDiskRecord(organizationId, includeInactive);
+    if (disk.rows.length) {
         console.warn(
-            `[ZohoPaymentAccounts] Using saved Chart of Accounts (${disk.length} rows) org=${organizationId}`,
+            `[ZohoPaymentAccounts] Using saved Chart of Accounts (${disk.rows.length} rows) org=${organizationId}`,
         );
-        return rememberCoa(cacheKey, disk);
+        return rememberCoa(cacheKey, disk.rows, disk.at);
     }
     return [];
 }
 
 /**
- * @param {{ includeInactive?: boolean }} [options]
+ * @param {{ includeInactive?: boolean, refresh?: boolean }} [options]
  */
 export async function fetchPaymentAccounts(options = {}) {
     const includeInactive = Boolean(options.includeInactive);
+    const refresh = Boolean(options.refresh);
     const organizationId = String(getZohoOrganizationId() || '').trim() || 'default';
     const cacheKey = `${organizationId}:${includeInactive ? 'all' : 'active'}`;
     const cached = paymentAccountsCache.get(cacheKey);
-    if (cached?.rows?.length) {
+    if (!refresh && cached?.rows?.length && isCoaCacheFresh(cached.at)) {
         return cached.rows;
     }
 
-    const disk = await readCoaDisk(organizationId, includeInactive);
-    if (disk.length) {
-        return rememberCoa(cacheKey, disk);
+    const disk = await readCoaDiskRecord(organizationId, includeInactive);
+    if (!refresh && disk.rows.length && isCoaCacheFresh(disk.at)) {
+        return rememberCoa(cacheKey, disk.rows, disk.at);
     }
 
     if (zohoOrganizationRateLimitMessage(organizationId)) {
-        const saved = await savedCoaRows(cacheKey, organizationId, includeInactive, cached?.rows);
+        const saved = await savedCoaRows(cacheKey, organizationId, includeInactive, cached?.rows || disk.rows);
         if (saved.length) return saved;
         const error = new Error(zohoOrganizationRateLimitMessage(organizationId));
         error.code = 429;
@@ -2221,7 +2234,14 @@ export async function fetchPaymentAccounts(options = {}) {
     }
 
     const inflight = paymentAccountsInflight.get(cacheKey);
-    if (inflight) return inflight;
+    if (inflight && !refresh) return inflight;
+    if (inflight && refresh) {
+        try {
+            await inflight;
+        } catch {
+            // Continue with a live reload so a newly added Zoho account can appear.
+        }
+    }
 
     const job = loadPaymentAccounts(organizationId, includeInactive, cacheKey, cached)
         .finally(() => paymentAccountsInflight.delete(cacheKey));
@@ -2340,8 +2360,11 @@ async function loadPaymentAccounts(organizationId, includeInactive, cacheKey, ca
  * Same complete Zoho CoA source as Fine Payable & Payments Made (fetchPaymentAccounts).
  * Keeps Zoho bill-line exclusions (cash/bank/AP/AR) so bill create does not break.
  */
-export async function fetchBillExpenseAccounts() {
-    const accounts = await fetchPaymentAccounts({ includeInactive: true });
+export async function fetchBillExpenseAccounts(options = {}) {
+    const accounts = await fetchPaymentAccounts({
+        includeInactive: true,
+        refresh: Boolean(options.refresh),
+    });
 
     // Match Zoho Books' bill Item Table: full CoA except payment & control accounts.
     return accounts.filter((account) => {

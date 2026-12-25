@@ -35,6 +35,7 @@ import UtilityBillPaymentDayReminderLog from '../models/UtilityBillPaymentDayRem
 import UtilityEntryStatusChange from '../models/UtilityEntryStatusChange.js';
 import UtilityConfig from '../models/UtilityConfig.js';
 import { normalizeS3Key } from '../utils/s3Upload.js';
+import { resolveUserIdentityConflicts } from '../utils/deactivatedUserIdentity.js';
 
 function stripMongoDoc(doc) {
     if (!doc || typeof doc !== 'object') return doc;
@@ -618,13 +619,16 @@ export async function restoreArchivedRecord(archive) {
 
         case 'user': {
             const data = stripMongoDoc(snapshot);
-            if (data.username) {
-                const exists = await User.findOne({ username: data.username }).lean();
-                if (exists) throw new Error('A user with this username already exists.');
+            const identityConflict = await resolveUserIdentityConflicts({
+                email: data.email,
+                username: data.username,
+                employeeId: data.employeeId || '',
+            });
+            if (identityConflict.field === 'username') {
+                throw new Error('A user with this username already exists.');
             }
-            if (data.email) {
-                const exists = await User.findOne({ email: data.email }).lean();
-                if (exists) throw new Error('A user with this email already exists.');
+            if (identityConflict.field === 'email') {
+                throw new Error('A user with this email already exists.');
             }
             return User.create(data);
         }
