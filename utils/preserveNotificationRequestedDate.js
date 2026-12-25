@@ -16,3 +16,16 @@ export function inboxStoredTimes(row = {}) {
         createdAt: row?.createdAt || null,
     };
 }
+
+/** Latest time this employee profile was sent for HR activation. */
+export function latestProfileSubmitAt(employee = {}) {
+    const steps = Array.isArray(employee?.profileWorkflow) ? employee.profileWorkflow : [];
+    for (let index = steps.length - 1; index >= 0; index -= 1) {
+        const step = steps[index];
+        if (String(step?.status || "").toLowerCase() === "submitted" && step?.assignedAt) {
+            return step.assignedAt;
+        }
+    }
+    const last = steps[steps.length - 1];
+    return last?.assignedAt || null;
+}

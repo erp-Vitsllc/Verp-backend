@@ -629,6 +629,7 @@ export const submitCompanyActivation = async ({
             companyActivationViewerRole: "approver",
             activationSubject: "company",
         }),
+        refreshRequestedDate: true,
     });
 
     try {

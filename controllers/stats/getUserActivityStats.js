@@ -26,6 +26,7 @@ import { isAcceptedAssignmentOutcomeNotification } from "../../utils/isAcceptedA
 import { filterAndCloseCompletedAssetDutyDashboardRows } from "../../utils/closeCompletedAssignmentNotifications.js";
 import { listDeletedNoticeKeys, noticeKeysForRecord } from "../../utils/deletedTaskNotice.js";
 import { omitDuplicateModuleBarShares } from "../../utils/moduleBarShare.js";
+import { latestProfileSubmitAt } from "../../utils/preserveNotificationRequestedDate.js";
 import {
     buildProfileActivationApprovedMessage,
     buildProfileActivationEntityLine,
@@ -409,6 +410,93 @@ const parseActivationExtra3 = (extra3) => {
 };
 
 /**
+ * Pending profile activation must show the latest submit time, not the employee
+ * record date or the first time this notification row was inserted.
+ */
+const applyProfileActivationSubmitTimes = async (activityList = []) => {
+    if (!Array.isArray(activityList) || activityList.length === 0) return activityList;
+
+    const employeeMongoIds = new Set();
+    activityList.forEach((item) => {
+        if (String(item?.type || "").trim() !== "Profile Activation") return;
+        if (String(item?.status || "").trim() !== "Pending") return;
+        const idStr = String(item?.id || "");
+        if (mongoose.Types.ObjectId.isValid(idStr)) employeeMongoIds.add(idStr);
+    });
+    if (!employeeMongoIds.size) return activityList;
+
+    const employees = await EmployeeBasic.find({ _id: { $in: [...employeeMongoIds] } })
+        .select("_id profileWorkflow updatedAt")
+        .lean()
+        .maxTimeMS(6000);
+    const submitAtById = new Map();
+    employees.forEach((employee) => {
+        const submitAt = latestProfileSubmitAt(employee);
+        if (submitAt) submitAtById.set(String(employee._id), submitAt);
+    });
+
+    return activityList.map((item) => {
+        if (String(item?.type || "").trim() !== "Profile Activation") return item;
+        if (String(item?.status || "").trim() !== "Pending") return item;
+        const submitAt = submitAtById.get(String(item?.id || ""));
+        if (!submitAt) return item;
+        return {
+            ...item,
+            requestedDate: submitAt,
+            createdAt: submitAt,
+        };
+    });
+};
+
+/** Latest time this company profile was sent for HR activation. */
+function latestCompanySubmitAt(workflow = {}) {
+    const steps = Array.isArray(workflow?.activationWorkflow) ? workflow.activationWorkflow : [];
+    for (let index = steps.length - 1; index >= 0; index -= 1) {
+        const step = steps[index];
+        if (String(step?.status || "").toLowerCase() === "submitted" && step?.assignedAt) {
+            return step.assignedAt;
+        }
+    }
+    const last = steps[steps.length - 1];
+    return last?.assignedAt || null;
+}
+
+const applyCompanyActivationSubmitTimes = async (activityList = []) => {
+    if (!Array.isArray(activityList) || activityList.length === 0) return activityList;
+
+    const companyMongoIds = new Set();
+    activityList.forEach((item) => {
+        if (String(item?.type || "").trim() !== "Company Activation") return;
+        if (String(item?.status || "").trim() !== "Pending") return;
+        const idStr = String(item?.id || "");
+        if (mongoose.Types.ObjectId.isValid(idStr)) companyMongoIds.add(idStr);
+    });
+    if (!companyMongoIds.size) return activityList;
+
+    const workflows = await CompanyWorkflow.find({ company: { $in: [...companyMongoIds] } })
+        .select("company activationWorkflow")
+        .lean()
+        .maxTimeMS(6000);
+    const submitAtById = new Map();
+    workflows.forEach((workflow) => {
+        const submitAt = latestCompanySubmitAt(workflow);
+        if (submitAt) submitAtById.set(String(workflow.company), submitAt);
+    });
+
+    return activityList.map((item) => {
+        if (String(item?.type || "").trim() !== "Company Activation") return item;
+        if (String(item?.status || "").trim() !== "Pending") return item;
+        const submitAt = submitAtById.get(String(item?.id || ""));
+        if (!submitAt) return item;
+        return {
+            ...item,
+            requestedDate: submitAt,
+            createdAt: submitAt,
+        };
+    });
+};
+
+/**
  * Drop dead Profile Activation / Left User inbox rows (open profile has nothing to Accept/Reject).
  * Also deletes orphan Left User Request dashboard actions when the queue no longer has Left User.
  */
@@ -431,7 +519,7 @@ const filterStaleEmployeeActivationInboxItems = async (activityList = []) => {
     if (!employeeMongoIds.size) return activityList;
 
     const employees = await EmployeeBasic.find({ _id: { $in: [...employeeMongoIds] } })
-        .select("_id status profileApprovalStatus profileStatus pendingReactivationChanges")
+        .select("_id status profileApprovalStatus profileStatus pendingReactivationChanges profileWorkflow")
         .lean()
         .maxTimeMS(6000);
 
@@ -951,7 +1039,7 @@ export const getUserActivityStats = async (req, res) => {
         // pendingReactivationChanges, etc.) which were causing socket timeouts on free-tier Atlas.
         const PENDING_PROFILE_FIELDS = {
             _id: 1, employeeId: 1, firstName: 1, lastName: 1, designation: 1,
-            createdAt: 1, updatedAt: 1, profileApprovalStatus: 1,
+            createdAt: 1, updatedAt: 1, profileApprovalStatus: 1, profileWorkflow: 1,
         };
         const NOTICE_FIELDS = {
             _id: 1, employeeId: 1, firstName: 1, lastName: 1, noticeRequest: 1, updatedAt: 1,
@@ -1335,7 +1423,8 @@ export const getUserActivityStats = async (req, res) => {
                 const displayName = employeeProfileDisplayName(p);
                 activityList.push({
                     id: p._id.toString(), type: 'Profile Activation', requestedBy: displayName,
-                    requestedDate: p.createdAt, actionedDate: null, status: 'Pending',
+                    requestedDate: latestProfileSubmitAt(p) || p.updatedAt || p.createdAt,
+                    actionedDate: null, status: 'Pending',
                     extra1: buildProfileActivationPendingMessage({
                         employeeName: displayName,
                         employeeId: p.employeeId,
@@ -2243,8 +2332,11 @@ export const getUserActivityStats = async (req, res) => {
             });
         });
 
+        const timedActivityList = await applyCompanyActivationSubmitTimes(
+            await applyProfileActivationSubmitTimes(activityList),
+        );
         const finalActivityList = await filterStaleEmployeeActivationInboxItems(
-            await filterCompletedCompanyActivationItems(activityList),
+            await filterCompletedCompanyActivationItems(timedActivityList),
         );
         const deletedNoticeKeys = await listDeletedNoticeKeys();
         const deletedNoticeSet = new Set(deletedNoticeKeys);

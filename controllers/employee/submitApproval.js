@@ -97,6 +97,7 @@ export const submitApproval = async (req, res) => {
                 extra1: activationExtra1,
                 extra2: buildProfileActivationEntityLine(dashboardEmployeeName, updated.employeeId),
                 extra3: JSON.stringify({ activationSubject: "employee", activationViewerRole: "hr" }),
+                refreshRequestedDate: true,
             });
             await clearProfileActivationHoldDashboardRows(updated._id);
             const { clearProfileHrSubmitReminders } = await import("../../utils/notifyProfileHrSubmitReminder.js");

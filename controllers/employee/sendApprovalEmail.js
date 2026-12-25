@@ -352,6 +352,7 @@ export const sendApprovalEmail = async (req, res) => {
             extra1: activationExtra1,
             extra2: buildProfileActivationEntityLine(dashboardEmployeeName, employeeBasic.employeeId),
             extra3: JSON.stringify({ activationSubject: "employee", activationViewerRole: "hr" }),
+            refreshRequestedDate: true,
         });
 
         await clearProfileActivationHoldDashboardRows(employeeBasic._id);

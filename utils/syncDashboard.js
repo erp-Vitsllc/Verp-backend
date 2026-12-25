@@ -247,6 +247,8 @@ export const syncDashboardAction = async (data) => {
             actionedBy,
             comment,
             requestedByName,
+            /** New submit or resubmit: store this request instant, even if the row is reused. */
+            refreshRequestedDate = false,
             /** Profile Activation On Hold: outcome row for the submitter (dashboard / sidebar). */
             profileActivationNotifyAssignee,
             /** Company Activation On Hold: outcome row for the submitter. */
@@ -619,7 +621,9 @@ export const syncDashboardAction = async (data) => {
             };
             const separateSaved = await DashboardAction.findOneAndUpdate(
                 separateFilter,
-                preserveRequestedDateUpdate(separateDoc),
+                refreshRequestedDate
+                    ? { $set: { ...separateDoc, requestedDate: new Date() } }
+                    : preserveRequestedDateUpdate(separateDoc),
                 { upsert: true, new: true },
             );
             if (isLeaveAttendanceTaskType(requestType)) {
@@ -685,7 +689,12 @@ export const syncDashboardAction = async (data) => {
             const previousAssigneeId = String(target.assignedTo || "");
             const assigneeChanged = previousAssigneeId !== String(actualAssignedTo);
             const revived = target.status !== "Pending" && target.status !== "On Hold";
-            await DashboardAction.findByIdAndUpdate(keptId, { $set: updateDoc });
+            const stampNewRequest = revived || refreshRequestedDate === true;
+            await DashboardAction.findByIdAndUpdate(keptId, {
+                $set: stampNewRequest
+                    ? { ...updateDoc, requestedDate: new Date() }
+                    : updateDoc,
+            });
             if (assigneeChanged || revived) {
                 await followActivityAssignee(keptId, assignee, actualAssignedTo, {
                     reopen: true,

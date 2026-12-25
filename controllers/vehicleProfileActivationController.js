@@ -220,6 +220,7 @@ const createPendingDashboardForAssignees = async ({
                 includedSections: sections,
                 vehicleMongoId: String(asset._id),
             }),
+            refreshRequestedDate: true,
         });
     }
 };
