@@ -4,7 +4,7 @@ import mongoose from "mongoose";
 import { getSignedFileUrl, normalizeS3Key } from "../../utils/s3Upload.js";
 import { escapeRegex } from "../../utils/regexHelper.js";
 import { promoteCompletedProbationEmployees } from "../../utils/employeeStatusHelper.js";
-import { buildEmployeeListStatusMatch } from "../../utils/applyEmployeeLeftUserStatus.js";
+import { buildEmployeeListStatusMatch, deactivateLinkedUserForLeftEmployee } from "../../utils/applyEmployeeLeftUserStatus.js";
 import {
     employeeProfileStatusNeedsRepair,
     normalizeEmployeeProfileStatusForApi,
@@ -55,18 +55,28 @@ export const getEmployees = async (req, res) => {
             const activatedClause =
                 ps === "active"
                     ? {
-                          $or: [
-                              { profileStatus: "active" },
-                              { profileApprovalStatus: "active" },
-                              { "profileWorkflow.status": "active" },
+                          $and: [
+                              { status: { $ne: "Left User" } },
+                              {
+                                  $or: [
+                                      { profileStatus: "active" },
+                                      { profileApprovalStatus: "active" },
+                                      { "profileWorkflow.status": "active" },
+                                  ],
+                              },
                           ],
                       }
                     : ps === "inactive"
                       ? {
-                            $and: [
-                                { profileStatus: { $ne: "active" } },
-                                { profileApprovalStatus: { $ne: "active" } },
-                                { "profileWorkflow.status": { $ne: "active" } },
+                            $or: [
+                                { status: "Left User" },
+                                {
+                                    $and: [
+                                        { profileStatus: { $ne: "active" } },
+                                        { profileApprovalStatus: { $ne: "active" } },
+                                        { "profileWorkflow.status": { $ne: "active" } },
+                                    ],
+                                },
                             ],
                         }
                       : { profileStatus: profileStatus };
@@ -432,12 +442,29 @@ export const getEmployees = async (req, res) => {
             }
         }));
 
-        const repairIds = employeesWithVisas
-            .filter((emp) => employeeProfileStatusNeedsRepair(emp))
+        const repairEmployees = employeesWithVisas.filter((emp) => employeeProfileStatusNeedsRepair(emp));
+        const leftUserRepairIds = repairEmployees
+            .filter((emp) => String(emp.status || "").trim() === "Left User")
             .map((emp) => emp._id)
             .filter(Boolean);
-        if (repairIds.length > 0) {
-            await EmployeeBasic.updateMany({ _id: { $in: repairIds } }, { $set: { profileStatus: "active" } });
+        const activeRepairIds = repairEmployees
+            .filter((emp) => String(emp.status || "").trim() !== "Left User")
+            .map((emp) => emp._id)
+            .filter(Boolean);
+        if (leftUserRepairIds.length > 0) {
+            await EmployeeBasic.updateMany(
+                { _id: { $in: leftUserRepairIds } },
+                { $set: { profileStatus: "inactive", enablePortalAccess: false } },
+            );
+        }
+        const leftUserIds = employeesWithVisas
+            .filter((emp) => String(emp.status || "").trim() === "Left User" && emp.employeeId)
+            .map((emp) => emp.employeeId);
+        if (leftUserIds.length > 0) {
+            await Promise.all(leftUserIds.map((employeeId) => deactivateLinkedUserForLeftEmployee(employeeId)));
+        }
+        if (activeRepairIds.length > 0) {
+            await EmployeeBasic.updateMany({ _id: { $in: activeRepairIds } }, { $set: { profileStatus: "active" } });
         }
         employeesWithVisas.forEach((emp) => normalizeEmployeeProfileStatusForApi(emp));
 

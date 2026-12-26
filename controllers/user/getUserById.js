@@ -5,6 +5,7 @@ import { signOrKeepAttachmentUrl } from "../../utils/s3Upload.js";
 import { serializeMobileDevice, serializeWebLogin } from "../../utils/userMobileDevice.js";
 import { listUserDevices } from "./userMobileDeviceController.js";
 import { normalizeLoginThrough } from "../../utils/loginThrough.js";
+import { deactivateLinkedUserForLeftEmployee } from "../../utils/applyEmployeeLeftUserStatus.js";
 import EmployeeContact from "../../models/EmployeeContact.js";
 
 const USER_DETAIL_SELECT =
@@ -58,7 +59,7 @@ export const getUserById = async (req, res) => {
         if (user.employeeId) {
             const [employeeRow, contact] = await Promise.all([
                 EmployeeBasic.findOne({ employeeId: user.employeeId })
-                    .select("_id employeeId firstName lastName email companyEmail designation profilePicture loginThrough")
+                    .select("_id employeeId firstName lastName email companyEmail designation profilePicture loginThrough status")
                     .lean(),
                 EmployeeContact.findOne({ employeeId: user.employeeId })
                     .select("whatsappNumber")
@@ -66,6 +67,13 @@ export const getUserById = async (req, res) => {
             ]);
             employee = employeeRow;
             whatsappNumber = String(contact?.whatsappNumber || "").trim();
+            if (String(employee?.status || "").trim() === "Left User") {
+                const deactivated = await deactivateLinkedUserForLeftEmployee(user.employeeId);
+                if (deactivated) {
+                    user.status = "Inactive";
+                    user.enablePortalAccess = false;
+                }
+            }
         }
 
         let todayAttendance = null;

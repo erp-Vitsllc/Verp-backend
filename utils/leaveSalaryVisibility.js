@@ -61,6 +61,80 @@ export function firstOfProcessingMonth(value) {
     return `${month}-01`;
 }
 
+export const NOT_REGISTERED_STATUS_KEY = 'not_registered';
+export const NOT_REGISTERED_STATUS_LABEL = 'Not Registered';
+
+/**
+ * First live attendance day. VERP start is the attendance start.
+ * A later joining date still waits until the employee has joined.
+ */
+export function attendanceRegisteredFrom(processingStart, joiningDate) {
+    const startRaw = String(processingStart || '').trim();
+    const joining = String(joiningDate || '').trim();
+    const start = isDateKey(startRaw) ? startRaw : firstOfProcessingMonth(startRaw);
+    if (!isDateKey(start)) return '';
+    if (isDateKey(joining) && joining > start) return joining;
+    return start;
+}
+
+/** Days in the attendance-start month before that start date are not registered. */
+export function isNotRegisteredAttendanceDate(dateKey, registeredFrom) {
+    const date = String(dateKey || '').trim();
+    const start = String(registeredFrom || '').trim();
+    if (!isDateKey(date) || !isDateKey(start)) return false;
+    return date.slice(0, 7) === start.slice(0, 7) && date < start;
+}
+
+function employeeDisplayName(employee) {
+    return [employee?.firstName, employee?.lastName].filter(Boolean).join(' ').trim()
+        || String(employee?.employeeName || employee?.name || '').trim();
+}
+
+export function notRegisteredAttendanceRecord(employee, dateKey) {
+    return {
+        date: String(dateKey || '').trim(),
+        employeeMongoId: String(employee?._id || employee?.employeeMongoId || employee?.id || ''),
+        employeeId: String(employee?.employeeId || '').trim(),
+        employeeName: employeeDisplayName(employee),
+        statusKey: NOT_REGISTERED_STATUS_KEY,
+        statusLabel: NOT_REGISTERED_STATUS_LABEL,
+        timeIn: '',
+        timeOut: '',
+        reason: '',
+        historical: false,
+        notRegistered: true,
+    };
+}
+
+function nextDateKey(dateKey) {
+    if (!isDateKey(dateKey)) return '';
+    const [year, month, day] = dateKey.split('-').map(Number);
+    const next = new Date(Date.UTC(year, month - 1, day + 1));
+    return `${next.getUTCFullYear()}-${pad2(next.getUTCMonth() + 1)}-${pad2(next.getUTCDate())}`;
+}
+
+/** Replace stored marks on not-registered days with the Not Registered status. */
+export function overlayNotRegisteredAttendance(records, employee, from, to, registeredFrom) {
+    const start = String(registeredFrom || '').trim();
+    const rangeFrom = String(from || '').trim();
+    const rangeTo = String(to || '').trim();
+    const kept = (Array.isArray(records) ? records : []).filter(
+        (row) => !isNotRegisteredAttendanceDate(row?.date, start),
+    );
+    if (!isDateKey(start) || !isDateKey(rangeFrom) || !isDateKey(rangeTo) || rangeFrom > rangeTo) {
+        return kept;
+    }
+    const extras = [];
+    let cursor = rangeFrom;
+    while (cursor && cursor <= rangeTo) {
+        if (isNotRegisteredAttendanceDate(cursor, start)) {
+            extras.push(notRegisteredAttendanceRecord(employee, cursor));
+        }
+        cursor = nextDateKey(cursor);
+    }
+    return [...kept, ...extras].sort((left, right) => String(left?.date || '').localeCompare(String(right?.date || '')));
+}
+
 export function daysUntilDateKey(fromKey, toKey) {
     if (!isDateKey(fromKey) || !isDateKey(toKey)) return 0;
     const [y1, m1, d1] = fromKey.split('-').map(Number);
@@ -77,11 +151,21 @@ export function daysUntilProcessingStart(todayKey, processingStart) {
     return daysUntilDateKey(todayKey, start);
 }
 
-/** Live attendance is taken from the 1st of the salary processing month. */
+/** Live attendance opens on the attendance start day. */
 export function isAttendanceDateOpen(dateKey, processingStart) {
-    const start = firstOfProcessingMonth(processingStart);
+    const start = isDateKey(processingStart) ? String(processingStart).trim() : firstOfProcessingMonth(processingStart);
     if (!isDateKey(dateKey) || !isDateKey(start)) return false;
     return dateKey >= start;
+}
+
+/**
+ * Check-in opens on the attendance start day.
+ * When VERP starts in the contract joining month, that day is the joining/VERP day.
+ * A later VERP month still opens on the 1st.
+ */
+export function isAttendanceCheckInOpen(todayKey, processingStartDate) {
+    if (!isDateKey(todayKey) || !isDateKey(processingStartDate)) return false;
+    return todayKey >= processingStartDate;
 }
 
 /** Map of enrolled employee mongo id → first live attendance date (yyyy-MM-01). */
@@ -106,8 +190,10 @@ export async function loadAttendanceOpenStartByMongoId(employees) {
         const mongoId = String(emp?._id || '');
         const start = visibility.get(mongoId);
         if (!start) continue;
-        const joining = joinByCode.get(String(emp?.employeeId || '').trim()) || '';
-        const openFrom = joiningMonthProcessingStart(start, joining) || firstOfProcessingMonth(start);
+        const joining =
+            joinByCode.get(String(emp?.employeeId || '').trim()) ||
+            String(emp?.dateOfJoining || emp?.joiningDate || '').trim().slice(0, 10);
+        const openFrom = attendanceRegisteredFrom(start, joining) || firstOfProcessingMonth(start);
         if (openFrom) starts.set(mongoId, openFrom);
     }
     return starts;
@@ -168,14 +254,16 @@ export function isSystemAutoUnauthorizedLeave(row) {
 }
 
 /**
- * Automatic unauthorized leave before the salary processing date is not live attendance.
- * A hand-marked row on an earlier date stays.
+ * Start-month days before attendance opens are not registered, so no mark on those days counts.
+ * In earlier months, automatic unauthorized leave before the start date stays hidden,
+ * and a hand-marked row on an earlier date stays.
  */
 export function keepAttendanceForProcessingStart(row, processingStart) {
     const start = String(processingStart || '').trim();
     if (!isDateKey(start)) return true;
     const date = String(row?.date || '').trim();
     if (!isDateKey(date) || date >= start) return true;
+    if (isNotRegisteredAttendanceDate(date, start)) return false;
     return !isSystemAutoUnauthorizedLeave(row);
 }
 

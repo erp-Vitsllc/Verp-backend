@@ -180,8 +180,28 @@ const isDesignatedAdminOfficer = async (user) => {
     return false;
 };
 
+const resolveRouteEmployeeId = async (user) => {
+    let currentEmpId = user?.employeeObjectId?.toString();
+    if (!currentEmpId && user?.employeeId) {
+        const me = await EmployeeBasic.findOne({
+            employeeId: { $regex: new RegExp(`^${String(user.employeeId).replace(/\s+/g, '\\s*')}$`, 'i') }
+        }).select('_id').lean().catch(() => null);
+        if (me?._id) currentEmpId = me._id.toString();
+    }
+    return currentEmpId || null;
+};
+
+const isToolsAssetAssignedToEmployee = (asset, employeeId) => {
+    if (!asset || !employeeId || isVehicleAssetLean(asset)) return false;
+    const assignedToId = asset.assignedTo?._id || asset.assignedTo;
+    if (!assignedToId) return false;
+    const status = String(asset.status || '').trim();
+    if (status !== 'Assigned' && status !== 'Pending') return false;
+    return assignedToId.toString() === employeeId;
+};
+
 /**
- * Tools: Asset Controller or portal Administrator.
+ * Tools: Asset Controller, portal Administrator, or the current asset owner (reassign).
  * Fleet vehicles: also flowchart Admin Officer (and HR / current assignee for reassign flows).
  */
 const requireAssetAssignAccess = async (req, res, next) => {
@@ -191,8 +211,10 @@ const requireAssetAssignAccess = async (req, res, next) => {
         if (isAdminUser || isAssetControllerUser) return next();
 
         const { id } = req.params;
+        const AssetItem = (await import('../models/AssetItem.js')).default;
+        const currentEmpId = await resolveRouteEmployeeId(req.user);
+
         if (id) {
-            const AssetItem = (await import('../models/AssetItem.js')).default;
             const assetQuick = await AssetItem.findById(id)
                 .populate('typeId', 'name')
                 .select('plateNumber typeId assignedTo status')
@@ -206,13 +228,6 @@ const requireAssetAssignAccess = async (req, res, next) => {
                 const isHrUser = await isDesignatedHr(req.user);
                 if (isHrUser) return next();
 
-                let currentEmpId = req.user?.employeeObjectId?.toString();
-                if (!currentEmpId && req.user?.employeeId) {
-                    const me = await EmployeeBasic.findOne({
-                        employeeId: { $regex: new RegExp(`^${String(req.user.employeeId).replace(/\s+/g, '\\s*')}$`, 'i') }
-                    }).select('_id').lean().catch(() => null);
-                    if (me?._id) currentEmpId = me._id.toString();
-                }
                 const isAssignedVehicle =
                     String(assetQuick.status || '').trim() === 'Assigned' && !!assetQuick.assignedTo;
                 if (
@@ -227,10 +242,30 @@ const requireAssetAssignAccess = async (req, res, next) => {
                     message: 'Access denied. Only the flowchart Admin Officer can assign fleet vehicles.'
                 });
             }
+            if (isToolsAssetAssignedToEmployee(assetQuick, currentEmpId)) {
+                return next();
+            }
+        }
+
+        const pathNoQuery = String(req.originalUrl || req.url || '').split('?')[0];
+        if (/\/bulk\/reassign\/?$/.test(pathNoQuery) && currentEmpId) {
+            const items = Array.isArray(req.body?.items) ? req.body.items : [];
+            const assetIds = items.map((row) => row?.assetId || row?._id).filter(Boolean);
+            if (assetIds.length) {
+                const assets = await AssetItem.find({ _id: { $in: assetIds } })
+                    .populate('typeId', 'name')
+                    .select('plateNumber typeId assignedTo status')
+                    .lean()
+                    .catch(() => []);
+                const ownsEveryAsset =
+                    assets.length === assetIds.length &&
+                    assets.every((asset) => isToolsAssetAssignedToEmployee(asset, currentEmpId));
+                if (ownsEveryAsset) return next();
+            }
         }
 
         return res.status(403).json({
-            message: 'Access denied. Only Asset Controller or Administrator can assign assets.'
+            message: 'Access denied. Only Asset Controller, Administrator, or the current asset owner can assign or reassign assets.'
         });
     } catch (error) {
         next(error);

@@ -3,6 +3,7 @@ import Group from "../../models/Group.js";
 import EmployeeBasic from "../../models/EmployeeBasic.js";
 import { escapeRegex } from "../../utils/regexHelper.js";
 import { normalizeLoginThrough } from "../../utils/loginThrough.js";
+import { deactivateLinkedUserForLeftEmployee } from "../../utils/applyEmployeeLeftUserStatus.js";
 // Get all users with optional filters and pagination
 export const getUsers = async (req, res) => {
     try {
@@ -52,12 +53,20 @@ export const getUsers = async (req, res) => {
             .map(u => u.employeeId);
 
         const employees = await EmployeeBasic.find({ employeeId: { $in: employeeIds } })
-            .select('employeeId designation _id loginThrough enablePortalAccess')
+            .select('employeeId designation _id loginThrough enablePortalAccess status')
             .lean();
+
+        const leftUserEmployeeIds = employees
+            .filter((emp) => String(emp.status || "").trim() === "Left User" && emp.employeeId)
+            .map((emp) => emp.employeeId);
+        if (leftUserEmployeeIds.length > 0) {
+            await Promise.all(leftUserEmployeeIds.map((employeeId) => deactivateLinkedUserForLeftEmployee(employeeId)));
+        }
 
         const designationMap = {};
         const employeeIdMap = {};
         const loginThroughMap = {};
+        const leftUserEmployeeIdSet = new Set(leftUserEmployeeIds);
         employees.forEach(emp => {
             designationMap[emp.employeeId] = emp.designation;
             employeeIdMap[emp.employeeId] = emp._id;
@@ -83,8 +92,8 @@ export const getUsers = async (req, res) => {
                 employeeId: isSystemAdmin ? 'System Users' : (user.employeeId || '---'),
                 group: isSystemAdmin ? 'NO group Member Full Access permission' : (isAdministrator ? 'Administrator' : (user.group?.name || user.groupName || '-Not Assigned-')),
                 groupId: isSystemAdmin ? null : (isAdministrator ? 'administrator' : (user.group?._id || user.group || null)),
-                status: user.status || 'Active',
-                enablePortalAccess: user.enablePortalAccess,
+                status: leftUserEmployeeIdSet.has(user.employeeId) ? "Inactive" : (user.status || 'Active'),
+                enablePortalAccess: leftUserEmployeeIdSet.has(user.employeeId) ? false : user.enablePortalAccess,
                 lastLogin: user.lastLogin,
                 createdAt: user.createdAt,
                 isAdministrator: isAdministrator,

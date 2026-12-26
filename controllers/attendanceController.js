@@ -101,10 +101,14 @@ import {
 import {
     daysUntilProcessingStart,
     firstOfProcessingMonth,
-    joiningMonthProcessingStart,
+    attendanceRegisteredFrom,
+    isAttendanceCheckInOpen,
+    overlayNotRegisteredAttendance,
     isSalaryMonthOpen,
     keepAttendanceForProcessingStart,
+    loadAttendanceOpenStartByMongoId,
     loadEnrolledLeaveVisibilityByMongoId,
+    notRegisteredAttendanceRecord,
     processingMonthFromStart,
     processingStartFromEnrollment,
     resolveSalaryProcessingStartDate,
@@ -495,7 +499,7 @@ async function loadSalaryAttendanceGate(employee, { monthKey, dateKey } = {}) {
         profile?.contractJoiningDate || employee?.dateOfJoining || employee?.joiningDate || '',
     );
     const processingStartDate =
-        joiningMonthProcessingStart(rawStart, joiningDate) || firstOfProcessingMonth(processingStartMonth);
+        attendanceRegisteredFrom(rawStart, joiningDate) || firstOfProcessingMonth(processingStartMonth);
     const todayKey = getDubaiDateKey();
     const todayMonth = todayKey.slice(0, 7);
     const requestedMonth =
@@ -517,7 +521,9 @@ async function loadSalaryAttendanceGate(employee, { monthKey, dateKey } = {}) {
 
 async function rejectIfNotSalaryEnrolled(res, employee, opts = {}) {
     const gate = await loadSalaryAttendanceGate(employee, opts);
-    if (gate.enrolled && gate.liveOpen && gate.requestedOpen) return false;
+    const dateKey = String(opts.dateKey || '').trim();
+    const dayOpen = !dateKey || !gate.processingStartDate || isAttendanceCheckInOpen(dateKey, gate.processingStartDate);
+    if (gate.enrolled && gate.liveOpen && gate.requestedOpen && dayOpen) return false;
     res.status(403).json(salaryLockPayload({ ...gate, attendanceLocked: true }));
     return true;
 }
@@ -905,7 +911,7 @@ export async function getAttendanceMarkRoster(req, res) {
         }
 
         const rows = await EmployeeBasic.find(filter)
-            .select('_id employeeId firstName lastName staffType primaryReportee profileStatus status attendanceAccountStatus attendanceSuspension workLocation workingFromCountry workingFromCountryCode salaryCurrency workTimeZone')
+            .select('_id employeeId firstName lastName staffType primaryReportee profileStatus status attendanceAccountStatus attendanceSuspension workLocation workingFromCountry workingFromCountryCode salaryCurrency workTimeZone dateOfJoining joiningDate')
             .sort({ firstName: 1, lastName: 1 })
             .lean()
             .maxTimeMS(8000);
@@ -931,6 +937,7 @@ export async function getAttendanceMarkRoster(req, res) {
             }
         }
         const enrolledFrom = await loadEnrolledLeaveVisibilityByMongoId(activeRows);
+        const registeredFrom = await loadAttendanceOpenStartByMongoId(activeRows);
         const employees = activeRows
             .filter((e) => {
                 const start = enrolledFrom.get(String(e._id));
@@ -951,6 +958,7 @@ export async function getAttendanceMarkRoster(req, res) {
                 status: e.status || '',
                 attendanceSuspended: isAttendanceSuspendedOn(e, dateKey),
                 attendanceSuspension: e.attendanceSuspension || null,
+                attendanceRegisteredFrom: registeredFrom.get(String(e._id)) || '',
                 ...payLocationFromEmployee(e),
             }));
 
@@ -1065,7 +1073,30 @@ export async function getAttendanceByDate(req, res) {
             deductionRecords = visibleRecords.map((row) => ({ ...row, deductionDays: 0 }));
         }
         const suspendedViews = (suspendedEmployees || []).map((row) => suspendedAttendanceView(row, date));
-        const shownRecords = [...deductionRecords, ...suspendedViews];
+        const dayEmployees = await EmployeeBasic.find({
+            profileStatus: 'active',
+            status: { $ne: 'Left User' },
+            employeeId: { $ne: 'VEGA-HR-0000' },
+            ...REAL_EMPLOYEE_MONGO_FILTER,
+        })
+            .select('_id employeeId firstName lastName dateOfJoining joiningDate')
+            .lean();
+        const registeredFromById = await loadAttendanceOpenStartByMongoId(dayEmployees);
+        const notRegisteredViews = [];
+        const registeredIds = new Set();
+        for (const emp of dayEmployees || []) {
+            if (isCompanyShellEmployee(emp)) continue;
+            const start = registeredFromById.get(String(emp._id));
+            if (start && date < start && date.slice(0, 7) === start.slice(0, 7)) {
+                notRegisteredViews.push(notRegisteredAttendanceRecord(emp, date));
+                registeredIds.add(String(emp._id));
+            }
+        }
+        const shownRecords = [
+            ...deductionRecords.filter((row) => !registeredIds.has(String(row.employeeMongoId || ''))),
+            ...suspendedViews,
+            ...notRegisteredViews,
+        ];
         const [pendingChanges, approvalHistory] = await Promise.all([
             loadPendingAttendanceChanges(date).catch((err) => {
                 console.error('[getAttendanceByDate] pending changes failed:', err);
@@ -1144,7 +1175,7 @@ export async function getAttendanceCalendarSummary(req, res) {
                 employeeId: { $ne: 'VEGA-HR-0000' },
                 ...REAL_EMPLOYEE_MONGO_FILTER,
             })
-                .select('_id employeeId staffType firstName lastName status company')
+                .select('_id employeeId staffType firstName lastName status company dateOfJoining joiningDate')
                 .populate('company', 'name nickName')
                 .lean(),
             Attendance.find({ date: { $gte: from, $lte: to } }).lean(),
@@ -1159,7 +1190,7 @@ export async function getAttendanceCalendarSummary(req, res) {
             employees: people,
         });
         const records = applyLeaveCoverIndex(storedRecords, coverIndex);
-        const processingStartById = await loadEnrolledLeaveVisibilityByMongoId(people);
+        const processingStartById = await loadAttendanceOpenStartByMongoId(people);
         // Same people as Mark Attendance: enrolled, and that month is open. Others are not staff for the day.
         const enrolledPeople = people.filter((emp) => processingStartById.has(String(emp._id)));
         const peopleById = new Map(enrolledPeople.map((emp) => [String(emp._id), emp]));
@@ -1215,7 +1246,12 @@ export async function getAttendanceCalendarSummary(req, res) {
         const end = new Date(`${to}T12:00:00.000Z`);
         for (let cursor = start; cursor <= end; cursor.setUTCDate(cursor.getUTCDate() + 1)) {
             const dateKey = cursor.toISOString().slice(0, 10);
-            const roster = new Set(rosterIdsForMonth(dateKey.slice(0, 7), staffType));
+            const roster = new Set(
+                [...rosterIdsForMonth(dateKey.slice(0, 7), staffType)].filter((id) => {
+                    const start = processingStartById.get(id);
+                    return !start || dateKey >= start;
+                }),
+            );
             const dayRecords = [];
             for (const row of byDate.get(dateKey) || []) {
                 const id = String(row?.employeeMongoId || '');
@@ -1905,10 +1941,18 @@ export async function markAttendance(req, res) {
 
             const markEmployee = await EmployeeBasic.findById(employeeMongoId)
                 .select(
-                    '_id employeeId firstName lastName staffType primaryReportee companyEmail workEmail email attendanceAccountStatus attendanceSuspension',
+                    '_id employeeId firstName lastName staffType primaryReportee companyEmail workEmail email attendanceAccountStatus attendanceSuspension dateOfJoining joiningDate',
                 )
                 .populate('primaryReportee', CHANGE_REPORTEE_SELECT)
                 .lean();
+            if (markEmployee) {
+                const markGate = await loadSalaryAttendanceGate(markEmployee, { dateKey: date });
+                if (markGate.processingStartDate && date < markGate.processingStartDate) {
+                    return res.status(400).json({
+                        message: `Attendance for this employee starts on ${markGate.processingStartDate}.`,
+                    });
+                }
+            }
 
             // Clear attendance. A holiday or weekly off returns to that status after approval.
             if (statusKey === 'clear_attendance' || statusKey === 'clear') {
@@ -2108,7 +2152,7 @@ export async function getMyAttendanceMonth(req, res) {
 
         const calendarPay = await calendarPayForEmployee(employee);
 
-        if (gate.attendanceLocked || !gate.requestedOpen) {
+        if (gate.attendanceLocked) {
             const loadedToday = await loadTodayPunch();
             const session = await openFlexibleSession(employee, todayKey, loadedToday);
             const locked = Boolean(gate.attendanceLocked);
@@ -2195,10 +2239,18 @@ export async function getMyAttendanceMonth(req, res) {
         const loadedToday = presentFromOpenPunch(bestDayRecord(mergedRecords, todayKey), todayKey);
         const session = await openFlexibleSession(employee, todayKey, loadedToday);
 
-        const displayRecords = overlaySuspendedAttendance(mergedRecords, employee, from, to);
+        const displayRecords = overlayNotRegisteredAttendance(
+            overlaySuspendedAttendance(mergedRecords, employee, from, to),
+            employee,
+            from,
+            to,
+            gate.processingStartDate,
+        );
         const displayToday = isAttendanceSuspendedOn(employee, todayKey)
             ? suspendedAttendanceView(employee, todayKey)
-            : session.todayRecord;
+            : (gate.processingStartDate && todayKey < gate.processingStartDate
+                ? displayRecords.find((row) => row.date === todayKey) || session.todayRecord
+                : session.todayRecord);
 
         return res.status(200).json({
             message: 'Attendance fetched successfully',
@@ -2960,7 +3012,7 @@ export async function checkInMyAttendance(req, res) {
                 record: existingPunch,
             });
         }
-        if (await rejectIfNotSalaryEnrolled(res, employee)) return;
+        if (await rejectIfNotSalaryEnrolled(res, employee, { dateKey: date })) return;
         const existing =
             dayRows.find((row) => String(row.employeeMongoId) === employeeMongoId) || existingPunch;
         const reopening = punchTimeSet(existing?.timeIn) && punchTimeSet(existing?.timeOut);

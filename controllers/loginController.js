@@ -354,8 +354,13 @@ export const login = async (req, res) => {
 
             if (user.employeeId) {
                 const linkedEmployee = await EmployeeBasic.findOne({ employeeId: user.employeeId })
-                    .select('loginThrough')
+                    .select('loginThrough status')
                     .lean();
+                if (String(linkedEmployee?.status || '').trim() === 'Left User') {
+                    return res.status(403).json({
+                        message: "This account is closed. Please contact administrator.",
+                    });
+                }
                 const through = normalizeLoginThrough(linkedEmployee);
                 const isAppLogin = req.body?.source === 'portalApp' || req.body?.channel === 'app';
                 if (isAppLogin && !through.portalApp) {

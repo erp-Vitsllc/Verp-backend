@@ -29,7 +29,9 @@ import {
     buildToolsAssignmentAckRecord,
     captureToolsAssignmentPrior,
     closeToolsAssignmentEscalation,
+    isOwnerRequestedToolsAssignment,
     openToolsForceAssignForController,
+    restoreOwnerRequestedToolsAssignment,
 } from '../utils/toolsAssignmentAckEscalation.js';
 import {
     advanceFleetHandoverOnAccept,
@@ -270,6 +272,7 @@ import {
     finalizeHandoverPdfCtx,
     hodDisplayFromEmployee,
 } from '../utils/buildAssignmentHandoverEmailAttachments.js';
+import { buildCompletedToolsHandoverAttachments } from '../utils/buildCompletedToolsHandoverAttachments.js';
 import { sendAssetControllerDirectAssignmentRecordEmail } from '../utils/sendAssetControllerDirectAssignmentRecordEmail.js';
 import { sendAssetTransferHandoverEmails } from '../utils/sendAssetTransferHandoverEmails.js';
 import { notifyBulkAssignmentResponseEmails } from '../utils/sendAssetBulkAssignmentOutcomeEmails.js';
@@ -527,6 +530,36 @@ async function emitToolsAssetEmail({
         cc,
         requestNumber: readableRequest,
     });
+}
+
+function toolsAssignedEmployeeId(item) {
+    return item?.assignedTo?._id || item?.assignedTo || null;
+}
+
+function toolsPendingAssignmentMailTargets(item) {
+    const targetId = toolsAssignedEmployeeId(item);
+    return targetId ? [targetId] : [];
+}
+
+async function toolsOwnerReassignmentOutcomeMail(item, action, ack) {
+    const snapshot = {
+        assignedBy: item?.assignedBy,
+        pendingActionDetails: { toolsAssignmentAck: ack || item?.pendingActionDetails?.toolsAssignmentAck || null },
+    };
+    if (!isOwnerRequestedToolsAssignment(snapshot)) return null;
+    if (action === 'Reject') {
+        const ownerId =
+            ack?.requestedBy ||
+            ack?.prior?.assignedTo ||
+            item?.assignedBy?._id ||
+            item?.assignedBy ||
+            null;
+        return ownerId ? { to: [ownerId], cc: [ownerId] } : null;
+    }
+    const previousOwnerId = ack?.prior?.assignedTo || null;
+    const assetController = await getResolvedAssetControllerEmployee();
+    const recipients = [previousOwnerId, assetController].filter(Boolean);
+    return recipients.length ? { to: recipients, cc: recipients } : null;
 }
 
 const notifyAssignedEmployeeIfController = async (
@@ -7572,7 +7605,11 @@ export const assignAssetItem = async (req, res) => {
             }
 
             if (!fleetVehicle && String(item.acceptanceStatus || '') === 'Pending' && toolsAckPrior) {
-                attachToolsAssignmentAck(item, toolsAckPrior);
+                const requesterIsController = await userCanAssignAssets(req, assetControllerEmp);
+                attachToolsAssignmentAck(item, toolsAckPrior, new Date(), {
+                    requestedBy: req.user.employeeObjectId || null,
+                    requestedByRole: requesterIsController ? 'controller' : 'owner',
+                });
             }
 
             actionRecipient = actionRecipientDoc;
@@ -8052,14 +8089,19 @@ export const assignAssetItem = async (req, res) => {
                 }
 
                 if (!fleetVehicle && isToolsAssetItem(itemForEmail || item)) {
+                    const pendingTargets =
+                        item.acceptanceStatus === 'Accepted'
+                            ? []
+                            : toolsPendingAssignmentMailTargets(itemForEmail || item);
                     await emitToolsAssetEmail({
                         req,
                         action: isReassignment ? 'Reassign Asset' : 'Assign Asset',
                         status: item.acceptanceStatus === 'Accepted' ? 'Assigned' : 'Pending Acceptance',
                         assets: [itemForEmail || item],
                         remarks: assignmentReason || (isReassignment ? 'Asset reassigned.' : 'Asset assigned.'),
-                        attachments: assignAttachments,
+                        attachments: item.acceptanceStatus === 'Accepted' ? assignAttachments : [],
                         extra: String(assignmentHistoryRecordId || item.assignedDate || item._id),
+                        ...(pendingTargets.length ? { to: pendingTargets, cc: pendingTargets } : {}),
                     });
                 }
             } catch (postAssignErr) {
@@ -8328,6 +8370,9 @@ export const bulkAssignAssetItems = async (req, res) => {
                                 acceptedBy: null,
                                 onLeaveActive: false,
                                 onServiceActive: false,
+                            }, new Date(), {
+                                requestedBy: req.user.employeeObjectId || null,
+                                requestedByRole: 'controller',
                             }),
                         }),
                 },
@@ -8511,14 +8556,18 @@ export const bulkAssignAssetItems = async (req, res) => {
 
         try {
             const toolsRows = await AssetItem.find({ _id: { $in: assetIds } }).lean();
+            const pendingTargets = autoAcceptOnAssign
+                ? []
+                : toolsPendingAssignmentMailTargets(toolsRows[0]);
             await emitToolsAssetEmail({
                 req,
                 action: req.toolsBulkActionLabel || 'Bulk Assign',
                 status: autoAcceptOnAssign ? 'Assigned' : 'Pending Acceptance',
                 assets: toolsRows,
                 remarks: `${toolsRows.length} asset(s) assigned.`,
-                attachments: bulkAssignmentAttachments,
+                attachments: autoAcceptOnAssign ? bulkAssignmentAttachments : [],
                 extra: String(bulkAssignmentGroupId),
+                ...(pendingTargets.length ? { to: pendingTargets, cc: pendingTargets } : {}),
             });
         } catch (toolsMailErr) {
             console.error('[bulkAssignAssetItems] Tools notification failed:', toolsMailErr?.message || toolsMailErr);
@@ -8649,14 +8698,21 @@ export const bulkReassignAssetItems = async (req, res) => {
             } catch (pdfErr) {
                 bulkReassignAttachments = [];
             }
+            const reassignStillPending = rows.some(
+                (row) => String(row.acceptanceStatus || '') === 'Pending',
+            );
+            const pendingTargets = reassignStillPending
+                ? toolsPendingAssignmentMailTargets(rows[0])
+                : [];
             await emitToolsAssetEmail({
                 req,
                 action: 'Bulk Reassign',
-                status: 'Completed',
+                status: reassignStillPending ? 'Pending Acceptance' : 'Completed',
                 assets: rows,
                 remarks: `Bulk reassign processed for ${rows.length} asset(s).`,
-                attachments: bulkReassignAttachments,
+                attachments: reassignStillPending ? [] : bulkReassignAttachments,
                 extra: successIds.map(String).sort().join(','),
+                ...(pendingTargets.length ? { to: pendingTargets, cc: pendingTargets } : {}),
             });
         }
 
@@ -8952,7 +9008,7 @@ export const bulkAssignAssetItemsToCompany = async (req, res) => {
                 status: 'Pending Acceptance',
                 assets: toolsRows,
                 remarks: `${toolsRows.length} asset(s) assigned to ${companyName}.`,
-                attachments: bulkAssignmentAttachments,
+                attachments: [],
                 extra: String(bulkAssignmentGroupId),
             });
         } catch (toolsMailErr) {
@@ -9145,6 +9201,9 @@ export const respondToAssignment = async (req, res) => {
         }
 
         const assignmentBulkGroupId = item.pendingActionDetails?.bulkAssignment?.groupId || null;
+        const toolsAckSnapshot = item.pendingActionDetails?.toolsAssignmentAck
+            ? { ...item.pendingActionDetails.toolsAssignmentAck }
+            : null;
         let handoverFineAwaitingAdminOfficer = false;
 
         const { isElevatedAdmin, employeeObjectId, actorId } = await getAssignmentRespondActor(req);
@@ -9632,6 +9691,8 @@ export const respondToAssignment = async (req, res) => {
                     delete item.pendingActionDetails.returnHandoverContext;
                 }
                 item.markModified('pendingActionDetails');
+            } else if (restoreOwnerRequestedToolsAssignment(item)) {
+                item.negotiationHistory = [];
             } else {
                 item.status = 'Unassigned';
                 item.assignedTo = null;
@@ -10422,13 +10483,31 @@ export const respondToAssignment = async (req, res) => {
             'Auto-closed: assignment response recorded.',
         ).catch(() => null);
         if (!fleetVehicleRespond) {
+            let acceptToolsAttachments = [];
+            if (action === 'Accept') {
+                try {
+                    acceptToolsAttachments = await buildCompletedToolsHandoverAttachments(
+                        [item._id],
+                        `tools-handover-${item.assetId || item._id}`,
+                    );
+                } catch (pdfErr) {
+                    acceptToolsAttachments = [];
+                }
+            }
+            const ownerOutcomeMail = await toolsOwnerReassignmentOutcomeMail(
+                item,
+                action === 'Reject' ? 'Reject' : 'Accept',
+                toolsAckSnapshot,
+            );
             await emitToolsAssetEmail({
                 req,
                 action: action === 'Reject' ? 'Assignment Rejected' : 'Assignment Accepted',
                 status: action === 'Reject' ? 'Rejected' : 'Accepted',
                 assets: [item],
                 remarks: comments || `Assignment ${action === 'Reject' ? 'rejected' : 'accepted'}.`,
+                attachments: acceptToolsAttachments,
                 extra: `${item._id}-${action}`,
+                ...(ownerOutcomeMail || {}),
             }).catch(() => null);
         }
         res.status(200).json(payload);
@@ -10476,6 +10555,7 @@ export const bulkRespondToAssignment = async (req, res) => {
             return res.status(403).json({ message: 'You are not linked to an employee profile.' });
         }
         const currentUser = employeeObjectId || actorId;
+        const toolsAckByAssetId = new Map();
         const items = await AssetItem.find({ _id: { $in: validIds } })
             .populate({
                 path: 'assignedTo',
@@ -10489,6 +10569,10 @@ export const bulkRespondToAssignment = async (req, res) => {
 
         for (const item of items) {
             const bulkAssignGroupId = item.pendingActionDetails?.bulkAssignment?.groupId || null;
+            const toolsAckSnapshot = item.pendingActionDetails?.toolsAssignmentAck
+                ? { ...item.pendingActionDetails.toolsAssignmentAck }
+                : null;
+            toolsAckByAssetId.set(String(item._id), toolsAckSnapshot);
             try {
                 // Check if user is authorized for this specific asset
                 const curBulk = employeeObjectId ? employeeObjectId.toString() : '';
@@ -10577,7 +10661,7 @@ export const bulkRespondToAssignment = async (req, res) => {
                             });
                         } catch (dashErr) {
                         }
-                    } else {
+                    } else if (!restoreOwnerRequestedToolsAssignment(item)) {
                         item.status = 'Unassigned';
                         item.assignedTo = null;
                         item.assignedCompany = null;
@@ -10587,13 +10671,15 @@ export const bulkRespondToAssignment = async (req, res) => {
                         item.actionRequiredBy = null;
                     }
 
-                    // Clear temporary assignment fields on rejection
-                    item.assignmentType = null;
-                    item.assignedDays = null;
-                    item.assignedDate = null;
-                    item.temporaryEndDate = null;
-                    item.temporaryReminderSentAt = null;
-                    item.temporaryExpiredSentAt = null;
+                    // Clear temporary assignment fields on rejection unless the owner got the asset back.
+                    if (String(item.acceptanceStatus || '') !== 'Accepted') {
+                        item.assignmentType = null;
+                        item.assignedDays = null;
+                        item.assignedDate = null;
+                        item.temporaryEndDate = null;
+                        item.temporaryReminderSentAt = null;
+                        item.temporaryExpiredSentAt = null;
+                    }
                 }
 
                 await item.save();
@@ -10650,13 +10736,34 @@ export const bulkRespondToAssignment = async (req, res) => {
 
         try {
             const successItems = items.filter((row) => results.success.includes(row.assetId));
+            let bulkAcceptAttachments = [];
+            if (action === 'Accept' && successItems.length) {
+                try {
+                    bulkAcceptAttachments = await buildCompletedToolsHandoverAttachments(
+                        successItems.map((row) => row._id),
+                        'tools-handover-bulk',
+                    );
+                } catch (pdfErr) {
+                    bulkAcceptAttachments = [];
+                }
+            }
+            const firstSuccess = successItems[0];
+            const ownerOutcomeMail = firstSuccess
+                ? await toolsOwnerReassignmentOutcomeMail(
+                    firstSuccess,
+                    action === 'Reject' ? 'Reject' : 'Accept',
+                    toolsAckByAssetId.get(String(firstSuccess._id)),
+                )
+                : null;
             await emitToolsAssetEmail({
                 req,
                 action: action === 'Reject' ? 'Bulk Assignment Rejected' : 'Bulk Assignment Accepted',
                 status: action === 'Reject' ? 'Rejected' : 'Accepted',
                 assets: successItems,
                 remarks: comments || `Bulk assignment ${String(action).toLowerCase()}ed.`,
+                attachments: bulkAcceptAttachments,
                 extra: successItems.map((row) => String(row._id)).sort().join(','),
+                ...(ownerOutcomeMail || {}),
             });
         } catch (toolsMailErr) {
         }
@@ -11830,6 +11937,9 @@ export const respondBulkAssignmentGroup = async (req, res) => {
         const remainingPending = expectedIds.size - accepted.length - rejected.length;
 
         const first = allInGroup[0];
+        const groupToolsAckSnapshot = first.pendingActionDetails?.toolsAssignmentAck
+            ? { ...first.pendingActionDetails.toolsAssignmentAck }
+            : null;
         const isCompanyBatch = first.assignedToType === 'Company' && first.assignedCompany;
         let isPrimaryReporteeDelegate = false;
         if (isCompanyBatch) {
@@ -11979,6 +12089,8 @@ export const respondBulkAssignmentGroup = async (req, res) => {
                 item.acceptedBy = null;
                 item.pendingActionDetails = null;
                 if (ownershipLabel) item.ownership = ownershipLabel;
+            } else if (restoreOwnerRequestedToolsAssignment(item)) {
+                item.negotiationHistory = [];
             } else {
                 item.status = 'Unassigned';
                 item.assignedTo = null;
@@ -12070,22 +12182,19 @@ export const respondBulkAssignmentGroup = async (req, res) => {
             const toolsAcceptedJobs = (acceptedPdfJobs || []).filter((job) => job.isTools);
             if (toolsAcceptedJobs.length) {
                 try {
-                    const combined = await generateBulkAssignmentHandoverPdf(
-                        req,
+                    responseAttachments = await buildCompletedToolsHandoverAttachments(
                         toolsAcceptedJobs.map((job) => job.assetMongoId),
-                        toolsAcceptedJobs[0].handoverPdfCtx,
+                        `tools-handover-bulk-${gid}`,
                     );
-                    if (combined?.length) {
-                        responseAttachments = [{
-                            filename: `tools-handover-bulk-${gid}.pdf`,
-                            content: combined,
-                            contentType: 'application/pdf',
-                        }];
-                    }
                 } catch (pdfErr) {
                     responseAttachments = [];
                 }
             }
+            const ownerOutcomeMail = await toolsOwnerReassignmentOutcomeMail(
+                responded[0] || first,
+                rejected.length && !accepted.length ? 'Reject' : 'Accept',
+                groupToolsAckSnapshot,
+            );
             await emitToolsAssetEmail({
                 req,
                 action: 'Bulk Assignment Response',
@@ -12094,6 +12203,7 @@ export const respondBulkAssignmentGroup = async (req, res) => {
                 remarks: `Accepted ${accepted.length}, declined ${rejected.length}.`,
                 attachments: responseAttachments,
                 extra: `${gid}|${[...accepted, ...rejected].map(String).sort().join(',')}`,
+                ...(ownerOutcomeMail || {}),
             });
         } catch (toolsMailErr) {
         }
@@ -17183,6 +17293,8 @@ export const transferAssigneeAsset = async (req, res) => {
             });
         }
 
+        const toolsAckPrior = isToolsAssetItem(item) ? captureToolsAssignmentPrior(item) : null;
+
         item.pendingActionDetails = {
             ...(item.pendingActionDetails || {}),
             assigneeTransferContext: {
@@ -17208,6 +17320,12 @@ export const transferAssigneeAsset = async (req, res) => {
         item.actionRequiredBy = resolvedActors.pendingActionActorId;
         item.status = 'Pending';
         item.negotiationHistory = [];
+        if (toolsAckPrior) {
+            attachToolsAssignmentAck(item, toolsAckPrior, new Date(), {
+                requestedBy: actingEmpObjectId,
+                requestedByRole: initiatedBy === 'assetcontroller' ? 'controller' : 'owner',
+            });
+        }
 
         await item.save();
 
@@ -17235,14 +17353,16 @@ export const transferAssigneeAsset = async (req, res) => {
             initiator,
             attachments: handoverPdf,
         });
+        const pendingTargets = toolsPendingAssignmentMailTargets(itemForEmail || item);
         await emitToolsAssetEmail({
             req,
             action: 'Transfer Asset',
             status: 'Pending Acceptance',
             assets: [itemForEmail || item],
             remarks: `Transfer requested to ${newAssignee.firstName || ''} ${newAssignee.lastName || ''}`.trim(),
-            attachments: handoverPdf,
+            attachments: [],
             extra: String(item._id),
+            ...(pendingTargets.length ? { to: pendingTargets, cc: pendingTargets } : {}),
         });
 
         const subjectName = `${newAssignee.firstName || ''} ${newAssignee.lastName || ''}`.trim();

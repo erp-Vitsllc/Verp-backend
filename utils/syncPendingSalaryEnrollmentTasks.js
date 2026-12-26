@@ -15,6 +15,8 @@ import {
     PENDING_ENROLLMENT_EXTRA,
     PENDING_ENROLLMENT_REQUEST_TYPE,
 } from './pendingEnrollmentReminder.js';
+import { eligibleSalaryEnrollmentKeys } from './salaryEnrollmentEligibility.js';
+import { PROFILE_COMPLETION_EMPLOYEE_SELECT } from './scanIncompleteMandatoryProfiles.js';
 
 export { isPendingEnrollmentReminder, PENDING_ENROLLMENT_EXTRA, PENDING_ENROLLMENT_REQUEST_TYPE };
 
@@ -53,7 +55,10 @@ export async function listEmployeesPendingEnrollment() {
             status: { $ne: 'Left User' },
             ...REAL_EMPLOYEE_MONGO_FILTER,
         })
-            .select('_id employeeId firstName lastName status profileStatus')
+            .select({
+                ...PROFILE_COMPLETION_EMPLOYEE_SELECT,
+                _id: 1,
+            })
             .lean()
             .maxTimeMS(12000),
         SalaryEnrollment.find({}).select('employeeId').lean().maxTimeMS(8000),
@@ -94,16 +99,15 @@ export async function listEmployeesPendingEnrollment() {
         if (key) covered.add(key);
     }
 
+    const eligibleKeys = await eligibleSalaryEnrollmentKeys(employeeRows);
     const pending = [];
     for (const emp of employeeRows || []) {
         if (!emp?._id || !emp.employeeId || isCompanyShellEmployee(emp) || isPlaceholderEmployeeId(emp.employeeId)) {
             continue;
         }
         if (String(emp.status || '') === 'Left User') continue;
-        const profile = String(emp.profileStatus || '').trim().toLowerCase();
-        if (profile && profile !== 'active') continue;
         const key = employeeCodeKey(emp.employeeId);
-        if (!key || covered.has(key)) continue;
+        if (!key || covered.has(key) || !eligibleKeys.has(key)) continue;
         pending.push(emp);
     }
     return pending;

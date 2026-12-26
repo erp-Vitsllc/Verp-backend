@@ -1,4 +1,17 @@
+import fs from 'fs';
 import puppeteer from 'puppeteer';
+
+function resolveBrowserExecutablePath() {
+    const fromEnv = process.env.PUPPETEER_EXECUTABLE_PATH?.trim();
+    if (fromEnv) return fromEnv;
+    const candidates = [
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    ];
+    return candidates.find((candidate) => fs.existsSync(candidate)) || '';
+}
 
 /** Puppeteer 24+ may return Uint8Array; nodemailer needs a Buffer. */
 export function pdfOutputToBuffer(pdf) {
@@ -85,7 +98,7 @@ async function waitForFontsAndImages(page, rootSelector, perImageTimeoutMs = 200
 }
 
 async function launchPdfBrowser(attempt = 1) {
-    const executablePath = process.env.PUPPETEER_EXECUTABLE_PATH?.trim();
+    const executablePath = resolveBrowserExecutablePath();
     const headlessMode = process.env.PUPPETEER_HEADLESS || 'new';
     const baseArgs = [
         '--no-sandbox',
@@ -270,23 +283,24 @@ export const generatePdf = async (url, token, user, permissions = {}, selector =
 
             const isVehicleHandover =
                 String(selector).includes('vehicle-handover-print-root');
-            // Asset handover uses CSS @page A4 + fixed VITS letterhead on every page
+            // Asset handover is a VEGA A4 form (see HandoverFormView).
             const isAssetHandover =
                 String(selector).includes('asset-handover-container');
 
             if (isVehicleHandover || isAssetHandover) {
                 if (isAssetHandover) {
-                    // Stacked A4 page frames — left-align so each letterhead page clips cleanly
                     await page.evaluate(() => {
                         document.body.style.display = 'block';
                         document.body.style.justifyContent = '';
                         document.body.style.alignItems = '';
                         document.body.style.margin = '0';
                         document.body.style.padding = '0';
-                        const root = document.querySelector('.vits-letterhead-pdf-root');
+                        const root = document.querySelector('.vega-asset-handover-root');
                         if (root) {
                             root.style.margin = '0';
                             root.style.maxWidth = '210mm';
+                            root.style.boxShadow = 'none';
+                            root.style.border = 'none';
                         }
                     });
                     await page.addStyleTag({
@@ -297,28 +311,10 @@ export const generatePdf = async (url, token, user, permissions = {}, selector =
                                 padding: 0 !important;
                                 background: #ffffff !important;
                             }
-                            .vits-letterhead-pdf-root {
+                            .vega-asset-handover-root {
                                 background: #ffffff !important;
-                            }
-                            /* Force each letterhead frame onto its own PDF page */
-                            .vits-letterhead-pdf-page {
                                 box-shadow: none !important;
                                 border: none !important;
-                                margin: 0 !important;
-                                margin-top: 0 !important;
-                                page-break-after: always !important;
-                                break-after: page !important;
-                                page-break-inside: avoid !important;
-                                break-inside: avoid !important;
-                            }
-                            .vits-letterhead-pdf-page + .vits-letterhead-pdf-page {
-                                margin-top: 0 !important;
-                                page-break-before: always !important;
-                                break-before: page !important;
-                            }
-                            .vits-letterhead-pdf-page--last {
-                                page-break-after: auto !important;
-                                break-after: auto !important;
                             }
                         `,
                     });

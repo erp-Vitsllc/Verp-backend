@@ -59,7 +59,7 @@ export function leaveDeductionCountWindow({ monthKey, joinKey = '', processingSt
     const join = dateKeyOf(joinKey);
     const start = dateKeyOf(processingStart);
     let from = monthFrom;
-    if (join && start && start.slice(0, 7) === join.slice(0, 7) && start >= join && start.startsWith(monthKey) && start > monthFrom) {
+    if (start && start.startsWith(monthKey) && start > monthFrom) {
         from = start;
     } else if (join.startsWith(monthKey) && join > monthFrom) {
         from = join;

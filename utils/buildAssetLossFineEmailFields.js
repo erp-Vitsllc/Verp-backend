@@ -9,10 +9,83 @@ function formatMoney(value) {
     });
 }
 
+const MONTH_NAMES = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+export function notRecorded(value) {
+    const text = String(value ?? '').trim();
+    if (!text || text === '—' || text === '-' || text.toLowerCase() === 'not recorded') {
+        return 'Not recorded';
+    }
+    return text;
+}
+
+export function formatFineLongDate(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return 'Not recorded';
+    const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    let year;
+    let month;
+    let day;
+    if (iso) {
+        year = Number(iso[1]);
+        month = Number(iso[2]);
+        day = Number(iso[3]);
+    } else {
+        const parsed = new Date(value);
+        if (Number.isNaN(parsed.getTime())) return 'Not recorded';
+        year = parsed.getUTCFullYear();
+        month = parsed.getUTCMonth() + 1;
+        day = parsed.getUTCDate();
+    }
+    if (!year || month < 1 || month > 12 || day < 1 || day > 31) return 'Not recorded';
+    return `${day} ${MONTH_NAMES[month - 1]} ${year}`;
+}
+
+export function formatMonthYearLong(value) {
+    const raw = String(value || '').trim();
+    if (!raw || raw === '—' || raw === '-') return 'Not recorded';
+    const my = raw.match(/^(\d{1,2})\/(\d{4})$/);
+    if (my) {
+        const month = Number(my[1]);
+        if (month >= 1 && month <= 12) return `${MONTH_NAMES[month - 1]} ${my[2]}`;
+    }
+    const ym = raw.match(/^(\d{4})-(\d{1,2})$/);
+    if (ym) {
+        const month = Number(ym[2]);
+        if (month >= 1 && month <= 12) return `${MONTH_NAMES[month - 1]} ${ym[1]}`;
+    }
+    return raw;
+}
+
+export function reportFineCategoryLabel(fine) {
+    const type = String(fine?.fineType || '').toLowerCase();
+    if (type.includes('loss') || (type.includes('damage') && !type.includes('vehicle'))) return 'Asset Loss';
+    if (type.includes('vehicle')) return 'Vehicle';
+    if (type.includes('safety')) return 'Safety';
+    if (type.includes('project')) return 'Project';
+    return String(fine?.fineType || fine?.category || 'Fine').trim() || 'Fine';
+}
+
+export function reportFineReferenceNumber(fine) {
+    const text = String(fine?.description || '');
+    const match = text.match(/fine\s*(?:no\.?|number|#)?\s*[:\-]?\s*(\d{5,})/i);
+    return match ? match[1] : '';
+}
+
+export function responsiblePayablePersonLabel(responsibleFor) {
+    const rf = String(responsibleFor || 'Employee').trim();
+    if (rf === 'Employee & Company') return 'Employee and Company';
+    if (rf === 'Company') return 'Company only';
+    return 'Employee only';
+}
+
 function computeAssetAging(purchaseDate) {
-    if (!purchaseDate) return '—';
+    if (!purchaseDate) return 'Not recorded';
     const start = new Date(purchaseDate);
-    if (Number.isNaN(start.getTime())) return '—';
+    if (Number.isNaN(start.getTime())) return 'Not recorded';
     const end = new Date();
     let years = end.getFullYear() - start.getFullYear();
     let months = end.getMonth() - start.getMonth();
@@ -174,7 +247,7 @@ export function buildAssetLossFineEmailFields(
 
     return {
         fineId: fine.fineId || '—',
-        reportDate: fmt(fine.awardedDate || fine.createdAt),
+        reportDate: fmt(fine.createdAt || fine.awardedDate),
         employeeName: employeeName || '—',
         hodName: hodName || '—',
         description: fine.description || '—',
@@ -196,6 +269,19 @@ export function buildAssetLossFineEmailFields(
         sourceOfDeduction: fine.sourceOfIncome || 'Salary',
         deductionStart: fineSummaries.startMonthYear || fine.monthStart || '—',
         deductionEnd: fineSummaries.endMonthYear || '—',
+        fineDateLong: formatFineLongDate(fine.awardedDate || fine.createdAt),
+        fineCategoryLabel: reportFineCategoryLabel(fine),
+        fineTypeLabel: fine.fineType || 'Fine',
+        assetNumberDisplay: notRecorded(reportAssetNumber(fine)),
+        fineReferenceNumber: notRecorded(reportFineReferenceNumber(fine)),
+        assetPurchaseDateDisplay: purchaseDate ? formatFineLongDate(purchaseDate) : 'Not recorded',
+        assetPurchaseCostDisplay: purchaseCost > 0 ? `AED ${formatMoney(purchaseCost)}` : 'Not recorded',
+        assetAgingDisplay: computeAssetAging(purchaseDate),
+        responsiblePayablePerson: responsiblePayablePersonLabel(fine.responsibleFor),
+        payableStartMonthLong: formatMonthYearLong(fineSummaries.startMonthYear || fine.monthStart),
+        payableEndMonthLong: formatMonthYearLong(fineSummaries.endMonthYear),
+        originalFineType: isGroupFine ? 'Group Fine' : 'Single Fine',
+        otherDescription: fine.description || '—',
     };
 }
 
@@ -259,6 +345,17 @@ export function buildAssetLossFineAcknowledgementText(employeeName, payableAmoun
         `I, Mr./Ms. ${name}, acknowledge that the fine stated above was incurred under my responsibility. ` +
         `I understand and accept accountability for ${amountWords} DIRHAMS (AED ${aed}) and ` +
         `authorize deduction of the specified amount from the source of income shown above.`
+    );
+}
+
+/** Declaration wording used on the employee fine report PDF. */
+export function buildEmployeeFineReportAcknowledgementHtml(employeeName, payableAmount) {
+    const name = String(employeeName || '—').trim() || '—';
+    const amountWords = amountToWords(payableAmount);
+    return (
+        `I, Mr./Ms. <strong>${escapeHtml(name)}</strong>, acknowledge that the fine mentioned above has been committed due to my responsibility. ` +
+        `I understand and accept that I am accountable for the amount of (<strong>${escapeHtml(amountWords)} DIRHAMS</strong>). I hereby ` +
+        `authorize the deduction of the specified amount as mentioned from the source of income.`
     );
 }
 

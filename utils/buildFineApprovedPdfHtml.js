@@ -6,21 +6,7 @@ import { buildApprovedFineReportInnerHtml } from './buildApprovedFineReportInner
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-/** Official VITS Abudhabi letterhead (rasterized from VITS-Letter-Head-Abudhabi.pdf). */
-const LETTERHEAD_PNG_PATH = path.join(
-    __dirname,
-    '../assets/letterhead/vits_letterhead_abudhabi.png',
-);
-/** Legacy fallback if the Abudhabi asset is missing. */
-const LEGACY_LETTERHEAD_PATH = path.join(__dirname, '../assets/email/fine-form-letterhead.png');
-
-/**
- * Safe content insets — keep form clear of letterhead header/footer artwork.
- * Matches frontend `src/pdf/vitsLetterhead/constants.js`.
- */
-const SAFE_TOP = '36mm';
-const SAFE_BOTTOM = '52mm';
-const SAFE_X = '18mm';
+const VEGA_LOGO_PATH = path.join(__dirname, '../assets/salary-slip/vega_logo.png');
 
 export const FINE_APPROVED_PDF_SELECTOR = '#fine-approved-pdf[data-fine-approved-ready="true"]';
 
@@ -32,20 +18,13 @@ function esc(text) {
         .replace(/"/g, '&quot;');
 }
 
-function getLetterheadDataUrl() {
-    const filePath = fs.existsSync(LETTERHEAD_PNG_PATH)
-        ? LETTERHEAD_PNG_PATH
-        : LEGACY_LETTERHEAD_PATH;
-    if (!fs.existsSync(filePath)) return '';
-    const b64 = fs.readFileSync(filePath).toString('base64');
-    const mime = filePath.toLowerCase().endsWith('.jpg') ? 'image/jpeg' : 'image/png';
-    return `data:${mime};base64,${b64}`;
+function getLogoDataUrl() {
+    if (!fs.existsSync(VEGA_LOGO_PATH)) return '';
+    return `data:image/png;base64,${fs.readFileSync(VEGA_LOGO_PATH).toString('base64')}`;
 }
 
 /**
- * Approved fine report PDF — the fine form on VITS letterhead.
- * Header/footer artwork is the page background on every A4 sheet.
- * @page margins keep form content out of that artwork, including page 2+.
+ * Approved employee fine report PDF on the VEGA report layout.
  */
 export function buildFineApprovedPdfHtml({
     fine,
@@ -55,8 +34,6 @@ export function buildFineApprovedPdfHtml({
     hodName,
     signatureUrls,
 }) {
-    const bgUrl = getLetterheadDataUrl();
-
     const fields = buildAssetLossFineEmailFields(fine, {
         employeeName: employeeName || assigned?.employeeName,
         hodName: hodName || formSummary?.employeeStats?.hodName,
@@ -70,23 +47,18 @@ export function buildFineApprovedPdfHtml({
         includeAcknowledgement: true,
         includeFooter: true,
         rawPayableAmount: fields.yourFinePayment,
+        logoDataUrl: getLogoDataUrl(),
     });
-
-    const letterheadLayer = bgUrl
-        ? `<div class="vits-fine-letterhead" aria-hidden="true">
-             <img src="${esc(bgUrl)}" alt="" />
-           </div>`
-        : '';
 
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<title>${esc(fields.reportTitle || 'Fine Report')} — ${esc(fine.fineId)}</title>
+<title>Employee fine report — ${esc(fine.fineId)}</title>
 <style>
   @page {
     size: A4 portrait;
-    margin: ${SAFE_TOP} ${SAFE_X} ${SAFE_BOTTOM};
+    margin: 12mm 14mm 12mm;
   }
   html, body {
     margin: 0;
@@ -100,53 +72,17 @@ export function buildFineApprovedPdfHtml({
     box-sizing: border-box;
   }
   #fine-approved-pdf {
-    position: relative;
     width: 100%;
     margin: 0 auto;
     font-family: Arial, Helvetica, sans-serif;
-    color: #1e293b;
-    line-height: 1.35;
+    color: #12344d;
     background: #ffffff;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-  }
-  .vits-fine-letterhead {
-    position: fixed;
-    top: -${SAFE_TOP};
-    left: -${SAFE_X};
-    width: 210mm;
-    height: 297mm;
-    z-index: 0;
-    pointer-events: none;
-    overflow: hidden;
-  }
-  .vits-fine-letterhead img {
-    display: block;
-    width: 210mm;
-    height: 297mm;
-    object-fit: fill;
-    object-position: center top;
-  }
-  .vits-fine-content {
-    position: relative;
-    z-index: 1;
-    width: 100%;
-  }
-  @media print {
-    html, body { margin: 0 !important; padding: 0 !important; }
-    #fine-approved-pdf {
-      box-shadow: none !important;
-      border: none !important;
-    }
   }
 </style>
 </head>
 <body>
 <div id="fine-approved-pdf" data-fine-approved-ready="true">
-  ${letterheadLayer}
-  <div class="vits-fine-content">
-    ${formHtml}
-  </div>
+  ${formHtml}
 </div>
 </body>
 </html>`;

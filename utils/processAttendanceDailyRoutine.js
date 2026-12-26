@@ -143,7 +143,7 @@ export async function processAttendanceDailyRoutine() {
                 status: { $ne: 'Left User' },
                 ...REAL_EMPLOYEE_MONGO_FILTER,
             })
-                .select('_id employeeId firstName lastName staffType')
+                .select('_id employeeId firstName lastName staffType dateOfJoining joiningDate')
                 .lean(),
             Attendance.find({ date: yesterdayKey }).lean(),
         ]);

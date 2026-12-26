@@ -6,7 +6,7 @@ import {
     salarySlipPayrollFigures,
 } from './buildSalarySlipPayload.js';
 import {
-    joiningMonthProcessingStart,
+    attendanceRegisteredFrom,
     loadEnrolledLeaveVisibilityByMongoId,
 } from './leaveSalaryVisibility.js';
 import { currentSalaryMonthKey, salaryYearMonth } from './salaryEnrollmentStartMonth.js';
@@ -42,18 +42,10 @@ export function dubaiTodayKey(now = new Date()) {
     return `${dubai.year}-${pad2(dubai.month)}-${pad2(dubai.day)}`;
 }
 
-function joiningMonthOpenDate(joinKey, processingStart) {
-    const join = String(joinKey || '').trim();
-    const start = String(processingStart || '').trim();
-    if (!ISO_DATE.test(join) || !ISO_DATE.test(start)) return '';
-    if (start.slice(0, 7) !== join.slice(0, 7) || start < join) return '';
-    return start;
-}
-
-/** Same month window the employee page already uses: joining/processing start through yesterday. */
+/** Same month window the employee page already uses: attendance start through yesterday. */
 export function countStartForMonth(monthKey, joinKey, processingStart) {
-    const open = joiningMonthOpenDate(joinKey, processingStart);
-    if (open.startsWith(monthKey) && open > `${monthKey}-01`) return open;
+    const start = String(processingStart || '').trim();
+    if (ISO_DATE.test(start) && start.startsWith(monthKey) && start > `${monthKey}-01`) return start;
     const join = String(joinKey || '').trim();
     if (join.startsWith(monthKey) && join > `${monthKey}-01`) return join;
     return `${monthKey}-01`;
@@ -144,7 +136,7 @@ export async function loadEmployeeMonthPayFigures(employee, monthValue, now = ne
     const todayKey = dubaiTodayKey(now);
     const joinKey = toDateKey(employee.dateOfJoining || employee.joiningDate);
     const visibility = await loadEnrolledLeaveVisibilityByMongoId([employee]);
-    const processingStart = joiningMonthProcessingStart(
+    const processingStart = attendanceRegisteredFrom(
         visibility.get(String(employee._id)) || '',
         joinKey,
     );

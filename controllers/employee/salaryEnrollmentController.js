@@ -9,6 +9,12 @@ import {
 } from '../../utils/attendanceEmployeeFilters.js';
 import { unsettledCompOffMessage } from '../../utils/compOffSettlement.js';
 import { resolveNewSalaryEnrollmentFromMonth } from '../../utils/salaryEnrollmentStartMonth.js';
+import {
+    assertSalaryEnrollmentProfileReady,
+    eligibleSalaryEnrollmentKeys,
+    salaryEnrollmentEmployeeKey,
+} from '../../utils/salaryEnrollmentEligibility.js';
+import { PROFILE_COMPLETION_EMPLOYEE_SELECT } from '../../utils/scanIncompleteMandatoryProfiles.js';
 import { normalizeStaffTypeKey } from '../../utils/workLocationHelpers.js';
 import {
     buildPayrollPolicyPayload,
@@ -104,7 +110,11 @@ export async function getSalaryEnrollOptions(req, res) {
                 status: { $ne: 'Left User' },
                 ...REAL_EMPLOYEE_MONGO_FILTER,
             })
-                .select('employeeId firstName lastName staffType company')
+                .select({
+                    ...PROFILE_COMPLETION_EMPLOYEE_SELECT,
+                    staffType: 1,
+                    company: 1,
+                })
                 .sort({ firstName: 1, lastName: 1 })
                 .lean()
                 .maxTimeMS(12000),
@@ -120,6 +130,7 @@ export async function getSalaryEnrollOptions(req, res) {
                 .maxTimeMS(8000),
         ]);
         const companyMaps = companyLabelMaps(companies);
+        const eligibleKeys = await eligibleSalaryEnrollmentKeys(employeeRows);
 
         const enrollmentByKey = new Map();
         const molByKey = new Map();
@@ -154,6 +165,10 @@ export async function getSalaryEnrollOptions(req, res) {
 
         const employees = (employeeRows || [])
             .filter((emp) => emp?.employeeId && !isCompanyShellEmployee(emp))
+            .filter((emp) => {
+                const key = salaryEnrollmentEmployeeKey(emp.employeeId);
+                return enrollmentByKey.has(key) || eligibleKeys.has(key);
+            })
             .map((emp) => {
                 const employeeId = String(emp.employeeId).trim();
                 const key = employeeId.replace(/\s+/g, '').toUpperCase();
@@ -218,6 +233,7 @@ export async function createSalaryEnrollment(req, res) {
         if (String(employee.status || '') === 'Left User') {
             return res.status(400).json({ message: 'Left users cannot be enrolled to salary.' });
         }
+        await assertSalaryEnrollmentProfileReady(employeeId);
 
         const existing = await SalaryEnrollment.findOne({ employeeId }).lean();
         if (existing) {

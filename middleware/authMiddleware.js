@@ -112,7 +112,7 @@ export const protect = async (req, res, next) => {
         const isSystemSuperUser = isUsernameSystemSuperUser(user.username);
         const isAppLogin = decoded.typ === 'access';
 
-        if (isAppLogin && !isSystemSuperUser && isLeftUserStatus(linkedEmployee?.status)) {
+        if (!isSystemSuperUser && isLeftUserStatus(linkedEmployee?.status)) {
             return res.status(403).json({
                 code: 'SESSION_TERMINATED',
                 message: 'This account is closed. Please contact administrator.',

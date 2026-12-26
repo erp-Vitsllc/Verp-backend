@@ -1,4 +1,15 @@
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { buildApprovedFineReportInnerHtml } from './buildApprovedFineReportInnerHtml.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const VEGA_LOGO_PATH = path.join(__dirname, '../assets/salary-slip/vega_logo.png');
+
+function getLogoDataUrl() {
+    if (!fs.existsSync(VEGA_LOGO_PATH)) return '';
+    return `data:image/png;base64,${fs.readFileSync(VEGA_LOGO_PATH).toString('base64')}`;
+}
 
 function esc(text) {
     return String(text ?? '')
@@ -27,6 +38,7 @@ export function buildFineConfirmedEmailHtml({
               includeAcknowledgement: true,
               includeFooter: true,
               rawPayableAmount: fields.yourFinePayment,
+              logoDataUrl: getLogoDataUrl(),
           })
         : `<p style="margin:0;font-size:12px;color:#888;">Fine reference: <strong>${esc(fineId)}</strong></p>`;
 

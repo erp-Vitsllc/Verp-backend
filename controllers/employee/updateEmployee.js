@@ -2,6 +2,7 @@ import EmployeeBasic from "../../models/EmployeeBasic.js";
 import User from "../../models/User.js";
 import { saveEmployeeData, resolveEmployeeId } from "../../services/employeeService.js";
 import { validateEmployeeAddBody, assertActiveCompany } from "../../utils/employeeAddValidation.js";
+import { resolveEmployeeEmailConflicts } from "../../utils/leftUserEmployeeIdentity.js";
 
 // Calculate age from date of birth
 const calculateAge = (dateOfBirth) => {
@@ -56,9 +57,12 @@ export const updateEmployee = async (req, res) => {
         const newEmail = validation.normalized.email;
         const currentBasic = await EmployeeBasic.findOne({ employeeId });
         if (newEmail && newEmail !== currentBasic?.email) {
-            const existingEmail = await EmployeeBasic.findOne({ email: newEmail });
-            if (existingEmail) {
-                return res.status(400).json({ message: "Email already exists" });
+            const emailConflict = await resolveEmployeeEmailConflicts({
+                email: newEmail,
+                excludeEmployeeId: employeeId,
+            });
+            if (emailConflict.conflict) {
+                return res.status(400).json({ message: emailConflict.message || "Email already exists" });
             }
         }
 

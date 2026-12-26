@@ -37,6 +37,7 @@ import { resolveSalarySlipApprovers } from './resolveSalarySlipApprovers.js';
 import { isSalarySlipCycle } from './salarySlipLeaveTicket.js';
 import { partialLeavePortion, punchAttendanceKind } from './partialLeaveWindow.js';
 import {
+    attendanceRegisteredFrom,
     keepAttendanceForProcessingStart,
     resolveSalaryProcessingStartDate,
 } from './leaveSalaryVisibility.js';
@@ -1071,10 +1072,13 @@ export async function buildSalarySlipPayload({
     const enrollment = await SalaryEnrollment.findOne({ employeeId: idPattern })
         .select('fromMonth salaryDate processDate')
         .lean();
-    const processingStart = resolveSalaryProcessingStartDate({
-        verpStartDate: profile?.verpStartDate,
-        enrollment,
-    });
+    const processingStart = attendanceRegisteredFrom(
+        resolveSalaryProcessingStartDate({
+            verpStartDate: profile?.verpStartDate,
+            enrollment,
+        }),
+        dateKeyOf(profile?.contractJoiningDate) || dateKeyOf(emp.dateOfJoining),
+    );
     for (const row of coveredAttendance) {
         const date = dateKeyOf(row.date);
         if (!isDateInSalaryMonth(date, ym) || countedDates.has(date)) continue;
@@ -1227,7 +1231,16 @@ export async function buildSalarySlipPayload({
     const lateInCount = pageDeductions.lateIn.count;
     const lateOutCount = pageDeductions.lateOut.count;
 
-    const earnings = structureEarnings(entry);
+    const notRegisteredDays =
+        processingStart && processingStart.startsWith(ym) && processingStart > `${ym}-01`
+            ? Math.max(0, Number(processingStart.slice(8, 10)) - 1)
+            : 0;
+    const payableShare = daysInMonth > 0 ? (daysInMonth - notRegisteredDays) / daysInMonth : 1;
+    const earnings = structureEarnings(entry).map((row) => (
+        notRegisteredDays > 0 && String(row?.basis || '') === 'Monthly'
+            ? { ...row, amount: money((Number(row.amount) || 0) * payableShare) }
+            : row
+    ));
     upsertEarning(
         earnings,
         'Overtime Hours',
@@ -2433,8 +2446,13 @@ function cardBenefitAmount(slip, summaryAmount, yearlyName, earningName) {
  */
 function salarySlipCardPay(slip) {
     const skipOvertime = Boolean(slip?.exclusions?.attendance);
-    const basicSalary = pay(cardMonthlyEarning(slip, 'Basic Salary'));
-    const contracted = CONTRACT_SALARY_NAMES.reduce(
+    const earningsAmount = (name) => pay(namedAmount(slip?.earnings, name));
+    const basicSalary = earningsAmount('Basic Salary') || pay(cardMonthlyEarning(slip, 'Basic Salary'));
+    const earningsContracted = CONTRACT_SALARY_NAMES.reduce(
+        (sum, name) => sum + earningsAmount(name),
+        0,
+    );
+    const contracted = earningsContracted || CONTRACT_SALARY_NAMES.reduce(
         (sum, name) => sum + pay(cardMonthlyEarning(slip, name)),
         0,
     );
@@ -2454,11 +2472,11 @@ function salarySlipCardPay(slip) {
         'Travel Allowance',
         'Ticket',
     ));
-    const monthlySalary = contracted || pay(slip?.summary?.monthlySalary);
+    const monthlySalary = pay(slip?.summary?.monthlySalary) || contracted;
     const extra = phone + otHours + otDays + reward + leave + ticket;
     const lossOfPay = salarySlipLossOfPay(slip);
     const buckets = salarySlipScheduleDeductions(slip);
-    const zohoSalary = monthlySalary + extra - lossOfPay;
+    const zohoSalary = contracted + extra - lossOfPay;
     const netSalaryPayable = Math.max(0, zohoSalary - buckets.total);
     return {
         basicSalary,

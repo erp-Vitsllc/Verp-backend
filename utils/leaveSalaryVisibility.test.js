@@ -10,8 +10,11 @@ import {
     formatProcessingMonthLabel,
     firstOfProcessingMonth,
     joiningMonthProcessingStart,
+    attendanceRegisteredFrom,
+    isNotRegisteredAttendanceDate,
     daysUntilProcessingStart,
     isAttendanceDateOpen,
+    isAttendanceCheckInOpen,
     isSalaryMonthOpen,
     processingMonthFromStart,
     processingStartFromEnrollment,
@@ -66,6 +69,17 @@ describe('leave salary visibility', () => {
         assert.equal(joiningMonthProcessingStart('2026-11-02', '2026-11-15'), '2026-11-15');
         assert.equal(joiningMonthProcessingStart('2026-12-01', '2026-11-01'), '2026-12-01');
         assert.equal(joiningMonthProcessingStart('2026-08-20', '2026-01-15'), '2026-08-01');
+        assert.equal(attendanceRegisteredFrom('2026-08-20', '2026-01-15'), '2026-08-20');
+        assert.equal(attendanceRegisteredFrom('2026-08-26', '2026-06-01'), '2026-08-26');
+        assert.equal(attendanceRegisteredFrom('2026-08-09', '2026-08-15'), '2026-08-15');
+        assert.equal(isNotRegisteredAttendanceDate('2026-08-25', '2026-08-26'), true);
+        assert.equal(isNotRegisteredAttendanceDate('2026-08-26', '2026-08-26'), false);
+        assert.equal(isNotRegisteredAttendanceDate('2026-07-31', '2026-08-26'), false);
+        assert.equal(joiningMonthProcessingStart('2026-02-11', '2026-02-11'), '2026-02-11');
+        assert.equal(isAttendanceCheckInOpen('2026-02-10', '2026-02-11'), false);
+        assert.equal(isAttendanceCheckInOpen('2026-02-11', '2026-02-11'), true);
+        assert.equal(isAttendanceCheckInOpen('2026-12-26', '2026-02-11'), true);
+        assert.equal(isAttendanceCheckInOpen('2026-03-01', joiningMonthProcessingStart('2026-02-11', '2026-02-11')), true);
         assert.equal(formatProcessingMonthLabel('2026-09'), 'September 2026');
         assert.equal(daysUntilProcessingStart('2026-09-02', '2026-10'), 29);
         assert.equal(daysUntilProcessingStart('2026-09-30', '2026-10-01'), 1);
@@ -86,7 +100,8 @@ describe('leave salary visibility', () => {
         assert.equal(isSalaryMonthOpen('2026-09', '2026-09'), true);
         assert.equal(isSalaryMonthOpen('2026-10', '2026-09'), true);
         assert.equal(isAttendanceDateOpen('2026-09-30', '2026-10-01'), false);
-        assert.equal(isAttendanceDateOpen('2026-10-01', '2026-10-15'), true);
+        assert.equal(isAttendanceDateOpen('2026-10-01', '2026-10-15'), false);
+        assert.equal(isAttendanceDateOpen('2026-10-15', '2026-10-15'), true);
         assert.equal(isAttendanceDateOpen('2026-10-01', '2026-10'), true);
         assert.equal(isAttendanceDateOpen('2026-09-10', ''), false);
     });
@@ -174,6 +189,7 @@ describe('leave salary visibility', () => {
         assert.equal(keepAttendanceForProcessingStart(auto, '2026-09-01'), false);
         assert.equal(keepAttendanceForProcessingStart({ ...auto, date: '2026-09-01' }, '2026-09-01'), true);
         assert.equal(keepAttendanceForProcessingStart(marked, '2026-09-01'), true);
+        assert.equal(keepAttendanceForProcessingStart(marked, '2026-08-26'), false);
         assert.equal(keepAttendanceForProcessingStart(auto, ''), true);
     });
 });

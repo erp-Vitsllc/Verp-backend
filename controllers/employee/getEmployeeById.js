@@ -16,6 +16,7 @@ import {
     redactEmployeePendingActivationForViewer,
 } from "../../utils/canViewerSeeEmployeePendingActivation.js";
 import { withdrawEmployeeActivationSubmissionIfQueueEmpty } from "../../utils/reconcileEmployeeActivationAfterEmptyQueue.js";
+import { deactivateLinkedUserForLeftEmployee } from "../../utils/applyEmployeeLeftUserStatus.js";
 
 /** Static Employee route segments that must never be treated as employee ids. */
 const RESERVED_EMPLOYEE_PATH_IDS = new Set([
@@ -193,8 +194,23 @@ export const getEmployeeById = async (req, res) => {
             }
         }
 
-        if (employeeProfileStatusNeedsRepair(employee) && employee._id) {
-            await EmployeeBasic.updateOne({ _id: employee._id }, { $set: { profileStatus: "active" } });
+        const leftUser = String(employee.status || "").trim() === "Left User";
+        if (leftUser && employee._id) {
+            if (employeeProfileStatusNeedsRepair(employee) || employee.enablePortalAccess !== false) {
+                await EmployeeBasic.updateOne(
+                    { _id: employee._id },
+                    { $set: { profileStatus: "inactive", enablePortalAccess: false } },
+                );
+                employee.enablePortalAccess = false;
+            }
+            if (employee.employeeId) {
+                await deactivateLinkedUserForLeftEmployee(employee.employeeId);
+            }
+        } else if (employeeProfileStatusNeedsRepair(employee) && employee._id) {
+            await EmployeeBasic.updateOne(
+                { _id: employee._id },
+                { $set: { profileStatus: "active" } },
+            );
         }
 
         const queueEmpty =

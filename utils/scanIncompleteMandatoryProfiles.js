@@ -61,6 +61,37 @@ function fileRef(url, hasData) {
     return undefined;
 }
 
+export const PROFILE_COMPLETION_EMPLOYEE_SELECT = {
+    employeeId: 1,
+    firstName: 1,
+    lastName: 1,
+    email: 1,
+    companyEmail: 1,
+    status: 1,
+    probationPeriod: 1,
+    profilePicture: 1,
+    workLocation: 1,
+    "documents.outsideUaeIdentity": 1,
+    "documents.type": 1,
+    "documents.documentName": 1,
+    "documents.issueDate": 1,
+    "documents.expiryDate": 1,
+    "documents.countryIssued": 1,
+    "documents.document.url": 1,
+    "documents.document.name": 1,
+    profileStatus: 1,
+    profileApprovalStatus: 1,
+    company: 1,
+    dateOfJoining: 1,
+    primaryReportee: 1,
+    department: 1,
+    designation: 1,
+    "signature.url": 1,
+    "signature.name": 1,
+    updatedAt: 1,
+    createdAt: 1,
+};
+
 function shapeForCompletion(emp, bags) {
     const id = emp.employeeId;
     const contact = pickRow(bags.contact, id);
@@ -176,51 +207,7 @@ function shapeForCompletion(emp, bags) {
     };
 }
 
-async function loadIncompleteProfiles() {
-    const employees = await EmployeeBasic.find({
-        profileStatus: { $in: ["active", "Active"] },
-        profileApprovalStatus: { $in: ["active", "Active"] },
-        status: { $ne: "Left User" },
-    })
-        .select({
-            employeeId: 1,
-            firstName: 1,
-            lastName: 1,
-            email: 1,
-            companyEmail: 1,
-            status: 1,
-            probationPeriod: 1,
-            profilePicture: 1,
-            workLocation: 1,
-            "documents.outsideUaeIdentity": 1,
-            "documents.type": 1,
-            "documents.documentName": 1,
-            "documents.issueDate": 1,
-            "documents.expiryDate": 1,
-            "documents.countryIssued": 1,
-            "documents.document.url": 1,
-            "documents.document.name": 1,
-            profileStatus: 1,
-            profileApprovalStatus: 1,
-            company: 1,
-            dateOfJoining: 1,
-            primaryReportee: 1,
-            department: 1,
-            designation: 1,
-            "signature.url": 1,
-            "signature.name": 1,
-            updatedAt: 1,
-            createdAt: 1,
-        })
-        .lean()
-        .maxTimeMS(QUERY_MS);
-
-    const live = employees.filter(
-        (emp) => isEmployeeProfileLiveActive(emp) && emp.employeeId && !isLeftUserStatus(emp.status),
-    );
-    const employeeIds = live.map((emp) => emp.employeeId);
-    if (employeeIds.length === 0) return [];
-
+async function loadCompletionBags(employeeIds) {
     const match = { employeeId: { $in: employeeIds } };
     const [
         contacts,
@@ -372,7 +359,7 @@ async function loadIncompleteProfiles() {
             .maxTimeMS(QUERY_MS),
     ]);
 
-    const bags = {
+    return {
         contact: indexByEmployeeId(contacts),
         personal: indexByEmployeeId(personals),
         passport: indexByEmployeeId(passports),
@@ -383,6 +370,43 @@ async function loadIncompleteProfiles() {
         bank: indexByEmployeeId(banks),
         emergency: indexByEmployeeId(emergencies),
     };
+}
+
+function completionKey(employeeId) {
+    return String(employeeId || "").trim().replace(/\s+/g, "").toUpperCase();
+}
+
+/** Profile completion percent for each employee, keyed by normalized employee id. */
+export async function profileCompletionPercentages(employees) {
+    const rows = (employees || []).filter((emp) => emp?.employeeId);
+    const percentages = new Map();
+    if (!rows.length) return percentages;
+    const bags = await loadCompletionBags(rows.map((emp) => emp.employeeId));
+    for (const emp of rows) {
+        const complete = shapeForCompletion(emp, bags);
+        const { percentage } = calculateProfileCompletionBackend(complete);
+        percentages.set(completionKey(emp.employeeId), Number(percentage) || 0);
+    }
+    return percentages;
+}
+
+async function loadIncompleteProfiles() {
+    const employees = await EmployeeBasic.find({
+        profileStatus: { $in: ["active", "Active"] },
+        profileApprovalStatus: { $in: ["active", "Active"] },
+        status: { $ne: "Left User" },
+    })
+        .select(PROFILE_COMPLETION_EMPLOYEE_SELECT)
+        .lean()
+        .maxTimeMS(QUERY_MS);
+
+    const live = employees.filter(
+        (emp) => isEmployeeProfileLiveActive(emp) && emp.employeeId && !isLeftUserStatus(emp.status),
+    );
+    const employeeIds = live.map((emp) => emp.employeeId);
+    if (employeeIds.length === 0) return [];
+
+    const bags = await loadCompletionBags(employeeIds);
 
     const items = [];
     for (const emp of live) {

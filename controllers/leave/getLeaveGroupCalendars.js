@@ -16,7 +16,7 @@ import AttendanceChangeRequest from '../../models/AttendanceChangeRequest.js';
 import { ATTENDANCE_CHANGE_OPEN_STAGES } from '../../utils/attendanceChangeApproval.js';
 import { collectPendingCalendarRequests } from '../../utils/groupCalendarRequests.js';
 import { resolveFlowchartHrEmployee } from '../../utils/resolveFlowchartHrEmployee.js';
-import { loadEnrolledLeaveVisibilityByMongoId } from '../../utils/leaveSalaryVisibility.js';
+import { loadAttendanceOpenStartByMongoId, loadEnrolledLeaveVisibilityByMongoId } from '../../utils/leaveSalaryVisibility.js';
 import { getScheduledEmailTimeZone, getZonedParts } from '../../utils/scheduleDailyAtMidnight.js';
 import {
     getOffWeekdayKeys,
@@ -144,6 +144,7 @@ export async function getLeaveGroupCalendars(req, res) {
 
         const activeEmployees = (rows || []).filter((emp) => !isCompanyShellEmployee(emp));
         const visibility = await loadEnrolledLeaveVisibilityByMongoId(activeEmployees);
+        const registeredFrom = await loadAttendanceOpenStartByMongoId(activeEmployees);
         const people = activeEmployees.filter((emp) => {
             if (!visibility.has(String(emp._id))) return false;
             return normalizeStaffType(emp.staffType) === staffType;
@@ -293,7 +294,7 @@ export async function getLeaveGroupCalendars(req, res) {
         const employees = people
             .map((emp) => {
                 const id = String(emp._id);
-                const visibleFrom = laterDate(dateKeyOf(emp.dateOfJoining), visibility.get(id));
+                const visibleFrom = registeredFrom.get(id) || laterDate(dateKeyOf(emp.dateOfJoining), visibility.get(id));
                 const rows = displayRowsForEmployee(
                     coveredByEmployee.get(id) || [],
                     emp,

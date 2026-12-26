@@ -28,6 +28,8 @@ import { syncPendingHrSalarySlotBells, syncSalaryMonthRoleBells } from '../../ut
 import { isPendingEnrollmentReminder, syncPendingSalaryEnrollmentTasks } from '../../utils/syncPendingSalaryEnrollmentTasks.js';
 import { omitEnrollmentTaskDuplicates } from '../../utils/pendingEnrollmentReminder.js';
 import { listDeletedNoticeKeys, noticeKeysForRecord, salaryEnrollmentEmployeeKey } from '../../utils/deletedTaskNotice.js';
+import { eligibleSalaryEnrollmentKeys } from '../../utils/salaryEnrollmentEligibility.js';
+import { PROFILE_COMPLETION_EMPLOYEE_SELECT } from '../../utils/scanIncompleteMandatoryProfiles.js';
 import { viewerIsSalaryFlowchartHr } from '../../utils/viewerIsSalaryFlowchartHr.js';
 
 function isSalarySlotNotice(row) {
@@ -78,7 +80,10 @@ async function buildPendingEnrollmentInboxItems(excludeEmployeeKeys = new Set())
             status: { $ne: 'Left User' },
             ...REAL_EMPLOYEE_MONGO_FILTER,
         })
-            .select('employeeId firstName lastName status profileStatus createdAt')
+            .select({
+                ...PROFILE_COMPLETION_EMPLOYEE_SELECT,
+                createdAt: 1,
+            })
             .lean()
             .maxTimeMS(12000),
         SalaryEnrollment.find({}).select('employeeId').lean().maxTimeMS(8000),
@@ -89,6 +94,7 @@ async function buildPendingEnrollmentInboxItems(excludeEmployeeKeys = new Set())
     ]);
 
     const deletedKeys = new Set(await listDeletedNoticeKeys());
+    const eligibleKeys = await eligibleSalaryEnrollmentKeys(employeeRows);
     const enrolledKeys = new Set();
     for (const row of enrollmentDocs || []) {
         const key = employeeCodeKey(row.employeeId);
@@ -106,11 +112,9 @@ async function buildPendingEnrollmentInboxItems(excludeEmployeeKeys = new Set())
             continue;
         }
         if (String(emp.status || '') === 'Left User') continue;
-        const profile = String(emp.profileStatus || '').trim().toLowerCase();
-        if (profile && profile !== 'active') continue;
         const employeeId = String(emp.employeeId).trim();
         const key = employeeCodeKey(employeeId);
-        if (!key || enrolledKeys.has(key) || excludeEmployeeKeys.has(key)) {
+        if (!key || enrolledKeys.has(key) || excludeEmployeeKeys.has(key) || !eligibleKeys.has(key)) {
             continue;
         }
         if (deletedKeys.has(salaryEnrollmentEmployeeKey(employeeId))) continue;

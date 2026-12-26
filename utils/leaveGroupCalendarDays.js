@@ -1,4 +1,5 @@
 import { punchTimeSet } from './attendanceDayLookup.js';
+import { isNotRegisteredAttendanceDate } from './leaveSalaryVisibility.js';
 
 /**
  * Status shown on a group calendar day.
@@ -38,14 +39,14 @@ export function calendarCellTag(row) {
     return '';
 }
 
-/** OT or COMPOFF per date. Days before the employee is on the books are left out. */
+/** OT or COMPOFF per date. Not-registered days in the start month are left out. */
 export function calendarTagsForEmployee(rows, { visibleFrom = '' } = {}) {
     const start = String(visibleFrom || '').trim();
     const tags = {};
     for (const row of rows || []) {
         const date = String(row?.date || '').trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-        if (start && date < start) continue;
+        if (isNotRegisteredAttendanceDate(date, start)) continue;
         const tag = calendarCellTag(row);
         if (tag) tags[date] = tag;
         else delete tags[date];
@@ -53,14 +54,17 @@ export function calendarTagsForEmployee(rows, { visibleFrom = '' } = {}) {
     return tags;
 }
 
-/** One status per date. Days before the employee is on the books are left out. */
+/** One status per date. Start-month days before attendance opens are Not Registered. */
 export function calendarDaysForEmployee(rows, { todayKey = '', visibleFrom = '' } = {}) {
     const start = String(visibleFrom || '').trim();
     const days = {};
     for (const row of rows || []) {
         const date = String(row?.date || '').trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-        if (start && date < start) continue;
+        if (isNotRegisteredAttendanceDate(date, start)) {
+            days[date] = 'not_registered';
+            continue;
+        }
         const statusKey = calendarStatusKey(row, todayKey);
         if (!statusKey) continue;
         days[date] = statusKey;

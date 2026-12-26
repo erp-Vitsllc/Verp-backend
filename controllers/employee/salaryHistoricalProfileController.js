@@ -85,6 +85,11 @@ import {
     resolveExistingSalaryEnrollmentFromMonth,
     resolveNewSalaryEnrollmentFromMonth,
 } from '../../utils/salaryEnrollmentStartMonth.js';
+import {
+    assertCanOpenSalaryEnrollment,
+    assertSalaryEnrollmentProfileReady,
+    employeeAlreadySalaryEnrolled,
+} from '../../utils/salaryEnrollmentEligibility.js';
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const LEAVE_TYPES = new Set(['sick', 'authorized', 'unauthorized', 'annual', 'holiday']);
@@ -1384,6 +1389,7 @@ export async function getSalaryHistoricalProfile(req, res) {
     try {
         const employeeId = String(req.params?.employeeId || '').trim();
         if (!employeeId) return res.status(400).json({ message: 'Employee is required.' });
+        await assertCanOpenSalaryEnrollment(employeeId);
         const payload = await buildPayload(req, employeeId, {
             contractJoiningDate: req.query?.contractJoiningDate,
             verpStartDate: req.query?.verpStartDate,
@@ -1401,6 +1407,7 @@ export async function saveSalaryHistoricalProfile(req, res) {
     try {
         const employeeId = String(req.params?.employeeId || '').trim();
         if (!employeeId) return res.status(400).json({ message: 'Employee is required.' });
+        await assertCanOpenSalaryEnrollment(employeeId);
         const who = actor(req);
         const existing = await SalaryHistoricalProfile.findOne({ employeeId }).lean();
         const workflowStatus = mapWorkflow(existing);
@@ -1449,6 +1456,7 @@ export async function verifySalaryHistoricalProfile(req, res) {
         if (!(await userCanEdit(req))) {
             return res.status(403).json({ message: MESSAGES.joiningDateHrOnly.replace('modify the contract joining date', 'verify historical data') });
         }
+        await assertCanOpenSalaryEnrollment(employeeId);
         const who = actor(req);
         await upsertFromBody(req, employeeId);
         const preview = await buildPayload(req, employeeId, { skipImport: true, ...req.body });
@@ -1917,6 +1925,9 @@ export async function createSalaryHistoricalProfile(req, res) {
         if (String(employee.status || '') === 'Left User') {
             return res.status(400).json({ message: 'Left users cannot be enrolled to salary.' });
         }
+        if (!(await employeeAlreadySalaryEnrolled(employeeId))) {
+            await assertSalaryEnrollmentProfileReady(employeeId);
+        }
 
         req.body = req.body || {};
         const who = actor(req);
@@ -2026,6 +2037,9 @@ export async function approveSalaryHistoricalProfile(req, res) {
         const employee = await loadEmployee(employeeId);
         if (!employee || isCompanyShellEmployee(employee)) {
             return res.status(404).json({ message: 'Employee not found.' });
+        }
+        if (!(await employeeAlreadySalaryEnrolled(employeeId))) {
+            await assertSalaryEnrollmentProfileReady(employeeId);
         }
 
         const existing = await SalaryHistoricalProfile.findOne({ employeeId }).lean();

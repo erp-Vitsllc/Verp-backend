@@ -11,6 +11,7 @@ import {
 import { recordActivityAsync } from "../../utils/activityLog.js";
 import { assertRegisteredWhatsAppNumber } from "../../services/whatsappService.js";
 import { findActiveUserByEmail } from "../../utils/deactivatedUserIdentity.js";
+import { resolveEmployeeEmailConflicts } from "../../utils/leftUserEmployeeIdentity.js";
 
 // Calculate age from date of birth
 const calculateAge = (dateOfBirth) => {
@@ -132,11 +133,11 @@ export const addEmployee = async (req, res) => {
             return res.status(400).json({ message: "Employee ID already exists" });
         }
 
-        // Check if email already exists (using sanitized email)
+        // Left User profiles keep their records, but their email can be reused.
         if (cleanedEmail) {
-            const existingEmail = await EmployeeBasic.findOne({ email: cleanedEmail });
-            if (existingEmail) {
-                return res.status(400).json({ message: "Email already exists" });
+            const emailConflict = await resolveEmployeeEmailConflicts({ email: cleanedEmail });
+            if (emailConflict.conflict) {
+                return res.status(400).json({ message: emailConflict.message || "Email already exists" });
             }
         }
 

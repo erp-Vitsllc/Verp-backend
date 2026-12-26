@@ -15,6 +15,7 @@ test('current month counts from the 1st through yesterday', () => {
 
 test('joining month starts on the later joining or processing day', () => {
     assert.equal(countStartForMonth('2026-09', '2026-09-15', '2026-09-15'), '2026-09-15');
+    assert.equal(countStartForMonth('2026-08', '2026-06-01', '2026-08-26'), '2026-08-26');
     assert.equal(elapsedMonthDays('2026-09-15', '2026-09-30'), 16);
 });
 

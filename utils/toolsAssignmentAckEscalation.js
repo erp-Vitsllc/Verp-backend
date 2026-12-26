@@ -67,24 +67,49 @@ export function captureToolsAssignmentPrior(item) {
     };
 }
 
-export function buildToolsAssignmentAckRecord(prior, requestedAt = new Date()) {
+export function buildToolsAssignmentAckRecord(prior, requestedAt = new Date(), meta = {}) {
     return {
         requestedAt,
         escalationActive: false,
         escalationNotifiedAt: null,
         prior: prior || null,
+        requestedBy: meta.requestedBy || null,
+        requestedByRole: meta.requestedByRole || null,
     };
 }
 
-export function attachToolsAssignmentAck(item, prior, requestedAt = new Date()) {
+export function attachToolsAssignmentAck(item, prior, requestedAt = new Date(), meta = {}) {
     if (!item) return;
     const existing =
         item.pendingActionDetails && typeof item.pendingActionDetails === 'object'
             ? { ...item.pendingActionDetails }
             : {};
-    existing.toolsAssignmentAck = buildToolsAssignmentAckRecord(prior, requestedAt);
+    existing.toolsAssignmentAck = buildToolsAssignmentAckRecord(prior, requestedAt, meta);
     item.pendingActionDetails = existing;
     item.markModified?.('pendingActionDetails');
+}
+
+export function isOwnerRequestedToolsAssignment(item) {
+    const ack = item?.pendingActionDetails?.toolsAssignmentAck;
+    if (ack?.requestedByRole === 'owner') return true;
+    if (ack?.requestedByRole === 'controller') return false;
+    const requestedBy = String(refId(ack?.requestedBy) || refId(item?.assignedBy) || '');
+    const priorOwner = String(refId(ack?.prior?.assignedTo) || '');
+    return !!requestedBy && !!priorOwner && requestedBy === priorOwner;
+}
+
+export function restoreToolsAssignmentPrior(item) {
+    if (!item) return false;
+    const prior = item.pendingActionDetails?.toolsAssignmentAck?.prior;
+    if (!prior?.assignedTo && !prior?.status) return false;
+    applyPrior(item, prior);
+    clearAckMeta(item);
+    return true;
+}
+
+export function restoreOwnerRequestedToolsAssignment(item) {
+    if (!isOwnerRequestedToolsAssignment(item)) return false;
+    return restoreToolsAssignmentPrior(item);
 }
 
 function isToolsEmployeeAckPending(item) {
@@ -298,6 +323,19 @@ function clearAckMeta(item) {
     item.markModified('pendingActionDetails');
 }
 
+async function completedHandoverAttachments(rows) {
+    try {
+        const { buildCompletedToolsHandoverAttachments } = await import('./buildCompletedToolsHandoverAttachments.js');
+        return await buildCompletedToolsHandoverAttachments(
+            rows.map((row) => row?._id).filter(Boolean),
+            rows.length > 1 ? 'tools-handover-bulk' : `tools-handover-${rows[0]?.assetId || 'asset'}`,
+        );
+    } catch (error) {
+        console.error('[ToolsAckEscalation] Handover PDF failed:', error?.message || error);
+        return [];
+    }
+}
+
 export async function notifyForceAssignedEmployee(asset, { auto = false, assets = null } = {}) {
     const rows = Array.isArray(assets) && assets.length ? assets : [asset].filter(Boolean);
     const assignee = rows[0]?.assignedTo || asset?.assignedTo;
@@ -309,6 +347,7 @@ export async function notifyForceAssignedEmployee(asset, { auto = false, assets 
         ? `${TOOLS_ACK_AUTO_ASSIGN_MESSAGE}${assetLabels.length ? ` ${assetLabels.join(', ')}.` : ''}`
         : `${assetName} is assigned to you forcefully, for further details contact asset controller`;
     const action = auto ? 'Auto Assign' : 'Force Assign';
+    const attachments = await completedHandoverAttachments(rows);
     const companyEmail = String(assignee?.companyEmail || '').trim();
     if (companyEmail) {
         const transport = mailer();
@@ -328,8 +367,23 @@ export async function notifyForceAssignedEmployee(asset, { auto = false, assets 
             performedBy: { name: auto ? 'System' : 'Asset Controller' },
             remarks: text,
             to: [assignee],
+            attachments,
         });
         return { channel: 'email', sent: result?.sent !== false, reason: result?.reason || '' };
+    }
+
+    if (attachments[0]?.content) {
+        try {
+            const { sendToolsHandoverReportWhatsApp } = await import('./sendToolsAssetWhatsAppReport.js');
+            await sendToolsHandoverReportWhatsApp({
+                employee: assignee,
+                pdfBuffer: attachments[0].content,
+                filename: attachments[0].filename || 'tools-handover.pdf',
+                caption: `Tools handover report — ${assetLabels.join(', ') || assetName}`,
+            });
+        } catch (error) {
+            console.error('[ToolsAckEscalation] Force-assign WhatsApp PDF failed:', error?.message || error);
+        }
     }
 
     const contact = assignee?.employeeId
@@ -444,14 +498,20 @@ function applyPrior(item, prior) {
     item.negotiationHistory = [];
 }
 
-export async function revertPendingToolsAssignment({ assetId, actorEmployeeId }) {
+export async function revertPendingToolsAssignment({
+    assetId,
+    actorEmployeeId,
+    autoTimeout = false,
+} = {}) {
     const item = await AssetItem.findById(assetId).populate('typeId', 'name');
     if (!item) return { status: 404, message: 'Asset not found' };
 
     const gate = await assertEscalationReady(item);
     if (!gate.ok) return { status: 400, message: gate.message };
 
-    let prior = item.pendingActionDetails?.toolsAssignmentAck?.prior || null;
+    const ack = item.pendingActionDetails?.toolsAssignmentAck || null;
+    const ownerRequested = isOwnerRequestedToolsAssignment(item);
+    let prior = ack?.prior || null;
     if (!prior?.status && !prior?.assignedTo) {
         prior = (await inferPriorFromHistory(item)) || {
             status: 'Unassigned',
@@ -464,13 +524,18 @@ export async function revertPendingToolsAssignment({ assetId, actorEmployeeId })
     clearAckMeta(item);
     await item.save();
 
+    const returnedToOwner = ownerRequested && !!refId(item.assignedTo);
     await AssetHistory.create({
         assetId: item._id,
         action: 'Update',
         assignedTo: refId(item.assignedTo) || undefined,
         assignedToType: item.assignedToType || undefined,
         performedBy: actorEmployeeId || undefined,
-        comments: `Assignment returned to the previous status (${item.status}) by the asset controller.`,
+        comments: autoTimeout
+            ? returnedToOwner
+                ? 'Assignment returned to the requesting owner after 24 hours without acceptance.'
+                : `Assignment returned to the previous status (${item.status}) after 24 hours without acceptance.`
+            : `Assignment returned to the previous status (${item.status}) by the asset controller.`,
         date: new Date(),
     });
 
@@ -479,6 +544,8 @@ export async function revertPendingToolsAssignment({ assetId, actorEmployeeId })
 
     try {
         const { notifyToolsAssetAction, buildToolsTransactionId } = await import('./toolsAssetNotification.js');
+        const ownerId = refId(item.assignedTo) || refId(ack?.requestedBy) || refId(prior?.assignedTo);
+        const notifyOwnerOnly = autoTimeout && returnedToOwner && ownerId;
         await notifyToolsAssetAction({
             transactionId: buildToolsTransactionId({
                 action: 'Assignment Returned',
@@ -489,8 +556,13 @@ export async function revertPendingToolsAssignment({ assetId, actorEmployeeId })
             action: 'Assignment Returned',
             status: item.status || 'Returned',
             assets: [item],
-            performedBy: { name: 'Asset Controller' },
-            remarks: `Assignment returned to ${item.status}.`,
+            performedBy: { name: autoTimeout ? 'System' : 'Asset Controller' },
+            remarks: autoTimeout
+                ? returnedToOwner
+                    ? 'The employee did not accept within 24 hours. The asset was returned to you.'
+                    : `Assignment returned to ${item.status} after 24 hours without acceptance.`
+                : `Assignment returned to ${item.status}.`,
+            ...(notifyOwnerOnly ? { to: [ownerId], cc: [ownerId] } : {}),
         });
     } catch (error) {
         console.error('[ToolsAckEscalation] Return notice failed:', error?.message || error);
@@ -499,10 +571,11 @@ export async function revertPendingToolsAssignment({ assetId, actorEmployeeId })
     return {
         status: 200,
         message: `Assignment returned to ${item.status}.`,
+        asset: item,
     };
 }
 
-async function ensureAckRecord(item, requestedAt) {
+export async function ensureAckRecord(item, requestedAt) {
     const existing = item.pendingActionDetails?.toolsAssignmentAck;
     if (existing?.requestedAt && existing?.prior) return;
     const prior = existing?.prior || (await inferPriorFromHistory(item));
@@ -615,6 +688,15 @@ export async function processToolsAssignmentAckEscalation() {
             if (!isToolsEmployeeAckPending(item)) continue;
             const requestedAt = await resolveRequestedAt(item);
             if (requestedAt && isToolsAckAutoAssignDue(requestedAt)) {
+                await ensureAckRecord(item, requestedAt);
+                await item.save();
+                if (isOwnerRequestedToolsAssignment(item)) {
+                    await revertPendingToolsAssignment({
+                        assetId: item._id,
+                        autoTimeout: true,
+                    });
+                    continue;
+                }
                 const result = await forceAssignPendingToolsAsset({
                     assetId: item._id,
                     auto: true,

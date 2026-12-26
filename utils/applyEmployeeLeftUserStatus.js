@@ -1,6 +1,5 @@
 import User from "../models/User.js";
 import RefreshToken from "../models/RefreshToken.js";
-import { resolveEmployeeProfileStatusWrite } from "./employeeProfileStatusLock.js";
 import { archiveEmployeeProfileForLeftUserReturn } from "./archiveEmployeeProfileForLeftUserReturn.js";
 
 export const LEFT_USER_STATUS = "Left User";
@@ -42,27 +41,36 @@ const LEFT_USER_PENDING_NOTIFICATION_TYPES = [
     "Group Fine Request",
 ];
 
-/** Apply Left User work status and disable portal access. */
+/** Deactivate the linked ERP user so Left User cannot sign in and the email can be reused. */
+export async function deactivateLinkedUserForLeftEmployee(employeeId) {
+    const linkedUser = await User.findOne({ employeeId }).select(
+        "_id status enablePortalAccess mobileSessionVersion",
+    );
+    if (!linkedUser) return null;
+
+    const alreadyInactive = String(linkedUser.status || "") === "Inactive";
+    if (alreadyInactive && linkedUser.enablePortalAccess === false) return linkedUser;
+
+    linkedUser.status = "Inactive";
+    linkedUser.enablePortalAccess = false;
+    if (!alreadyInactive) {
+        linkedUser.mobileSessionVersion = (Number(linkedUser.mobileSessionVersion) || 0) + 1;
+    }
+    await linkedUser.save();
+    await RefreshToken.deleteMany({ userId: linkedUser._id });
+    return linkedUser;
+}
+
+/** Apply Left User work status, mark the profile inactive, and deactivate the linked user. */
 export async function applyEmployeeLeftUserStatus(employeeDoc) {
     if (!employeeDoc?.employeeId) return;
 
     employeeDoc.status = LEFT_USER_STATUS;
     employeeDoc.enablePortalAccess = false;
-    employeeDoc.profileStatus = resolveEmployeeProfileStatusWrite(
-        employeeDoc,
-        employeeDoc.profileStatus || "inactive",
-    );
+    employeeDoc.profileStatus = "inactive";
     await employeeDoc.save();
 
-    const linkedUser = await User.findOne({ employeeId: employeeDoc.employeeId }).select(
-        "_id enablePortalAccess mobileSessionVersion",
-    );
-    if (linkedUser) {
-        linkedUser.enablePortalAccess = false;
-        linkedUser.mobileSessionVersion = (Number(linkedUser.mobileSessionVersion) || 0) + 1;
-        await linkedUser.save();
-        await RefreshToken.deleteMany({ userId: linkedUser._id });
-    }
+    await deactivateLinkedUserForLeftEmployee(employeeDoc.employeeId);
 
     const DashboardAction = (await import("../models/DashboardAction.js")).default;
     const { clearIncompleteMandatoryProfileCache } = await import("./scanIncompleteMandatoryProfiles.js");

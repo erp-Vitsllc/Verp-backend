@@ -170,5 +170,14 @@ describe('leave page salary deductions', () => {
             }),
             { from: '2026-10-01', to: '2026-10-31' },
         );
+        assert.deepEqual(
+            leaveDeductionCountWindow({
+                monthKey: '2026-08',
+                joinKey: '2026-06-01',
+                processingStart: '2026-08-26',
+                todayKey: '2026-12-26',
+            }),
+            { from: '2026-08-26', to: '2026-08-31' },
+        );
     });
 });

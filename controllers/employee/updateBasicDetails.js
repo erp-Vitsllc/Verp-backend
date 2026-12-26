@@ -33,6 +33,7 @@ import { salaryMonthKeyFromDate } from "../../utils/salaryHistoryDateUtils.js";
 import { validateEmployeeBankPayload } from "../../utils/employeeBankValidation.js";
 import { validateEmployeeAddressPayload } from "../../utils/employeeAddressValidation.js";
 import { denyCoreEmployeeProfileDelete } from "../../utils/employeeCardDeleteAccess.js";
+import { resolveEmployeeEmailConflicts } from "../../utils/leftUserEmployeeIdentity.js";
 import {
     assertLoginThroughCompanyEmail,
     assertLoginThroughWhatsApp,
@@ -268,13 +269,11 @@ export const updateBasicDetails = async (req, res) => {
             }
 
             if (normalizedBasic.email) {
-                const duplicateEmail = await EmployeeBasic.findOne({
+                const emailConflict = await resolveEmployeeEmailConflicts({
                     email: normalizedBasic.email,
-                    employeeId: { $ne: employeeId },
-                })
-                    .select("employeeId")
-                    .lean();
-                if (duplicateEmail) {
+                    excludeEmployeeId: employeeId,
+                });
+                if (emailConflict.conflict) {
                     return res.status(400).json({ message: "Email must be unique" });
                 }
             }

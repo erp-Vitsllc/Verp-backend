@@ -4,7 +4,7 @@ const FINE_PDF_FIELDS =
     'fineId fineType category description assetId assetObjectId assetPurchaseDate assetDepreciationAmount ' +
     'assetPurchaseCost fineAmount totalFineAmount serviceCharge employeeAmount companyAmount responsibleFor ' +
     'payableDuration monthStart originalMonthStart sourceOfIncome awardedDate createdAt assignedEmployees ' +
-    'hrApprovedBy accountsApprovedBy managerApprovedBy approvedBy';
+    'hrApprovedBy accountsApprovedBy managerApprovedBy approvedBy approvedDate createdAt';
 
 function fineBaseId(fineId) {
     if (!fineId || typeof fineId !== 'string') return '';

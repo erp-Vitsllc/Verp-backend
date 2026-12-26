@@ -49,15 +49,20 @@ describe('calendarStatusKey', () => {
 });
 
 describe('calendarDaysForEmployee', () => {
-    it('drops days before the employee is visible and keeps the rest', () => {
+    it('marks start-month days before attendance opens as not registered', () => {
         const days = calendarDaysForEmployee(
             [
+                { date: '2026-09-28', statusKey: 'on_office', timeIn: '08:00', timeOut: '17:00' },
                 { date: '2026-10-01', statusKey: 'on_office', timeIn: '08:00', timeOut: '17:00' },
                 { date: '2026-10-05', statusKey: 'sick_leave' },
             ],
             { todayKey: '2026-10-12', visibleFrom: '2026-10-04' },
         );
-        assert.deepEqual(days, { '2026-10-05': 'sick_leave' });
+        assert.deepEqual(days, {
+            '2026-09-28': 'on_office',
+            '2026-10-01': 'not_registered',
+            '2026-10-05': 'sick_leave',
+        });
     });
 });
 
@@ -103,8 +108,16 @@ describe('calendarCellTag', () => {
 });
 
 describe('calendarTagsForEmployee', () => {
-    it('keeps OT and COMPOFF and drops days before the employee is visible', () => {
+    it('keeps OT and COMPOFF and drops not-registered start-month days', () => {
         const tags = calendarTagsForEmployee([
+            {
+                date: '2026-09-28',
+                statusKey: 'on_office',
+                flexibleOtStatus: 'approved',
+                flexibleOtApprovedHours: 3,
+                timeIn: '08:00',
+                timeOut: '18:00',
+            },
             {
                 date: '2026-10-01',
                 statusKey: 'on_office',
@@ -130,6 +143,7 @@ describe('calendarTagsForEmployee', () => {
             },
         ], { visibleFrom: '2026-10-04' });
         assert.deepEqual(tags, {
+            '2026-09-28': 'OT',
             '2026-10-09': 'OT',
             '2026-10-10': 'COMPOFF',
         });

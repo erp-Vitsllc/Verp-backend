@@ -46,6 +46,7 @@ async function validateCompanyEmailUnique(email, { skipEmployeeId = "" } = {}) {
     if (!email) return null;
     const existingEmp = await EmployeeBasic.findOne({
         employeeId: { $ne: skipEmployeeId },
+        status: { $ne: "Left User" },
         companyEmail: new RegExp(`^${email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
     }).select("employeeId").lean();
     if (existingEmp) return "Company email must be unique";
