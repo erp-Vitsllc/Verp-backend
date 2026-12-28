@@ -3,6 +3,7 @@ import EmployeeBasic from "../models/EmployeeBasic.js";
 import Group from "../models/Group.js";
 import { HRM_MODULE } from "../constants/hrmModulePermissions.js";
 import { INVENTORY_MODULE } from "../constants/inventoryModulePermissions.js";
+import { TASK_MANAGER_MODULE } from "../constants/taskManagerModulePermissions.js";
 
 /**
  * Get user permissions
@@ -216,6 +217,7 @@ const MODULES_STRUCTURE = [
     { id: 'login', label: 'Login', parent: null },
     { id: 'dashboard', label: 'Dashboard', parent: null },
     HRM_MODULE,
+    TASK_MANAGER_MODULE,
     INVENTORY_MODULE,
     { id: 'crm', label: 'CRM', parent: null },
     { id: 'purchases', label: 'Purchases', parent: null },

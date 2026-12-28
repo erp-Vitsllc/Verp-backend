@@ -1730,6 +1730,10 @@ export async function viewerMaySeeAllNotifications(req) {
     if (record?.isAdministrator || record?.isAdmin) return true;
 
     const allowed = (entry) => entry?.isView === true || entry?.isActive === true;
+    if (allowed(permissions.task_manager)) return true;
+    if (Object.keys(permissions).some((key) => key.startsWith("task_manager_") && allowed(permissions[key]))) {
+        return true;
+    }
     if (allowed(permissions.hrm)) return true;
     return Object.keys(permissions).some((key) => key.startsWith("hrm_") && allowed(permissions[key]));
 }
