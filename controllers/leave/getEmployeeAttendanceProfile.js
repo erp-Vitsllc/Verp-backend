@@ -669,6 +669,7 @@ function pickSalary(salaryDoc) {
         other,
         monthlySalary: roundMoney(monthly),
         totalSalary: roundMoney(Number(salaryDoc?.totalSalary) || monthly),
+        monthlySalaryAed: roundMoney(Number(salaryDoc?.monthlySalaryAed) || 0),
     };
 }
 

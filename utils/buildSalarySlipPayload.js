@@ -147,7 +147,12 @@ function amountInAed(amount, perAed) {
 
 function convertSalaryEntryToAed(entry, perAed) {
     if (!entry) return entry;
-    const scale = (value) => amountInAed(value, perAed);
+    const storedAed = money(entry.monthlySalaryAed);
+    const localTotal = money(entry.totalSalary) || money(entry.monthlySalary);
+    const useStoredAed = storedAed > 0 && localTotal > 0;
+    const scale = useStoredAed
+        ? (value) => money((money(value) * storedAed) / localTotal)
+        : (value) => amountInAed(value, perAed);
     const extras = Array.isArray(entry.additionalAllowances)
         ? entry.additionalAllowances.map((row) => ({ ...row, amount: scale(row?.amount) }))
         : entry.additionalAllowances;
@@ -158,8 +163,9 @@ function convertSalaryEntryToAed(entry, perAed) {
         otherAllowance: scale(entry.otherAllowance),
         vehicleAllowance: scale(entry.vehicleAllowance),
         fuelAllowance: scale(entry.fuelAllowance),
-        totalSalary: scale(entry.totalSalary),
-        monthlySalary: scale(entry.monthlySalary),
+        totalSalary: useStoredAed ? storedAed : scale(entry.totalSalary),
+        monthlySalary: useStoredAed ? storedAed : scale(entry.monthlySalary),
+        monthlySalaryAed: storedAed || (useStoredAed ? storedAed : scale(localTotal)),
         additionalAllowances: extras,
     };
 }
@@ -405,6 +411,7 @@ function resolvedSalaryEntry(salaryDoc, ym) {
         fuelAllowance: historyAmount(history.fuelAllowance),
         totalSalary,
         monthlySalary: totalSalary,
+        monthlySalaryAed: history.monthlySalaryAed || salaryDoc.monthlySalaryAed || 0,
         additionalAllowances: histExtras,
     };
 }

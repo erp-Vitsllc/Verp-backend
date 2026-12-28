@@ -2547,7 +2547,7 @@ async function calendarPayForEmployee(employee) {
     try {
         const [salaryDoc, leavePolicy] = await Promise.all([
             EmployeeSalary.findOne({ employeeId })
-                .select('basic basicSalary monthlySalary totalSalary salaryHistory')
+                .select('basic basicSalary monthlySalary monthlySalaryAed totalSalary salaryHistory')
                 .lean(),
             leavePolicyForEmployee(employee),
         ]);
@@ -2558,6 +2558,7 @@ async function calendarPayForEmployee(employee) {
                     basic: Number(salaryDoc.basic ?? salaryDoc.basicSalary) || 0,
                     monthlySalary: monthly,
                     totalSalary: Number(salaryDoc.totalSalary) || monthly,
+                    monthlySalaryAed: Number(salaryDoc.monthlySalaryAed) || 0,
                 }
                 : null,
             salaryHistory: calendarSalaryHistory(salaryDoc?.salaryHistory),

@@ -30,6 +30,8 @@ const salaryHistorySchema = new mongoose.Schema(
         zohoAccountName: { type: String, default: "", trim: true },
         additionalAllowances: [additionalAllowanceSchema], // Store all additional allowances
         totalSalary: { type: Number, default: 0 },
+        /** AED the user entered, or the AED converted from the work-country amount. */
+        monthlySalaryAed: { type: Number, default: 0 },
         attachment: {
             url: { type: String }, // Cloudinary URL (preferred)
             data: { type: String }, // Base64 data (legacy, for backward compatibility)
@@ -63,6 +65,7 @@ const employeeSalarySchema = new mongoose.Schema(
         workTimeZone: { type: String, default: 'Asia/Dubai', trim: true },
         monthlySalary: { type: Number, default: 0 },
         totalSalary: { type: Number, default: 0 }, // Total salary calculated and stored
+        monthlySalaryAed: { type: Number, default: 0 },
         basic: { type: Number, default: 0 },
         basicPercentage: { type: Number, default: 60 }, // auto calculation possible
         houseRentAllowance: { type: Number, default: 0 },

@@ -79,7 +79,7 @@ export const updateBasicDetails = async (req, res) => {
             EmployeeBank.findOne({ employeeId }).select("bankName accountName accountNumber ibanNumber swiftCode bankAttachment").lean(),
             EmployeeSalary.findOne({ employeeId })
                 .select(
-                    "offerLetter salaryHistory basic houseRentAllowance otherAllowance additionalAllowances monthlySalary totalSalary basicPercentage houseRentPercentage otherAllowancePercentage zohoAccountOrganizationId zohoAccountId zohoAccountName",
+                    "offerLetter salaryHistory basic houseRentAllowance otherAllowance additionalAllowances monthlySalary monthlySalaryAed totalSalary basicPercentage houseRentPercentage otherAllowancePercentage zohoAccountOrganizationId zohoAccountId zohoAccountName",
                 )
                 .lean(),
             EmployeeBasic.findOne({ employeeId }).select(employeeBasicSnapSelect).lean(),
@@ -137,6 +137,9 @@ export const updateBasicDetails = async (req, res) => {
             "houseRentAllowance",
             "otherAllowance",
             "additionalAllowances",
+            "monthlySalary",
+            "monthlySalaryAed",
+            "totalSalary",
             "salaryHistory",
             "offerLetter",
             "zohoAccountOrganizationId",
@@ -644,6 +647,7 @@ export const updateBasicDetails = async (req, res) => {
             "zohoAccountId",
             "zohoAccountName",
             "monthlySalary",
+            "monthlySalaryAed",
             "totalSalary",
             "basicPercentage",
             "houseRentPercentage",

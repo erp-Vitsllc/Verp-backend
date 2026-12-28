@@ -860,7 +860,7 @@ export async function buildPayload(req, employeeId, overlay = {}) {
         SalaryEnrollment.findOne({ employeeId }).lean(),
         listActiveWorkLocations(),
         EmployeeSalary.findOne({ employeeId }).select(
-            'basic basicSalary monthlySalary workLocation workingFromCountry workingFromCountryCode salaryCurrency workTimeZone salaryHistory.basic salaryHistory.fromDate salaryHistory.toDate salaryHistory.month',
+            'basic basicSalary monthlySalary monthlySalaryAed totalSalary workLocation workingFromCountry workingFromCountryCode salaryCurrency workTimeZone salaryHistory.basic salaryHistory.fromDate salaryHistory.toDate salaryHistory.month salaryHistory.monthlySalaryAed salaryHistory.totalSalary',
         ).lean(),
         PayrollSettings.findOne({ key: 'default' }).select('_id').lean(),
     ]);

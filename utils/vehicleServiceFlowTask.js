@@ -3,7 +3,7 @@ import DashboardAction from '../models/DashboardAction.js';
 import EmployeeBasic from '../models/EmployeeBasic.js';
 import TaskManagerTask from '../models/TaskManagerTask.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
-import { sendVehicleServiceWorkflowEmail, buildVehicleServiceStepMail, buildVehicleServiceHrApprovalMail, buildVehicleServiceHrRejectionMail, buildVehicleServiceAccountsRejectionMail, buildVehicleServiceHrResubmitMail, buildVehicleServiceAccountsApprovalMail, buildVehicleServiceAccountsResubmitMail, buildVehicleServiceScheduleMail, sendVehicleServiceCreatedAdminEmail } from './sendVehicleServiceWorkflowEmail.js';
+import { sendVehicleServiceWorkflowEmail, buildVehicleServiceStepMail, buildVehicleServiceHrApprovalMail, buildVehicleServiceHrRejectionMail, buildVehicleServiceAccountsRejectionMail, buildVehicleServiceHrResubmitMail, buildVehicleServiceAccountsApprovalMail, buildVehicleServiceAccountsResubmitMail, buildVehicleServicePaymentMail, buildVehicleServiceScheduleMail, sendVehicleServiceCreatedAdminEmail } from './sendVehicleServiceWorkflowEmail.js';
 import { buildEmailDedupeKey } from './emailDispatch.js';
 import { finishWorkflowTasksForActions, pushTaskHistory, createdHistoryEntry } from './employeeWorkflowTask.js';
 import {
@@ -827,6 +827,9 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
         && !holder.remark?.awaitingResend
         && !holder.remark?.accountsApprovalEmailAt
         && !sendAccountsResubmitMail;
+    const sendPaymentMail = holder.role === 'payment'
+        && !holder.remark?.awaitingResend
+        && !holder.remark?.paymentEmailAt;
     const sendScheduleMail = holder.role === 'schedule'
         && !holder.remark?.awaitingResend
         && accountsApprovedForSchedule(holder.remark)
@@ -869,7 +872,7 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
     const sendAccountsRejectionMail = holder.role === 'admin'
         && Boolean(holder.remark?.awaitingResend)
         && (rejectedFrom === 'accounts' || rejectedFrom === 'pending_accounts');
-    if (email && holder.role !== 'complete' && holder.role !== 'payment' && (assigneeChanged || !keep || sendHrApprovalMail || sendAccountsApprovalMail || sendScheduleMail || sendHrRejectionMail || sendAccountsRejectionMail || sendHrResubmitMail || sendAccountsResubmitMail)) {
+    if (email && holder.role !== 'complete' && (assigneeChanged || !keep || sendHrApprovalMail || sendAccountsApprovalMail || sendPaymentMail || sendScheduleMail || sendHrRejectionMail || sendAccountsRejectionMail || sendHrResubmitMail || sendAccountsResubmitMail)) {
         const linkPath = vehicleServiceDetailsPath(asset._id, service._id, holder.serviceType);
         const detailRows = serviceEmailRows(holder, service);
         const sendCreatedMail = holder.role === 'admin' && !holder.remark?.awaitingResend;
@@ -929,6 +932,14 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                           remark: holder.remark || {},
                           adminName: assigneeName,
                       })
+                    : sendPaymentMail || holder.role === 'payment'
+                      ? await buildVehicleServicePaymentMail({
+                          asset,
+                          service,
+                          remark: holder.remark || {},
+                          accountsName: assigneeName,
+                          requesterName,
+                      })
                     : sendScheduleMail
                       ? buildVehicleServiceScheduleMail({
                           asset,
@@ -974,6 +985,13 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                             String(service._id || ''),
                             String(holder.remark?.accountsResubmittedAt || ''),
                         ])
+                        : sendPaymentMail
+                        ? buildEmailDedupeKey([
+                            'VehicleServicePayment',
+                            String(asset._id || ''),
+                            String(service._id || ''),
+                            String(holder.remark?.vehicleServiceCompletedAt || holder.remark?.oilServiceEndedAt || ''),
+                        ])
                         : sendScheduleMail
                         ? buildEmailDedupeKey([
                             'VehicleServiceSchedule',
@@ -988,7 +1006,7 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                 })
                 : { sent: false, reason: 'build_failed' };
             const mailDelivered = Boolean(mailResult?.sent || mailResult?.reason === 'duplicate');
-            if (mailDelivered && (sendHrApprovalMail || sendHrResubmitMail || sendAccountsApprovalMail || sendAccountsResubmitMail || sendScheduleMail)) {
+            if (mailDelivered && (sendHrApprovalMail || sendHrResubmitMail || sendAccountsApprovalMail || sendAccountsResubmitMail || sendPaymentMail || sendScheduleMail)) {
                 const stored = parseRemark(service);
                 if (sendHrApprovalMail || sendHrResubmitMail) {
                     stored.hrApprovalEmailAt = stored.hrApprovalEmailAt || new Date().toISOString();
@@ -999,6 +1017,9 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                 }
                 if (sendAccountsApprovalMail) {
                     stored.accountsApprovalEmailAt = stored.accountsApprovalEmailAt || new Date().toISOString();
+                }
+                if (sendPaymentMail) {
+                    stored.paymentEmailAt = stored.paymentEmailAt || new Date().toISOString();
                 }
                 if (sendScheduleMail) {
                     stored.scheduleEmailAt = stored.scheduleEmailAt || new Date().toISOString();
@@ -1018,6 +1039,9 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                     }
                     if (sendAccountsApprovalMail) {
                         holder.remark.accountsApprovalEmailAt = stored.accountsApprovalEmailAt;
+                    }
+                    if (sendPaymentMail) {
+                        holder.remark.paymentEmailAt = stored.paymentEmailAt;
                     }
                     if (sendScheduleMail) {
                         holder.remark.scheduleEmailAt = stored.scheduleEmailAt;

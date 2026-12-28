@@ -526,6 +526,7 @@ const loadCompleteEmployee = async (id) => {
             ...(salary ? {
                 monthlySalary: salary.monthlySalary || 0,
                 totalSalary: salary.totalSalary || salary.monthlySalary || 0,
+                monthlySalaryAed: salary.monthlySalaryAed || 0,
                 basic: salary.basic || 0,
                 basicPercentage: salary.basicPercentage || 60,
                 houseRentAllowance: salary.houseRentAllowance || 0,
@@ -940,7 +941,7 @@ export const saveEmployeeData = async (employeeId, updatePayload) => {
         ];
 
         const salaryFields = [
-            'monthlySalary', 'basic', 'basicPercentage', 'houseRentAllowance',
+            'monthlySalary', 'monthlySalaryAed', 'basic', 'basicPercentage', 'houseRentAllowance',
             'houseRentPercentage', 'otherAllowance', 'otherAllowancePercentage',
             'additionalAllowances', 'salaryHistory', 'offerLetter',
             'zohoAccountOrganizationId', 'zohoAccountId', 'zohoAccountName',
@@ -1126,6 +1127,13 @@ export const saveEmployeeData = async (employeeId, updatePayload) => {
 
         await Promise.all(updatePromises);
 
+        if (
+            Object.keys(salaryUpdate).length > 0 &&
+            !Object.prototype.hasOwnProperty.call(salaryUpdate, 'salaryHistory')
+        ) {
+            await syncOpenSalaryHistoryFromTopLevel(employeeId);
+        }
+
         if (Object.prototype.hasOwnProperty.call(salaryUpdate, 'salaryHistory')) {
             await syncSalaryTopLevelFromHistory(employeeId);
         }
@@ -1177,6 +1185,42 @@ export const saveEmployeeData = async (employeeId, updatePayload) => {
 };
 
 /**
+ * Copy the live salary structure onto the open history row so payroll, profile,
+ * and attendance keep the amounts saved from Add / Edit Employee.
+ */
+export const syncOpenSalaryHistoryFromTopLevel = async (employeeId) => {
+    const salaryDoc = await EmployeeSalary.findOne({ employeeId });
+    if (!salaryDoc) return;
+
+    const history = Array.isArray(salaryDoc.salaryHistory) ? salaryDoc.salaryHistory : [];
+    if (history.length === 0) return;
+
+    const openIndex = history.findIndex((entry) => !entry?.toDate);
+    const index = openIndex >= 0 ? openIndex : 0;
+    const current = history[index];
+    const extras = Array.isArray(salaryDoc.additionalAllowances) ? salaryDoc.additionalAllowances : [];
+    const amountOf = (matcher) => {
+        const row = extras.find((item) => matcher(String(item?.type || '').toLowerCase()));
+        return parseFloat(row?.amount) || 0;
+    };
+
+    history[index] = {
+        ...(typeof current.toObject === 'function' ? current.toObject() : current),
+        basic: parseFloat(salaryDoc.basic) || 0,
+        houseRentAllowance: parseFloat(salaryDoc.houseRentAllowance) || 0,
+        otherAllowance: parseFloat(salaryDoc.otherAllowance) || 0,
+        vehicleAllowance: amountOf((type) => type.includes('vehicle')),
+        fuelAllowance: amountOf((type) => type.includes('fuel')),
+        additionalAllowances: extras,
+        totalSalary: parseFloat(salaryDoc.totalSalary) || parseFloat(salaryDoc.monthlySalary) || 0,
+        monthlySalaryAed: parseFloat(salaryDoc.monthlySalaryAed) || 0,
+    };
+    salaryDoc.salaryHistory = history;
+    salaryDoc.markModified('salaryHistory');
+    await salaryDoc.save();
+};
+
+/**
  * Keep EmployeeSalary top-level fields aligned with the active salary history entry.
  * Clears top-level salary when history is empty.
  */
@@ -1212,6 +1256,7 @@ export const syncSalaryTopLevelFromHistory = async (employeeId) => {
                         additionalAllowances: [],
                         monthlySalary: 0,
                         totalSalary: 0,
+                        monthlySalaryAed: 0,
                         offerLetter: null,
                     },
                 },
@@ -1266,6 +1311,7 @@ export const syncSalaryTopLevelFromHistory = async (employeeId) => {
         additionalAllowances,
         monthlySalary: totalSalary,
         totalSalary,
+        monthlySalaryAed: parseFloat(active.monthlySalaryAed) || 0,
         offerLetter: offerLetterFromHistory || salaryDoc.offerLetter || null,
     };
 

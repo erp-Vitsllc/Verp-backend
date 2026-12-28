@@ -74,6 +74,7 @@ export const addEmployee = async (req, res) => {
 
             // Salary Structure
             monthlySalary,
+            monthlySalaryAed,
             basic,
             basicPercentage,
             houseRentAllowance,
@@ -221,6 +222,7 @@ export const addEmployee = async (req, res) => {
             fuelAllowance: fuelAllowance,
             additionalAllowances: additionalAllowances || [],
             totalSalary: calculatedTotal,
+            monthlySalaryAed: parseFloat(monthlySalaryAed) || 0,
             // Add offer letter to history if it exists (handling both structure types)
             offerLetter: req.body.offerLetter ? {
                 url: req.body.offerLetter.url,
@@ -294,6 +296,7 @@ export const addEmployee = async (req, res) => {
                 ...workPay,
                 monthlySalary: calculatedTotal,
                 totalSalary: calculatedTotal,
+                monthlySalaryAed: parseFloat(monthlySalaryAed) || 0,
                 basic: basicAmount,
                 basicPercentage: basicPercentage || 60,
                 houseRentAllowance: hraAmount,
