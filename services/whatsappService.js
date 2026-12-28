@@ -89,6 +89,7 @@ function parseTemplateSpec(row) {
         body: bodyText,
         bodyParamCount: templateBodyParamCount(bodyText),
         urlButtonIndex,
+        urlButtonUrl: String(urlButton?.url || '').trim(),
         urlButtonDynamic: Boolean(urlButton && /\{\{\d+\}\}/.test(String(urlButton.url || ''))),
     };
 }
@@ -781,6 +782,9 @@ export async function sendDocumentTemplateMessage(
         bodyParams = [],
         languageCode = 'en',
         mimeType = 'application/pdf',
+        urlButtonSuffix = '',
+        urlButtonIndex = 0,
+        urlButtonDynamic = false,
     } = {},
     extras = {},
 ) {
@@ -839,6 +843,15 @@ export async function sendDocumentTemplateMessage(
                 })),
             });
         }
+        const buttonSuffix = String(urlButtonSuffix || '').trim();
+        if (urlButtonDynamic && buttonSuffix) {
+            components.push({
+                type: 'button',
+                sub_type: 'url',
+                index: String(urlButtonIndex ?? 0),
+                parameters: [{ type: 'text', text: templateParameterText(buttonSuffix) }],
+            });
+        }
         return sendTemplateMessage(to, name, languageCode, components, {
             ...extras,
             mediaFileName: safeName,
@@ -877,7 +890,12 @@ export async function sendTemplateMessage(to, templateName, languageCode, compon
         const { logOutboundWhatsAppMessage, templateMessagePreview } = await import(
             '../utils/whatsappMessageLog.js'
         );
-        const templateText = await fetchTemplateBodyText(name);
+        let templateText = '';
+        try {
+            templateText = await fetchTemplateBodyText(name);
+        } catch (error) {
+            console.warn('[WhatsApp] template preview for log failed:', error?.message || error);
+        }
         await logOutboundWhatsAppMessage({
             phone,
             body: extras.logBody != null

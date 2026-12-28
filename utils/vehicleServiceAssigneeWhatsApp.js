@@ -1,6 +1,9 @@
+import { PDFDocument } from 'pdf-lib';
 import EmployeeBasic from '../models/EmployeeBasic.js';
 import EmployeeContact from '../models/EmployeeContact.js';
 import { AUTOMATED_WHATSAPP, sendAutomatedWhatsApp } from './whatsappAutomation.js';
+import { bufferLooksLikePdf, loadWhatsAppTemplate } from '../services/whatsappService.js';
+import { downloadS3ObjectBytes } from './s3Upload.js';
 import { isValidWhatsAppPhone, normalizeWhatsAppPhone } from './normalizeWhatsAppPhone.js';
 import { serviceInitiatorName } from './vehicleServiceActors.js';
 import { requesterNameFromService } from './vehicleServiceNotificationCopy.js';
@@ -84,6 +87,137 @@ function serviceButtonSuffix(asset, service) {
     return String(path || '').replace(/^\/+/, '');
 }
 
+function scheduleLocationText(remark = {}) {
+    const location = String(remark.garageLocation || '').trim();
+    if (location && !/^https?:\/\//i.test(location)) return location;
+    const mapLink = String(remark.garageMapLink || '').trim();
+    if (mapLink && !/^https?:\/\//i.test(mapLink)) return mapLink;
+    return String(remark.garageName || '').trim();
+}
+
+function mapQueryFromLink(mapLink) {
+    const href = String(mapLink || '').trim();
+    if (!href) return '';
+    try {
+        const url = new URL(href);
+        return String(url.searchParams.get('query') || url.searchParams.get('q') || '').trim();
+    } catch {
+        return '';
+    }
+}
+
+/** Query text for the Open map button. Meta appends this to the approved Google Maps URL. */
+export function scheduledServiceMapQuery(remark = {}) {
+    return scheduleLocationText(remark) || mapQueryFromLink(remark.garageMapLink) || 'Dubai';
+}
+
+function vendorContactText(remark = {}) {
+    return [remark.garageContactPerson, remark.garageContact]
+        .map((value) => String(value || '').trim())
+        .filter(Boolean)
+        .join(' ');
+}
+
+function scheduleHasAttachment(remark = {}) {
+    return Boolean(String(remark.garageAttachmentUrl || remark.garageBillAttachmentUrl || '').trim());
+}
+
+/** New scheduled template: owner, plate, vehicle, then the garage details. */
+export function scheduledServiceWhatsAppParams({
+    employeeName,
+    plate,
+    vehicleName,
+    serviceType,
+    remark = {},
+} = {}) {
+    return [
+        employeeName,
+        plate,
+        vehicleName,
+        serviceType,
+        scheduleLocationText(remark) || '-',
+        String(remark.garageName || '').trim() || '-',
+        vendorContactText(remark) || '-',
+        scheduleHasAttachment(remark) ? 'Attached' : 'N/A',
+    ];
+}
+
+export function scheduledTemplateUsesNewDetails(spec) {
+    return Number(spec?.bodyParamCount || 0) >= 8;
+}
+
+function templateUsesMapButton(spec) {
+    return /google\.com\/maps/i.test(String(spec?.urlButtonUrl || ''));
+}
+
+function jpegOrPngKind(buffer) {
+    const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpg';
+    if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'png';
+    return '';
+}
+
+async function imageBufferToPdf(buffer, kind) {
+    const pdf = await PDFDocument.create();
+    const image = kind === 'png' ? await pdf.embedPng(buffer) : await pdf.embedJpg(buffer);
+    const page = pdf.addPage([image.width, image.height]);
+    page.drawImage(image, { x: 0, y: 0, width: image.width, height: image.height });
+    return Buffer.from(await pdf.save());
+}
+
+async function downloadScheduleAttachment(remark = {}) {
+    const key = String(remark.garageAttachmentUrl || remark.garageBillAttachmentUrl || '').trim();
+    if (!key) return null;
+    const filename = String(remark.garageAttachmentName || '').trim() || 'service-document.pdf';
+    try {
+        let buffer = null;
+        if (/^https?:\/\//i.test(key)) {
+            const response = await fetch(key);
+            if (response.ok) buffer = Buffer.from(await response.arrayBuffer());
+        } else {
+            buffer = await downloadS3ObjectBytes(key);
+        }
+        if (!buffer?.length) return null;
+        if (bufferLooksLikePdf(buffer)) {
+            const pdfName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`;
+            return { buffer, filename: pdfName, mimeType: 'application/pdf' };
+        }
+        const kind = jpegOrPngKind(buffer);
+        if (!kind) return null;
+        const pdfBuffer = await imageBufferToPdf(buffer, kind);
+        const pdfName = `${filename.replace(/\.[^.]+$/, '') || 'service-document'}.pdf`;
+        return { buffer: pdfBuffer, filename: pdfName, mimeType: 'application/pdf' };
+    } catch (error) {
+        console.error('[VehicleServiceWhatsApp] schedule attachment download failed:', error?.message || error);
+        return null;
+    }
+}
+
+async function scheduledSendShape(asset, service, remark, employeeName, vehicleName, plate, serviceType) {
+    const spec = await loadWhatsAppTemplate(AUTOMATED_WHATSAPP.serviceScheduled);
+    const fileSpec = await loadWhatsAppTemplate(AUTOMATED_WHATSAPP.serviceScheduledFile);
+    const useNewDetails = scheduledTemplateUsesNewDetails(spec) || scheduledTemplateUsesNewDetails(fileSpec);
+    const document = useNewDetails ? await downloadScheduleAttachment(remark) : null;
+    const fileTemplateReady = Boolean(fileSpec?.approved && fileSpec.headerFormat === 'DOCUMENT');
+    const mainTemplateNeedsFile = spec?.headerFormat === 'DOCUMENT';
+    const sendFile = Boolean(document && (fileTemplateReady || mainTemplateNeedsFile));
+    const sendSpec = sendFile && fileTemplateReady && !mainTemplateNeedsFile ? fileSpec : spec;
+    const newDetails = scheduledTemplateUsesNewDetails(sendSpec) || useNewDetails;
+    return {
+        bodyParams: newDetails
+            ? scheduledServiceWhatsAppParams({ employeeName, plate, vehicleName, serviceType, remark })
+            : [employeeName, vehicleName, plate, serviceType],
+        urlButtonSuffix: templateUsesMapButton(sendSpec)
+            ? encodeURIComponent(scheduledServiceMapQuery(remark))
+            : serviceButtonSuffix(asset, service),
+        document,
+        sendFile,
+        templateName: sendFile && fileTemplateReady && !mainTemplateNeedsFile
+            ? AUTOMATED_WHATSAPP.serviceScheduledFile
+            : AUTOMATED_WHATSAPP.serviceScheduled,
+    };
+}
+
 function isServiceReschedule(remark) {
     return Boolean(remark?.previousSchedule) || Boolean(String(remark?.whatsAppScheduleFingerprint || '').trim());
 }
@@ -118,23 +252,24 @@ function serviceTemplateName(kind) {
     return AUTOMATED_WHATSAPP.serviceScheduled;
 }
 
-async function deliver(kind, employee, phone, bodyParams, urlButtonSuffix = '') {
-    const templateName = serviceTemplateName(kind);
+async function deliver(kind, employee, phone, bodyParams, urlButtonSuffix = '', document = null, templateName = '') {
+    const name = String(templateName || serviceTemplateName(kind)).trim();
     try {
         const result = await sendAutomatedWhatsApp({
             phone,
-            templateName,
+            templateName: name,
             bodyParams,
+            document,
             urlButtonSuffix,
-            extras: { source: 'vehicle-service', kind, employeeId: employee?.employeeId || '' },
+            extras: { source: 'auto', kind, employeeId: employee?.employeeId || '' },
         });
         const ok = result?.success === true;
         console.log(
-            `[VehicleServiceWhatsApp] ${kind} ${ok ? 'sent' : 'failed'} ${employee?.employeeId || ''} template=${templateName} id=${result?.messageId || ''}`,
+            `[VehicleServiceWhatsApp] ${kind} ${ok ? 'sent' : 'failed'} ${employee?.employeeId || ''} template=${name} id=${result?.messageId || ''}`,
         );
         return {
             ok,
-            template: templateName,
+            template: name,
             messageId: result?.messageId || '',
             error: ok ? '' : (result?.error || 'not sent'),
             status: ok ? 'accepted' : 'failed',
@@ -164,7 +299,7 @@ export async function notifyAssignedVehicleServiceWhatsApp(asset, service, event
     const buttonSuffix = serviceButtonSuffix(asset, service);
     let changed = false;
 
-    const sendKind = async (kind, stampKey, missingKey, bodyParams) => {
+    const sendKind = async (kind, stampKey, missingKey, bodyParams, sendOptions = {}) => {
         if (remark[stampKey]) return;
         if (!employee || !phone) {
             if (remark[missingKey]) return;
@@ -183,7 +318,15 @@ export async function notifyAssignedVehicleServiceWhatsApp(asset, service, event
             changed = true;
             return;
         }
-        const result = await deliver(kind, employee, phone, bodyParams, buttonSuffix);
+        const result = await deliver(
+            kind,
+            employee,
+            phone,
+            bodyParams,
+            sendOptions.urlButtonSuffix ?? buttonSuffix,
+            sendOptions.document || null,
+            sendOptions.templateName || '',
+        );
         remember(remark, {
             kind,
             at: new Date().toISOString(),
@@ -214,6 +357,8 @@ export async function notifyAssignedVehicleServiceWhatsApp(asset, service, event
         remark.garageMapLink,
         remark.garageContactPerson,
         remark.garageContact,
+        remark.garageAttachmentUrl,
+        remark.garageBillAttachmentUrl,
     ].map((value) => String(value || '').trim()).join('|');
 
     if (event === 'scheduled') {
@@ -222,14 +367,27 @@ export async function notifyAssignedVehicleServiceWhatsApp(asset, service, event
             delete remark.whatsAppScheduleNotifiedAt;
         }
         const rescheduled = isServiceReschedule(remark);
-        await sendKind(
-            rescheduled ? 'rescheduled' : 'scheduled',
-            'whatsAppScheduleNotifiedAt',
-            'whatsAppScheduleMissingNumber',
-            rescheduled
-                ? [employeeName, vehicleName, plate]
-                : [employeeName, vehicleName, plate, serviceType],
-        );
+        if (rescheduled) {
+            await sendKind(
+                'rescheduled',
+                'whatsAppScheduleNotifiedAt',
+                'whatsAppScheduleMissingNumber',
+                [employeeName, vehicleName, plate],
+            );
+        } else {
+            const shape = await scheduledSendShape(asset, service, remark, employeeName, vehicleName, plate, serviceType);
+            await sendKind(
+                'scheduled',
+                'whatsAppScheduleNotifiedAt',
+                'whatsAppScheduleMissingNumber',
+                shape.bodyParams,
+                {
+                    urlButtonSuffix: shape.urlButtonSuffix,
+                    document: shape.sendFile ? shape.document : null,
+                    templateName: shape.templateName,
+                },
+            );
+        }
         if (remark.whatsAppScheduleNotifiedAt) remark.whatsAppScheduleFingerprint = fingerprint;
     }
     if (event === 'completed') {
@@ -267,6 +425,8 @@ export async function maybeNotifyVehicleServiceScheduledWhatsApp(asset, service)
         remark.garageMapLink,
         remark.garageContactPerson,
         remark.garageContact,
+        remark.garageAttachmentUrl,
+        remark.garageBillAttachmentUrl,
     ].map((value) => String(value || '').trim()).join('|');
     if (remark.whatsAppScheduleNotifiedAt && remark.whatsAppScheduleFingerprint === fingerprint) return;
     const finished = String(remark.vehicleServiceCompleted || '').toLowerCase() === 'live'

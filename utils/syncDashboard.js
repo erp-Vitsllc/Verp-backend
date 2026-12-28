@@ -146,6 +146,8 @@ async function followActivityAssignee(actionId, assignee, assigneeId, {
         return;
     }
     for (const task of tasks) {
+        const previousId = task.assignee || null;
+        const previousEmpId = String(task.assigneeEmpId || "").trim();
         const previousName = String(task.assigneeName || "").trim();
         const wasFinished = ["Completed", "Rejected"].includes(String(task.status || ""));
         const assigneeChanged = String(task.assignee || "") !== String(assigneeId);
@@ -154,11 +156,12 @@ async function followActivityAssignee(actionId, assignee, assigneeId, {
         if (name) task.assigneeName = name;
         task.status = "Pending";
         const close = task.closeRequest?.toObject ? task.closeRequest.toObject() : { ...(task.closeRequest || {}) };
+        const keptOriginal = Boolean(close.originalAssigneeId || String(close.originalAssigneeName || "").trim());
         task.closeRequest = {
             ...close,
-            originalAssigneeId: null,
-            originalAssigneeEmpId: "",
-            originalAssigneeName: "",
+            originalAssigneeId: keptOriginal ? close.originalAssigneeId : previousId,
+            originalAssigneeEmpId: keptOriginal ? (close.originalAssigneeEmpId || "") : previousEmpId,
+            originalAssigneeName: keptOriginal ? (close.originalAssigneeName || "") : previousName,
             reassignmentReleased: false,
             completionRequestedAt: null,
             completionConfirmedAt: null,
@@ -215,6 +218,9 @@ async function createWorkflowHandoffTask({
         assigneeName: nextName,
         completionDate: action.requestedDate || new Date(),
         requestedByName: action.requestedByName || previousName || nextName,
+        taskOwnerName: action.requestedByName || previousName || nextName,
+        originalAssigneeId: previousAssigneeId || assigneeId,
+        originalAssigneeName: previousName || nextName,
         status: "Pending",
         history,
     });

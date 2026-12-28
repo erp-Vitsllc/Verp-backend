@@ -23,6 +23,7 @@ export const AUTOMATED_WHATSAPP = Object.freeze({
     assetUnassigned: 'verp_asset_unassigned',
     salarySlip: 'verp_salary_slip',
     serviceScheduled: 'verp_service_scheduled',
+    serviceScheduledFile: 'verp_service_scheduled_file',
     serviceRescheduled: 'verp_service_rescheduled',
     serviceCompleted: 'verp_service_completed',
     serviceCancelled: 'verp_service_cancelled',
@@ -124,6 +125,9 @@ export async function sendAutomatedWhatsApp({
                 templateName: resolved.name,
                 languageCode: language,
                 bodyParams: fitted,
+                urlButtonSuffix,
+                urlButtonIndex: resolved.spec?.urlButtonIndex ?? 0,
+                urlButtonDynamic: Boolean(resolved.spec?.urlButtonDynamic),
             },
             extras,
         );

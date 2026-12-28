@@ -198,7 +198,16 @@ async function runSalaryMonthOpenTasks() {
     const pending = await DashboardAction.find({
         requestType: SALARY_MONTH_OPEN,
         status: 'Pending',
-    }).select('_id requestId').lean();
+    }).select('_id requestId extra1 extra2 assignedTo').lean();
+    const pendingByRequest = new Map(pending.map((row) => [String(row.requestId), row]));
+    const pendingIds = pending.map((row) => row._id);
+    const openTasks = pendingIds.length
+        ? await TaskManagerTask.find({
+            sourceDashboardActionId: { $in: pendingIds },
+            status: { $in: ['Pending', 'In Progress'] },
+        }).select('sourceDashboardActionId taskName description assignee').lean()
+        : [];
+    const taskByAction = new Map(openTasks.map((task) => [String(task.sourceDashboardActionId), task]));
     let closed = 0;
     for (const row of pending) {
         if (liveIds.has(String(row.requestId))) continue;
@@ -208,12 +217,28 @@ async function runSalaryMonthOpenTasks() {
     let opened = 0;
     for (const row of months) {
         const requestId = salaryMonthOpenRequestId(row.monthKey);
+        const existing = pendingByRequest.get(String(requestId));
         if (!salaryMonthNeedsWork(row)) {
-            await closeSalaryMonthOpen(requestId);
-            closed += 1;
+            if (existing) {
+                await closeSalaryMonthOpen(requestId);
+                closed += 1;
+            }
             continue;
         }
         const copy = salaryMonthOpenCopy(row);
+        const task = existing ? taskByAction.get(String(existing._id)) : null;
+        const actionMatches = existing
+            && String(existing.extra1 || '') === copy.extra1
+            && String(existing.extra2 || '') === copy.extra2
+            && String(existing.assignedTo || '') === String(accounts._id);
+        const taskMatches = task
+            && String(task.taskName || '') === copy.extra1
+            && String(task.description || '') === copy.extra2
+            && String(task.assignee || '') === String(accounts._id);
+        if (actionMatches && taskMatches) {
+            opened += 1;
+            continue;
+        }
         const href = `/HRM/Salary/${encodeURIComponent(row.monthKey)}`;
         await syncDashboardAction({
             requestId,

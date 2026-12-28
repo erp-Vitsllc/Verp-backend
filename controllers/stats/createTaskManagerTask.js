@@ -129,6 +129,10 @@ export const createTaskManagerTask = async (req, res) => {
             attachments: storedFiles,
             requestedByName: String(req.user?.name || "").trim() || "System",
             requestedByUserId: isObjectId(req.user?.id) ? req.user.id : undefined,
+            taskOwnerName: String(req.user?.name || "").trim() || "System",
+            originalAssigneeId: assignee._id,
+            originalAssigneeEmpId: assignee.employeeId || "",
+            originalAssigneeName: personName(assignee) || assignee.employeeId || "",
             status: "Pending",
             history: [
                 {

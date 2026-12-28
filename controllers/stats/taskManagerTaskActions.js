@@ -94,7 +94,9 @@ import {
     viewerCanReassign,
 } from "../../utils/taskManagerModule.js";
 import { assigneeBlocksDelete, recordIsFinishedForDelete, requesterMayDeleteCategory, viewerMayDeleteTask } from "../../utils/taskDeleteAccess.js";
+import { taskAllowsManualClose, taskAllowsManualReassign } from "../../utils/taskPolicy.js";
 import { adminDeletedTaskEmail } from "../../utils/adminDeletedTaskEmail.js";
+import { taskAssignmentEmail } from "../../utils/taskAssignmentEmail.js";
 import { isSystemOrWorkflowTask, superUserRejectsImmediately } from "../../utils/taskRejectAccess.js";
 import { canDecideDateChange, dateChangeActorRole, dateChangeMailTargets } from "../../utils/taskDateChange.js";
 import { purgePendingCopiesOf } from "../../utils/deletedTaskNotice.js";
@@ -117,9 +119,9 @@ function dubaiDateKey(value) {
 }
 
 function isGeneralTask(task, action = null) {
+    if (String(task?.taskType || "").trim() === "Project Task") return false;
     if (isManualTaskType(task?.taskType)) return true;
-    if (String(task?.taskType || "").trim() === "General Task" || String(task?.taskType || "").trim() === "Project Task") return true;
-    if (isGeneralHubRequestType(action?.requestType)) return true;
+    if (String(task?.taskType || "").trim() === "General Task") return true;
     if (action && categoryFromRequestType(action.requestType, action.extra2 || "") === "General Task") return true;
     return Boolean(task && !action && !task.sourceDashboardActionId && !String(task.taskType || "").trim());
 }
@@ -131,6 +133,7 @@ function detailDisplayStatus(task, action, manual) {
         requestType: manual ? "" : action?.requestType,
         requestedKey: dubaiDateKey(requested),
         todayKey: dubaiDateKey(new Date()),
+        dueDate: task?.completionDate || action?.requestedDate || requested,
         taskType: task?.taskType,
         category: isGeneralTask(task, action) ? "General Task" : "",
         closeRequest: task?.closeRequest,
@@ -225,18 +228,23 @@ function escapeHtml(value) {
         .replace(/>/g, "&gt;");
 }
 
-function taskActionHtml({ hello, lines = [], taskName, description, link }) {
-    const paragraphs = lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("");
-    const note = String(description || "").trim()
-        ? `<p><strong>Description:</strong></p><p>${escapeHtml(description).replace(/\n/g, "<br>")}</p>`
-        : "";
-    return `
-        <p>Hello ${escapeHtml(hello || "there")},</p>
-        ${paragraphs}
-        <p><strong>${escapeHtml(taskName || "Task")}</strong></p>
-        ${note}
-        <p><a href="${escapeHtml(link)}">Open Task</a></p>
-    `;
+function taskActionHtml({ hello, lines = [], taskName, description, link, taskNumber = "", taskType = "", taskOwner = "", assignedBy = "", assignedTo = "", dueDate = "", status = "Pending" }) {
+    const card = taskAssignmentEmail({
+        heading: "Task Notification",
+        taskNumber,
+        status,
+        taskName,
+        description,
+        taskType,
+        taskOwner,
+        assignedBy: assignedBy || hello,
+        assignedTo,
+        dueDate,
+        remarks: lines.filter(Boolean).join(" "),
+        link,
+        requiredAction: lines[0] || "Open the task in the ERP and take the required action.",
+    });
+    return card.html;
 }
 
 function readDescription(body) {
@@ -1099,7 +1107,9 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
     const flags = {
         reassigned,
         canEdit: actionAccess.canEdit,
-        canReassign: actionAccess.canReassign,
+        canReassign: actionAccess.canReassign && taskAllowsManualReassign(
+            action ? categoryFromRequestType(action.requestType, action.extra2 || "") : (displayTaskType(task?.taskType) || "General Task"),
+        ),
         canAssign: actionAccess.canAssign,
         canCloseUnassigned: open && !reviewPending && !closeScheduled && (Boolean(saved.assigneeCleared) || Boolean(saved.reviewAccepted)) && (requesterViewer || viewer?.superUser),
         canReturn: open && reassigned && viewerIsAssignee && !viewerIsOriginal,
@@ -1122,12 +1132,7 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
         canRecallCompletion: open && reassigned && completionPending && !saved.reassignmentReleased && (viewerIsReassignee || Boolean(viewer?.superUser)) && !closeScheduled,
         canRecallGeneral: open && reviewPending && (viewerIsAssignee || Boolean(viewer?.superUser)) && !closeScheduled,
         canConfirmComplete: false,
-        canCloseNow: open && !closeScheduled && !reviewPending && (
-            Boolean(viewer?.superUser)
-            || (general
-                ? (reassigned && viewerIsOriginal)
-                : ((viewerIsAssignee || viewerIsOriginal) && (!reassigned || viewerIsOriginal)))
-        ),
+        canCloseNow: false,
         canRequestClose: completed && reassigned && holder && !notified && !closed,
         canFinishClose: completed && requested && !closed && viewerIsOriginal,
         canReopen,
@@ -1494,8 +1499,8 @@ async function buildDetail(target, viewer) {
     if (!cardRequester.name) cardRequester.name = personBaseName(requesterName) || requesterName;
     const heldAssignee = assigneeCleared ? "" : String(task?.closeRequest?.returnAssigneeName || "").trim();
     if (heldAssignee) cardAssignee.name = personBaseName(heldAssignee) || heldAssignee;
-    const originalAssigneeName = String(task?.closeRequest?.originalAssigneeName || "").trim();
-    const originalAssigneeId = String(task?.closeRequest?.originalAssigneeId || "");
+    const originalAssigneeName = String(task?.originalAssigneeName || task?.closeRequest?.originalAssigneeName || "").trim();
+    const originalAssigneeId = String(task?.originalAssigneeId || task?.closeRequest?.originalAssigneeId || "");
     const taskClosed = String(task?.status || "") === "Completed"
         || (Boolean(task?.closeRequest?.closedAt) && !task?.closeRequest?.reviewPending);
     const hideReassigned = assigneeCleared || taskClosed || Boolean(task?.closeRequest?.reassignmentReleased);
@@ -1700,13 +1705,11 @@ async function buildDetail(target, viewer) {
         requestedByUserId: task?.requestedByUserId,
         hasOtherAssignee,
     };
-    const canDelete = !deleteSealed && (
-        finishedForDelete
-            ? Boolean(viewer?.superUser)
-            : !generalTaskClosed(task) && (
-                requesterMayDelete
-                || viewerMayDeleteTask(viewer, deleteFields)
-            )
+    const canDelete = requesterMayDeleteCategory(deleteCategory) && !deleteSealed && !finishedForDelete && (
+        !generalTaskClosed(task) && (
+            requesterMayDelete
+            || viewerMayDeleteTask(viewer, deleteFields)
+        )
     );
     const deleteBlockedByAssignee = Boolean(
         hasOtherAssignee
@@ -1768,7 +1771,12 @@ async function buildDetail(target, viewer) {
         workOrderDescription: labels.workOrderDescription,
         manual,
         workflowLocked,
-        canReassign: viewerCanReassign(viewer, currentAssigneeId, assigneeEmpId),
+        canReassign: viewerCanReassign(viewer, currentAssigneeId, assigneeEmpId) && taskAllowsManualReassign(
+            manual
+                ? (displayTaskType(task?.taskType) || "General Task")
+                : categoryFromRequestType(action?.requestType, action?.extra2 || ""),
+        ),
+        taskOwnerName: String(task?.taskOwnerName || requesterName || "System").trim() || "System",
         canDelete,
         deleteBlockedByAssignee,
         accessPath: (manual
@@ -2301,6 +2309,11 @@ export const reassignTaskManagerTask = async (req, res) => {
             completionPending,
             reviewAccepted: Boolean(savedForAccess.reviewAccepted) && !reviewPending && reassignOpen,
         });
+        if (!taskAllowsManualReassign(categoryOfTarget(target))) {
+            return res.status(403).json({
+                message: "This task follows the ERP workflow. Reassign it from the related record.",
+            });
+        }
         if (!reassignAccess.canReassign) {
             const approved = Boolean(savedForAccess.reviewAccepted) && !savedForAccess.reviewPending && !reassignClosed;
             return res.status(403).json({
@@ -2982,6 +2995,97 @@ export const reviewGeneralTask = async (req, res) => {
         }
         if (!saved.reviewPending || task.status === "Completed") {
             return res.status(400).json({ message: "This task is not waiting for review." });
+        }
+        if (decision === "approve" && isGeneralTask(task, target.action)) {
+            const keptName = personBaseName(saved.returnAssigneeName || task.assigneeName) || "The assignee";
+            const keptId = saved.returnAssigneeId || task.assignee;
+            if (!task.assignee && saved.returnAssigneeId) task.assignee = saved.returnAssigneeId;
+            if (!String(task.assigneeEmpId || "").trim() && saved.returnAssigneeEmpId) {
+                task.assigneeEmpId = saved.returnAssigneeEmpId;
+            }
+            if (!String(task.assigneeName || "").trim() && saved.returnAssigneeName) {
+                task.assigneeName = personBaseName(saved.returnAssigneeName) || saved.returnAssigneeName;
+            }
+            task.status = "Completed";
+            task.closeRequest = {
+                ...saved,
+                reviewPending: false,
+                reviewReturned: false,
+                reviewAccepted: false,
+                assigneeCleared: false,
+                reassignmentReleased: false,
+                finishedBy: rememberFinishedPeople(saved, [
+                    {
+                        employeeId: keptId,
+                        empId: task.assigneeEmpId || saved.returnAssigneeEmpId,
+                        name: keptName,
+                        role: "assignee",
+                    },
+                    {
+                        name: task.requestedByName,
+                        role: "requester",
+                    },
+                ]),
+                completionConfirmedAt: new Date(),
+                closedAt: new Date(),
+                closedByName: viewer.name,
+                completesAt: null,
+            };
+            task.markModified("closeRequest");
+            task.history = task.history || [];
+            task.history.push(historyEntry(
+                "Closed",
+                `${viewer.name} accepted the completion and closed this task.`,
+                viewer.name,
+            ));
+            await pushWorkUpdate(task, {
+                authorName: viewer.name,
+                authorRole: await authorRoleFor(viewer),
+                kind: "Work Update",
+                badge: "Closed",
+                text: `${viewer.name} accepted the completion and closed this task.`,
+            }, SILENT_MAIL);
+            await task.save();
+            try {
+                await closeReassignmentNotices(task);
+                await DashboardAction.updateMany(
+                    { requestId: task._id, requestType: "Task Manager", status: "Pending" },
+                    { $set: { status: "Dismissed", actionedDate: new Date() } },
+                );
+            } catch (noticeError) {
+                console.error("Clear assignee notices failed:", noticeError);
+            }
+            await syncManualTaskNotification(task);
+            let emailSent = false;
+            const kept = isObjectId(keptId) ? await findAssignee(String(keptId)) : null;
+            if (kept?._id) {
+                try {
+                    const sent = await mailEmployee(kept, {
+                        subject: `Task Successfully Closed: ${task.taskName || "Task"}`,
+                        html: taskActionHtml({
+                            hello: personName(kept) || keptName,
+                            lines: [
+                                `${viewer.name} accepted the completion and closed this task.`,
+                            ],
+                            taskName: task.taskName,
+                            link: taskDetailLink(target),
+                        }),
+                        recordId: String(task._id || ""),
+                        emailType: "Task closed",
+                    });
+                    emailSent = Boolean(sent?.sent);
+                } catch (mailError) {
+                    console.error("General task close email failed:", mailError);
+                }
+            }
+            const fresh = await loadTarget(req.params.taskKey);
+            return res.status(200).json({
+                message: emailSent
+                    ? "Task accepted and closed. The assignee was emailed."
+                    : "Task accepted and closed.",
+                emailSent,
+                task: await buildDetail(fresh, viewer),
+            });
         }
         if (decision === "approve") {
             const keptName = personBaseName(saved.returnAssigneeName || task.assigneeName) || "The assignee";
@@ -3773,6 +3877,12 @@ export const updateTaskManagerTaskStatus = async (req, res) => {
                 task: await buildDetail(fresh, viewer),
             });
         }
+        const closeCategory = categoryOfTarget(target);
+        if (status === "Completed" && !taskAllowsManualClose(closeCategory)) {
+            return res.status(400).json({
+                message: "This task closes from the ERP record after the required work is finished.",
+            });
+        }
         const workflowLocked = target.kind === "dashboard" && target.action?.requestType !== "Task Manager";
         const completingReassigned = workflowLocked
             && status === "Completed"
@@ -3780,7 +3890,7 @@ export const updateTaskManagerTaskStatus = async (req, res) => {
             && taskWasReassigned(target.task);
         if (workflowLocked && !completingReassigned) {
             return res.status(400).json({
-                message: "This request is updated on its own page. You can still reassign it here.",
+                message: "This request is updated on its own page.",
             });
         }
         const task = target.task || (target.action ? await ensureOverlay(target.action) : null);
@@ -4504,6 +4614,10 @@ function blankOverlay(action) {
         assigneeName: action.subjectName || "",
         completionDate: action.requestedDate || new Date(),
         requestedByName: action.requestedByName || "",
+        taskOwnerName: action.requestedByName || "",
+        originalAssigneeId: action.assignedTo || null,
+        originalAssigneeEmpId: action.assignedToEmpId || "",
+        originalAssigneeName: action.subjectName || "",
         status: "Pending",
     });
 }
@@ -5636,8 +5750,8 @@ export const deleteTaskManagerTask = async (req, res) => {
         if (!target) return res.status(404).json({ message: "Task not found." });
         const viewer = await resolveTaskViewer(req);
         const deleteCategory = categoryOfTarget(target);
-        if (deleteCategory === "Project Task" || String(target.task?.taskType || "").trim() === "Project Task") {
-            return res.status(400).json({ message: "A project task cannot be deleted." });
+        if (!requesterMayDeleteCategory(deleteCategory)) {
+            return res.status(403).json({ message: "Only a general task can be deleted from Task Manager." });
         }
         const finished = recordIsFinishedForDelete(target.task, target.action);
         const deleteSealed = ["Cancelled", "Rejected"].includes(String(target.task?.status || ""))
@@ -5646,11 +5760,7 @@ export const deleteTaskManagerTask = async (req, res) => {
             return res.status(400).json({ message: "This task is closed. Delete is disabled." });
         }
         if (finished) {
-            if (!viewer.superUser) {
-                return res.status(403).json({
-                    message: "Only an admin super user can delete a completed or closed task.",
-                });
-            }
+            return res.status(400).json({ message: "A completed or closed task stays on the record." });
         } else if (generalTaskClosed(target.task)) {
             return res.status(400).json({ message: "This task is closed. Delete is disabled." });
         } else {

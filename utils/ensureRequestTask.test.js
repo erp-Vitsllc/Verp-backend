@@ -34,7 +34,7 @@ test("a leave or attendance task follows the employee who now holds the request"
     }), true);
     assert.equal(task.assignee, "nesmi");
     assert.equal(task.assigneeName, "Nesmi");
-    assert.equal(task.closeRequest.originalAssigneeName, "");
+    assert.equal(task.closeRequest.originalAssigneeName, "Someone");
     assert.equal(task.closeRequest.returnAssigneeName, "");
     assert.equal(task.history[0].event, "Completed");
     assert.equal(task.history[0].detail, "Task completed by Raseel Muhammad.");

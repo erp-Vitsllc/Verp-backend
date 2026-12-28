@@ -896,29 +896,6 @@ export async function completeAccidentRepairService(asset, serviceId, serviceUpd
     // Vehicle Damage fines are created on Complete Service (before Accounts / Zoho).
     // Other-party damage skips Zoho — fines still created when employee liability applies.
 
-    const populated = await AssetItem.findById(asset._id)
-        .populate({
-            path: 'assignedTo',
-            select: 'firstName lastName employeeId companyEmail workEmail',
-            populate: {
-                path: 'primaryReportee',
-                select: 'firstName lastName employeeId companyEmail workEmail',
-            },
-        })
-        .lean();
-    const assignee = populated?.assignedTo;
-    if (assignee) {
-        const plate = [populated.plateEmirate, populated.plateNumber].filter(Boolean).join(' ').trim();
-        await sendVehicleServiceWorkflowEmail({
-            recipient: assignee,
-            asset: populated,
-            stageLabel: 'Service completed',
-            actionLabel: 'Accident repair completed',
-            detailLine: `${actorName} marked accident repair as complete for ${populated.assetId || ''}${plate ? ` (${plate})` : ''}. Open the Accident Repair page to review completion details.`,
-            linkPath: accidentRepairDetailsPath(asset._id, serviceId),
-        });
-    }
-
     return asset;
 }
 

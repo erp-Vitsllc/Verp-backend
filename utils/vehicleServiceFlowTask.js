@@ -3,7 +3,7 @@ import DashboardAction from '../models/DashboardAction.js';
 import EmployeeBasic from '../models/EmployeeBasic.js';
 import TaskManagerTask from '../models/TaskManagerTask.js';
 import { getDepartmentHOD } from './getDepartmentHOD.js';
-import { sendVehicleServiceWorkflowEmail, buildVehicleServiceStepMail, buildVehicleServiceHrApprovalMail, buildVehicleServiceHrRejectionMail, buildVehicleServiceAccountsRejectionMail, buildVehicleServiceHrResubmitMail, buildVehicleServiceAccountsApprovalMail, buildVehicleServiceAccountsResubmitMail, buildVehicleServicePaymentMail, buildVehicleServiceScheduleMail, sendVehicleServiceCreatedAdminEmail } from './sendVehicleServiceWorkflowEmail.js';
+import { sendVehicleServiceWorkflowEmail, buildVehicleServiceStepMail, buildVehicleServiceHrApprovalMail, buildVehicleServiceHrRejectionMail, buildVehicleServiceAccountsRejectionMail, buildVehicleServiceHrResubmitMail, buildVehicleServiceAccountsApprovalMail, buildVehicleServiceAccountsResubmitMail, buildVehicleServiceScheduleMail, sendVehicleServiceCreatedAdminEmail } from './sendVehicleServiceWorkflowEmail.js';
 import { buildEmailDedupeKey } from './emailDispatch.js';
 import { finishWorkflowTasksForActions, pushTaskHistory, createdHistoryEntry } from './employeeWorkflowTask.js';
 import {
@@ -827,9 +827,6 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
         && !holder.remark?.awaitingResend
         && !holder.remark?.accountsApprovalEmailAt
         && !sendAccountsResubmitMail;
-    const sendPaymentMail = holder.role === 'payment'
-        && !holder.remark?.awaitingResend
-        && !holder.remark?.paymentEmailAt;
     const sendScheduleMail = holder.role === 'schedule'
         && !holder.remark?.awaitingResend
         && accountsApprovedForSchedule(holder.remark)
@@ -872,15 +869,9 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
     const sendAccountsRejectionMail = holder.role === 'admin'
         && Boolean(holder.remark?.awaitingResend)
         && (rejectedFrom === 'accounts' || rejectedFrom === 'pending_accounts');
-    if (email && holder.role !== 'complete' && (assigneeChanged || !keep || sendHrApprovalMail || sendAccountsApprovalMail || sendPaymentMail || sendScheduleMail || sendHrRejectionMail || sendAccountsRejectionMail || sendHrResubmitMail || sendAccountsResubmitMail)) {
+    if (email && holder.role !== 'complete' && holder.role !== 'payment' && (assigneeChanged || !keep || sendHrApprovalMail || sendAccountsApprovalMail || sendScheduleMail || sendHrRejectionMail || sendAccountsRejectionMail || sendHrResubmitMail || sendAccountsResubmitMail)) {
         const linkPath = vehicleServiceDetailsPath(asset._id, service._id, holder.serviceType);
         const detailRows = serviceEmailRows(holder, service);
-        let cc = [];
-        if (admin?._id && !holderIsAdmin) {
-            const { resolveEmployeeEmailWithReporteeLoaded } = await import('./resolveEmployeeEmail.js');
-            const resolved = await resolveEmployeeEmailWithReporteeLoaded(admin);
-            if (resolved?.email) cc = [resolved.email];
-        }
         const sendCreatedMail = holder.role === 'admin' && !holder.remark?.awaitingResend;
         if (sendCreatedMail) {
             await sendVehicleServiceCreatedAdminEmail({
@@ -938,14 +929,6 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                           remark: holder.remark || {},
                           adminName: assigneeName,
                       })
-                    : sendPaymentMail || holder.role === 'payment'
-                      ? await buildVehicleServicePaymentMail({
-                          asset,
-                          service,
-                          remark: holder.remark || {},
-                          accountsName: assigneeName,
-                          requesterName,
-                      })
                     : sendScheduleMail
                       ? buildVehicleServiceScheduleMail({
                           asset,
@@ -974,7 +957,6 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                     detailRows,
                     linkPath,
                     serviceReqNo: service.serviceReqNo || '',
-                    cc,
                     subject: mail.subject,
                     paragraphs: mail.paragraphs,
                     html: mail.html || '',
@@ -992,13 +974,6 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                             String(service._id || ''),
                             String(holder.remark?.accountsResubmittedAt || ''),
                         ])
-                        : sendPaymentMail
-                        ? buildEmailDedupeKey([
-                            'VehicleServicePayment',
-                            String(asset._id || ''),
-                            String(service._id || ''),
-                            String(holder.remark?.vehicleServiceCompletedAt || holder.remark?.oilServiceEndedAt || ''),
-                        ])
                         : sendScheduleMail
                         ? buildEmailDedupeKey([
                             'VehicleServiceSchedule',
@@ -1013,7 +988,7 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                 })
                 : { sent: false, reason: 'build_failed' };
             const mailDelivered = Boolean(mailResult?.sent || mailResult?.reason === 'duplicate');
-            if (mailDelivered && (sendHrApprovalMail || sendHrResubmitMail || sendAccountsApprovalMail || sendAccountsResubmitMail || sendPaymentMail || sendScheduleMail)) {
+            if (mailDelivered && (sendHrApprovalMail || sendHrResubmitMail || sendAccountsApprovalMail || sendAccountsResubmitMail || sendScheduleMail)) {
                 const stored = parseRemark(service);
                 if (sendHrApprovalMail || sendHrResubmitMail) {
                     stored.hrApprovalEmailAt = stored.hrApprovalEmailAt || new Date().toISOString();
@@ -1024,9 +999,6 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                 }
                 if (sendAccountsApprovalMail) {
                     stored.accountsApprovalEmailAt = stored.accountsApprovalEmailAt || new Date().toISOString();
-                }
-                if (sendPaymentMail) {
-                    stored.paymentEmailAt = stored.paymentEmailAt || new Date().toISOString();
                 }
                 if (sendScheduleMail) {
                     stored.scheduleEmailAt = stored.scheduleEmailAt || new Date().toISOString();
@@ -1046,9 +1018,6 @@ export async function syncVehicleServiceFlowFromAsset(asset, serviceId, { email 
                     }
                     if (sendAccountsApprovalMail) {
                         holder.remark.accountsApprovalEmailAt = stored.accountsApprovalEmailAt;
-                    }
-                    if (sendPaymentMail) {
-                        holder.remark.paymentEmailAt = stored.paymentEmailAt;
                     }
                     if (sendScheduleMail) {
                         holder.remark.scheduleEmailAt = stored.scheduleEmailAt;
@@ -1270,6 +1239,23 @@ async function realignMismatchedVehicleServiceTasksNow() {
     const assetIds = [...new Set(pending.map((row) => String(row.requestId || '')).filter(Boolean))];
     const assets = await AssetItem.find({ _id: { $in: assetIds } });
     const assetById = new Map(assets.map((asset) => [String(asset._id), asset]));
+    const hodByRole = new Map();
+    const creatorByKey = new Map();
+    const assigneeForRole = async (role, service) => {
+        if (role === 'done') return null;
+        if (role === 'hr' || role === 'accounts' || role === 'payment' || role === 'admin' || role === 'schedule' || role === 'complete') {
+            if (!hodByRole.has(role)) hodByRole.set(role, employeeForFlowRole(role, service));
+            return hodByRole.get(role);
+        }
+        const remark = parseRemark(service);
+        const requestedBy = service?.requestedBy;
+        const requestedById = requestedBy && typeof requestedBy === 'object' ? requestedBy._id || requestedBy.id : requestedBy;
+        const key = String(remark.requestedByEmployeeId || requestedById || remark.requestedByUserId || service?._id || '');
+        if (key && creatorByKey.has(key)) return creatorByKey.get(key);
+        const person = await employeeForFlowRole(role, service);
+        if (key) creatorByKey.set(key, person);
+        return person;
+    };
     let moved = 0;
     const seen = new Set();
     for (const row of pending) {
@@ -1279,9 +1265,12 @@ async function realignMismatchedVehicleServiceTasksNow() {
         if (seen.has(key)) continue;
         const service = asset?.services?.id?.(serviceId) || null;
         if (!service) continue;
-        const holder = await resolveVehicleServiceFlowHolder(asset, service);
-        if (!holder?.assignee?._id || holder.role === 'done') continue;
-        if (String(row.assignedTo || '') === String(holder.assignee._id)) continue;
+        const remark = parseRemark(service);
+        const ctx = service?._id ? getWorkflowContextForService(asset, service._id) : { wf: asset?.activeServiceWorkflow, bindActive: false };
+        const role = decideVehicleServiceFlowRole(remark, ctx?.wf || {});
+        const assignee = await assigneeForRole(role, service);
+        if (!assignee?._id || role === 'done') continue;
+        if (String(row.assignedTo || '') === String(assignee._id)) continue;
         seen.add(key);
         await syncVehicleServiceFlowFromAsset(asset, serviceId, { email: false }).catch((error) => {
             console.error('[VehicleService] Assignee realign failed:', error?.message || error);

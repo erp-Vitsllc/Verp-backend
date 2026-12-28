@@ -447,9 +447,6 @@ function clearHeldAssignee(overlay) {
         : { ...(overlay.closeRequest || {}) };
     overlay.closeRequest = {
         ...close,
-        originalAssigneeId: null,
-        originalAssigneeEmpId: "",
-        originalAssigneeName: "",
         returnAssigneeId: null,
         returnAssigneeEmpId: "",
         returnAssigneeName: "",

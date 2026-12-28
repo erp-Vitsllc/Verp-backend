@@ -26,7 +26,7 @@ function wasDeleted(record, deletedKeys) {
 export function taskTypeForOpenNotice(action = {}) {
     const type = String(action.requestType || "").trim();
     const extra2 = String(action.extra2 || "").trim().toLowerCase();
-    if (isGeneralHubRequestType(type)) return "General Task";
+    if (isGeneralHubRequestType(type)) return "Workflow Task";
     if (type.startsWith("Work Order ")) return "Project Task";
     if (type === "Salary Enrollment" && extra2 === "pending for enrollment") return "System Task";
     if (type === "Salary Month Open") return "System Task";

@@ -28,7 +28,7 @@ test("assignment card uses the task notice layout", () => {
     assert.match(mail.html, /Task Description:.*inspection report/);
     assert.match(mail.html, /Created Date:.*20 Nov 2026/);
     assert.match(mail.html, /Assigned By:.*Project Manager/);
-    assert.match(mail.html, /Assigned To:.*Site Engineer/);
+    assert.match(mail.html, /Current Assignee:.*Site Engineer/);
     assert.match(mail.html, /Latest Update/);
     assert.match(mail.html, /Updated By:.*Site Engineer/);
     assert.match(mail.html, /Remarks:.*approve the task closure/);

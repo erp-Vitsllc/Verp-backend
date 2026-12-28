@@ -24,17 +24,20 @@ function personName(person) {
 export function applyAssigneeFollow(task, { assigneeId, assigneeEmpId = "", assigneeName = "" } = {}) {
     const nextId = String(assigneeId || "").trim();
     if (!task || !nextId || String(task.assignee || "") === nextId) return false;
+    const previousId = task.assignee || null;
+    const previousEmpId = String(task.assigneeEmpId || "").trim();
     const previousName = String(task.assigneeName || "").trim();
     const nextName = String(assigneeName || "").trim();
     task.assignee = assigneeId;
     task.assigneeEmpId = assigneeEmpId || task.assigneeEmpId || "";
     if (nextName) task.assigneeName = nextName;
     const close = task.closeRequest?.toObject ? task.closeRequest.toObject() : { ...(task.closeRequest || {}) };
+    const keptOriginal = Boolean(close.originalAssigneeId || String(close.originalAssigneeName || "").trim());
     task.closeRequest = {
         ...close,
-        originalAssigneeId: null,
-        originalAssigneeEmpId: "",
-        originalAssigneeName: "",
+        originalAssigneeId: keptOriginal ? close.originalAssigneeId : previousId,
+        originalAssigneeEmpId: keptOriginal ? (close.originalAssigneeEmpId || "") : previousEmpId,
+        originalAssigneeName: keptOriginal ? (close.originalAssigneeName || "") : previousName,
         reassignmentReleased: false,
         returnAssigneeId: null,
         returnAssigneeEmpId: "",
@@ -110,6 +113,10 @@ export async function ensureOwnRequestTask(action, assignee = null) {
         assigneeName: name,
         completionDate: action.requestedDate || new Date(),
         requestedByName: action.requestedByName || "",
+        taskOwnerName: action.requestedByName || "",
+        originalAssigneeId: action.assignedTo || null,
+        originalAssigneeEmpId: action.assignedToEmpId || assignee?.employeeId || "",
+        originalAssigneeName: name,
         status: "Pending",
     });
 }

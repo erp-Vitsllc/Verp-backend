@@ -66,7 +66,7 @@ test("automatic handoff history is for workflow tasks", () => {
     assert.equal(isAutomaticWorkflowHandoff("Vehicle Service Request"), true);
     assert.equal(isAutomaticWorkflowHandoff("Employee Leave Request"), true);
     assert.equal(isAutomaticWorkflowHandoff("Delivery Approval"), true);
-    assert.equal(isAutomaticWorkflowHandoff("Employee Salary Request"), false);
+    assert.equal(isAutomaticWorkflowHandoff("Employee Salary Request"), true);
     assert.equal(isAutomaticWorkflowHandoff("Profile Incomplete"), false);
     assert.equal(isAutomaticWorkflowHandoff("Task Manager"), false);
 });

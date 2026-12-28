@@ -57,9 +57,9 @@ function readMeta(extra3) {
     }
 }
 
-/** System and workflow only. Salary Certificate, Early Salary, and Assets stay general. */
+/** System and workflow close from the ERP record. General tasks stay open until the owner accepts. */
 export function categoryForAutoComplete(task, action) {
-    if (action && isGeneralHubRequestType(action.requestType)) return "General Task";
+    if (action && isGeneralHubRequestType(action.requestType)) return "Workflow Task";
     if (action && String(action.requestType || "") !== "Task Manager") {
         if (systemRequestType(action.requestType, action.extra2)) return "System Task";
         const stored = canonicalTaskType(task?.taskType || "");

@@ -16,16 +16,9 @@ function categoryKey(value) {
     return String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-/** Admin delete is for a system task or a workflow task. */
-function adminMayDeleteCategory(taskCategory) {
-    const category = categoryKey(taskCategory);
-    return category === "system task" || category === "workflow task" || category === "work flow task";
-}
-
-/** The requester can delete a general task, a system task, or a workflow task. A project task stays. */
+/** System, workflow, and project tasks stay. A general task may be deleted by its owner. */
 export function requesterMayDeleteCategory(taskCategory) {
-    const category = categoryKey(taskCategory);
-    return category === "general task" || adminMayDeleteCategory(taskCategory);
+    return categoryKey(taskCategory) === "general task";
 }
 
 function viewerIsRequester(viewer, requestedByName, requestedByUserId) {
@@ -96,11 +89,9 @@ export function viewerMayDeleteTask(viewer, {
     finished = false,
     status = "",
 } = {}) {
-    if (categoryKey(taskCategory) === "project task") return false;
-    if (finished || statusAllowsOnlyAdminDelete(status)) return Boolean(viewer?.superUser);
-    if (closed) return false;
-    if (viewer?.superUser) return true;
     if (!requesterMayDeleteCategory(taskCategory)) return false;
+    if (finished || statusAllowsOnlyAdminDelete(status) || closed) return false;
+    if (viewer?.superUser) return true;
     return viewerIsRequester(viewer, requestedByName, requestedByUserId);
 }
 

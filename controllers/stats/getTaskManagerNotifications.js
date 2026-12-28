@@ -30,6 +30,7 @@ import {
     taskEditAndReassignAccess,
 } from "../../utils/taskManagerModule.js";
 import { assigneeBlocksDelete, viewerMayDeleteTask } from "../../utils/taskDeleteAccess.js";
+import { dueDatePassed, taskAllowsManualReassign } from "../../utils/taskPolicy.js";
 import { listDeletedNoticeKeys, noticeKeysForRecord } from "../../utils/deletedTaskNotice.js";
 import { assignTaskNumbers, earlierTaskNumber, firstStoredTaskNumber } from "../../utils/taskNumber.js";
 import { claimTaskNumber, saveListedTaskNumbers } from "../../utils/taskNumberStore.js";
@@ -62,8 +63,6 @@ import { finishedParticipants } from "../../utils/taskActionTracks.js";
 import { syncPendingSalaryEnrollmentTasks } from "../../utils/syncPendingSalaryEnrollmentTasks.js";
 import { syncSalaryMonthOpenTasks } from "../../utils/salaryMonthOpenTasks.js";
 import { ensurePendingUtilityReminderTasks, UTILITY_PAYMENT_REMINDER } from "../../utils/utilityReminderTask.js";
-import { processVehicleAccessFuelReminders } from "../../utils/processVehicleAccessFuelReminders.js";
-import { processUtilityBillPaymentDayReminders } from "../../utils/processUtilityBillPaymentDayReminders.js";
 import { alignOpenLeaveAttendanceAssignees } from "../../utils/ensureOpenLeaveAttendanceTasks.js";
 import { ensureNotificationTasks, flowchartHrOwnsTask, loadFlowchartHr } from "../../utils/syncNotificationTasks.js";
 import { actionIsLeftUserProfileUpkeep, taskTextIsLeftUserProfileUpkeep } from "../../utils/leftUserProfileUpkeep.js";
@@ -650,11 +649,23 @@ async function ensureListedFineWorkflowTasks(rows, overlaysByAction) {
             || personRequesterName(action.requestedByName)
             || "";
         if (requester) action.requestedByName = requester;
+        const overlay = overlaysByAction.get(String(action._id));
         if (!employee) {
-            const overlay = overlaysByAction.get(String(action._id));
             if (overlay && ["Completed", "Rejected"].includes(String(overlay.status || ""))) {
                 overlay.status = "Pending";
             }
+            continue;
+        }
+        const overlayOpen = overlay && !["Completed", "Rejected", "Cancelled"].includes(String(overlay.status || ""));
+        const overlayAssigneeMatches = overlayOpen && (
+            String(overlay.assignee || "") === String(employee._id)
+            || (
+                overlay.assigneeEmpId
+                && employee.employeeId
+                && String(overlay.assigneeEmpId).trim().toLowerCase() === String(employee.employeeId).trim().toLowerCase()
+            )
+        );
+        if (overlayAssigneeMatches && (!requester || samePersonName(overlay.requestedByName, requester))) {
             continue;
         }
         if (String(action.assignedTo || "") !== String(employee._id)) {
@@ -666,14 +677,14 @@ async function ensureListedFineWorkflowTasks(rows, overlaysByAction) {
             );
         }
         const task = await ensureEmployeeWorkflowTask(action, employee, requester, { lockRequester: Boolean(requester) });
-        const overlay = overlaysByAction.get(String(action._id));
+        const savedOverlay = overlaysByAction.get(String(action._id));
         const name = personLabel(employee);
-        if (overlay) {
-            if (["Completed", "Rejected", "Cancelled"].includes(String(overlay.status || ""))) overlay.status = "Pending";
-            overlay.assignee = employee._id;
-            overlay.assigneeEmpId = employee.employeeId || overlay.assigneeEmpId || "";
-            if (name) overlay.assigneeName = name;
-            if (requester) overlay.requestedByName = requester;
+        if (savedOverlay) {
+            if (["Completed", "Rejected", "Cancelled"].includes(String(savedOverlay.status || ""))) savedOverlay.status = "Pending";
+            savedOverlay.assignee = employee._id;
+            savedOverlay.assigneeEmpId = employee.employeeId || savedOverlay.assigneeEmpId || "";
+            if (name) savedOverlay.assigneeName = name;
+            if (requester) savedOverlay.requestedByName = requester;
         } else if (task) {
             const plain = typeof task.toObject === "function" ? task.toObject() : task;
             overlaysByAction.set(String(action._id), plain);
@@ -749,7 +760,7 @@ function vehicleServiceRowsWithoutTheirOwnTask(actions = []) {
  * Assignee is the person the notification is with now.
  * A vehicle service does not get a second task for the Admin Officer bell.
  */
-async function ensureOpenNotificationTasks(actions = []) {
+export async function ensureOpenNotificationTasks(actions = []) {
     const pending = (actions || []).filter((action) => {
         if (!action?._id || !action.assignedTo) return false;
         if (!["Pending", "On Hold"].includes(String(action.status || ""))) return false;
@@ -798,6 +809,7 @@ async function ensureOpenNotificationTasks(actions = []) {
         }
     }
 
+    const repairs = [];
     for (const action of pending) {
         if (vehicleTaskSkip.has(String(action._id))) continue;
         const employee = employees.get(String(action.assignedTo || ""));
@@ -816,21 +828,25 @@ async function ensureOpenNotificationTasks(actions = []) {
         if (open && assigneeMatches && (!creator || samePersonName(open.requestedByName, creator))) {
             continue;
         }
-
-        if (String(action.assignedTo || "") !== String(employee._id)) {
-            action.assignedTo = employee._id;
-            action.assignedToEmpId = employee.employeeId || action.assignedToEmpId || "";
-            await DashboardAction.updateOne(
-                { _id: action._id },
-                { $set: { assignedTo: employee._id, assignedToEmpId: employee.employeeId || "" } },
-            );
-        }
-        const requester = creator || personRequesterName(action.requestedByName) || "";
-        if (requester) action.requestedByName = requester;
-        await ensureEmployeeWorkflowTask(action, employee, requester, {
-            forceWorkflow: !employeeWorkflowType(action.requestType),
-            lockRequester: Boolean(creator),
-        });
+        repairs.push({ action, employee, creator });
+    }
+    for (let index = 0; index < repairs.length; index += 6) {
+        await Promise.all(repairs.slice(index, index + 6).map(async ({ action, employee, creator }) => {
+            if (String(action.assignedTo || "") !== String(employee._id)) {
+                action.assignedTo = employee._id;
+                action.assignedToEmpId = employee.employeeId || action.assignedToEmpId || "";
+                await DashboardAction.updateOne(
+                    { _id: action._id },
+                    { $set: { assignedTo: employee._id, assignedToEmpId: employee.employeeId || "" } },
+                );
+            }
+            const requester = creator || personRequesterName(action.requestedByName) || "";
+            if (requester) action.requestedByName = requester;
+            await ensureEmployeeWorkflowTask(action, employee, requester, {
+                forceWorkflow: !employeeWorkflowType(action.requestType),
+                lockRequester: Boolean(creator),
+            });
+        }));
     }
 }
 
@@ -1136,11 +1152,11 @@ function isSingleStepSystemTask(requestType) {
 /**
  * System Task: system-created, one step (expiry and the same kind of reminder).
  * Workflow Task: an approval flow, whether the system or a person started it.
- * General Task: Create New Task, and Early Salary, Salary Certificate, and Assets from the dashboard.
+ * General Task: Create New Task. Early Salary, Salary Certificate, and Assets are workflow tasks.
  */
 export function taskCategory(requestType, extra = "") {
     if (isWorkOrderRequestType(requestType)) return "Project Task";
-    if (isGeneralHubRequest(requestType, extra)) return "General Task";
+    if (isGeneralHubRequest(requestType, extra)) return "Workflow Task";
     if (
         String(requestType || "").trim() === "Salary Enrollment"
         && String(extra || "").trim().toLowerCase() === "pending for enrollment"
@@ -1172,11 +1188,18 @@ function generalLifecycleStatus(taskType, closeRequest, storedStatus) {
 }
 
 /** Status shared by the task list and the task details page. */
+function overdueOpenStatus(status, dueDate, todayKey) {
+    const open = !["Completed", "Closed", "Rejected", "Cancelled", "Dismissed"].includes(String(status || ""));
+    if (open && dueDatePassed(dueDate, todayKey)) return "Overdue";
+    return status;
+}
+
 export function statusShownOnList({
     dashboardStatus,
     requestType,
     requestedKey,
     todayKey,
+    dueDate,
     taskType,
     category,
     closeRequest,
@@ -1193,22 +1216,20 @@ export function statusShownOnList({
     );
     if (storedStatus === "Rejected") return "Rejected";
     if (storedStatus === "Cancelled") return "Cancelled";
-    if (life) return life;
+    if (life) return overdueOpenStatus(life, dueDate, todayKey);
     if (manual) {
         if (closedReview) return "Closed";
         if (storedStatus === "Completed") return "Completed";
-        if (generalReview && saved.reviewPending) return "Pending Review";
-        if (generalReview && saved.reviewReturned) return "Open";
-        if (storedStatus === "Pending" && saved.reopenedAt && !saved.reviewPending) return "Open";
-        const open = storedStatus !== "Completed" && storedStatus !== "Cancelled" && storedStatus !== "Rejected" && !closedReview;
-        if (open && daysBetween(requestedKey, todayKey) >= 2) return "Pending Due";
-        return "Pending";
+        if (generalReview && saved.reviewPending) return overdueOpenStatus("Pending Review", dueDate, todayKey);
+        if (generalReview && saved.reviewReturned) return overdueOpenStatus("Open", dueDate, todayKey);
+        if (storedStatus === "Pending" && saved.reopenedAt && !saved.reviewPending) return overdueOpenStatus("Open", dueDate, todayKey);
+        return overdueOpenStatus("Pending", dueDate, todayKey);
     }
     if (closedReview && storedStatus !== "Completed") return "Closed";
     if (storedStatus === "Completed") return "Completed";
-    if (storedStatus === "In Progress") return "In Progress";
-    if (storedStatus === "Pending" && saved.reopenedAt) return "Open";
-    return displayStatus(dashboardStatus, requestType, requestedKey, todayKey);
+    if (storedStatus === "In Progress") return overdueOpenStatus("In Progress", dueDate, todayKey);
+    if (storedStatus === "Pending" && saved.reopenedAt) return overdueOpenStatus("Open", dueDate, todayKey);
+    return overdueOpenStatus(displayStatus(dashboardStatus, requestType, requestedKey, todayKey, dueDate), dueDate, todayKey);
 }
 
 function canDeleteTask(viewer, fields) {
@@ -1294,7 +1315,7 @@ function assigneeColumns({ assigneeName, assigneeId, assigneePhoto, originalAssi
 
 function requesterSeesClosedGeneral(viewer, { row, requesterName, requestedByUserId, requestType, closed = false }) {
     if (!closed || !viewer) return false;
-    const general = isManualTaskType(row?.taskType) || isGeneralHubRequestType(requestType);
+    const general = isManualTaskType(row?.taskType);
     if (!general) return false;
     if (requestedByUserId && viewer.userId && String(requestedByUserId) === String(viewer.userId)) return true;
     const viewerName = personKey(viewer.name);
@@ -1450,7 +1471,7 @@ function overlayWasCopied(overlay) {
  * One open task per activity. Extra approval copies are closed, and a reassigned copy is the one kept.
  * An overlay that belonged to a closed copy moves onto the kept task when that task has none.
  */
-export async function collapseDuplicateDashboardTasks(actions = [], overlays = null, { preferId = "" } = {}) {
+export async function collapseDuplicateDashboardTasks(actions = [], overlays = null, { preferId = "", persist = true } = {}) {
     const pending = (actions || []).filter((action) => (
         action
         && !noticeSkipsTaskManager(action.requestType)
@@ -1562,8 +1583,8 @@ export async function collapseDuplicateDashboardTasks(actions = [], overlays = n
         ));
         hiddenOverlayIds.add(String(move.overlayId));
     }
-    if (writes.length) await Promise.all(writes);
-    if (cancelIds.length) {
+    if (persist && writes.length) await Promise.all(writes);
+    if (persist && cancelIds.length) {
         const needles = cancelIds.map((id) => String(id).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
         await DashboardAction.updateMany(
             {
@@ -1600,16 +1621,14 @@ export async function collapseOpenDuplicatesOf(action) {
     await collapseDuplicateDashboardTasks(siblings, null, { preferId: String(action._id) });
 }
 
-export function displayStatus(rawStatus, requestType, requestedKey, todayKey) {
+export function displayStatus(rawStatus, requestType, requestedKey, todayKey, dueDate) {
     const status = String(rawStatus || "Pending");
     if (status === "Approved") return "Completed";
     if (status === "Rejected") return "Rejected";
     if (status === "Dismissed") return "Dismissed";
     if (!PENDING_STATUSES.has(status)) return status || "Pending";
 
-    const age = daysBetween(requestedKey, todayKey);
-    // A pending task stays pending. After 2 days it is also overdue.
-    if (age >= 2) return "Pending Due";
+    if (dueDatePassed(dueDate || requestedKey, todayKey)) return "Overdue";
     if (status === "On Hold") return "On Hold";
     return "Pending";
 }
@@ -1630,6 +1649,62 @@ function percentChange(current, previous) {
     if (!previous && !current) return 0;
     if (!previous) return 100;
     return Math.round(((current - previous) / previous) * 100);
+}
+
+const LIST_MAINTENANCE_TTL_MS = 60 * 1000;
+let listMaintenanceAt = 0;
+let listMaintenanceFlight = null;
+
+/** Reminder scans stay on the scheduled jobs. The task list only aligns open work, and not on every refresh. */
+async function runTaskListMaintenance() {
+    if (Date.now() - listMaintenanceAt < LIST_MAINTENANCE_TTL_MS) return;
+    if (listMaintenanceFlight) return listMaintenanceFlight;
+    listMaintenanceFlight = (async () => {
+        await syncPendingSalaryEnrollmentTasks();
+        try {
+            await syncSalaryMonthOpenTasks();
+        } catch (error) {
+            console.error("Salary month tasks:", error?.message || error);
+        }
+        try {
+            await Promise.all([
+                ensurePendingUtilityReminderTasks(),
+                ensureNotificationTasks(),
+            ]);
+        } catch (error) {
+            console.error("Month-start reminder tasks:", error?.message || error);
+        }
+        try {
+            await alignOpenWorkOrderKickOffTasks();
+        } catch (error) {
+            console.error("Kick off tasks:", error?.message || error);
+        }
+        try {
+            await foldOpenLpoApprovalTasks();
+        } catch (error) {
+            console.error("LPO approval tasks:", error?.message || error);
+        }
+        try {
+            await ensureOpenPurchaserTasks();
+        } catch (error) {
+            console.error("Purchaser tasks:", error?.message || error);
+        }
+        try {
+            await restoreMissingFleetHandoverNotices();
+        } catch (error) {
+            console.error("Handover notices:", error?.message || error);
+        }
+        try {
+            await restoreVehicleServicesClosedAsDuplicates();
+            await realignMismatchedVehicleServiceTasks();
+        } catch (error) {
+            console.error("Restore vehicle service tasks:", error?.message || error);
+        }
+        listMaintenanceAt = Date.now();
+    })().finally(() => {
+        listMaintenanceFlight = null;
+    });
+    return listMaintenanceFlight;
 }
 
 export async function viewerMaySeeAllNotifications(req) {
@@ -1671,41 +1746,13 @@ export const getTaskManagerNotifications = async (req, res) => {
             });
         }
         const viewer = await resolveTaskViewer(req);
+        const listScope = String(req.query?.scope || "all").trim().toLowerCase();
+        const openOnly = listScope === "open";
+        const closedOnly = listScope === "closed";
         const flowchartHrPromise = loadFlowchartHr().catch(() => null);
         const accountsHolderPromise = getDepartmentHOD("finance").catch(() => null);
         const adminHolderPromise = getDepartmentHOD("admincontroller").catch(() => null);
         const assetControllerHolderPromise = getDepartmentHOD("assetcontroller").catch(() => null);
-        await syncPendingSalaryEnrollmentTasks();
-        try {
-            await syncSalaryMonthOpenTasks();
-        } catch (error) {
-            console.error("Salary month tasks:", error?.message || error);
-        }
-        try {
-            await processUtilityBillPaymentDayReminders();
-            await processVehicleAccessFuelReminders();
-            await Promise.all([
-                ensurePendingUtilityReminderTasks(),
-                ensureNotificationTasks(),
-            ]);
-        } catch (error) {
-            console.error("Month-start reminder tasks:", error?.message || error);
-        }
-        try {
-            await alignOpenWorkOrderKickOffTasks();
-        } catch (error) {
-            console.error("Kick off tasks:", error?.message || error);
-        }
-        try {
-            await foldOpenLpoApprovalTasks();
-        } catch (error) {
-            console.error("LPO approval tasks:", error?.message || error);
-        }
-        try {
-            await ensureOpenPurchaserTasks();
-        } catch (error) {
-            console.error("Purchaser tasks:", error?.message || error);
-        }
         const [flowchartHr, accountsHolder, adminHolder, assetControllerHolder] = await Promise.all([
             flowchartHrPromise,
             accountsHolderPromise,
@@ -1722,22 +1769,15 @@ export const getTaskManagerNotifications = async (req, res) => {
             console.error("Promote due tasks failed:", error);
         });
 
-        try {
-            await restoreMissingFleetHandoverNotices();
-        } catch (error) {
-            console.error("Handover notices:", error?.message || error);
-        }
+        if (!openOnly) await reopenAutoCancelledMomRows();
 
-        await reopenAutoCancelledMomRows();
-        try {
-            await restoreVehicleServicesClosedAsDuplicates();
-            await realignMismatchedVehicleServiceTasks();
-        } catch (error) {
-            console.error("Restore vehicle service tasks:", error?.message || error);
-        }
-
+        const actionFilter = openOnly
+            ? { status: { $in: ["Pending", "On Hold"] } }
+            : closedOnly
+                ? { status: { $nin: ["Pending", "On Hold"] } }
+                : {};
         const [actions, people] = await Promise.all([
-            DashboardAction.find({})
+            DashboardAction.find(actionFilter)
                 .select(
                     "assignedTo assignedToEmpId requestId requestType status subjectEmployeeId subjectName requestedDate requestedByName actionedDate extra1 extra2 extra3 createdAt taskNumber comment",
                 )
@@ -1823,20 +1863,61 @@ export const getTaskManagerNotifications = async (req, res) => {
         const thisMonth = monthKeyFromDateKey(todayKey);
         const lastMonth = shiftMonth(todayParts[0], todayParts[1], -1);
 
-        try {
-            await ensureOpenNotificationTasks(actions);
-            await ensureOpenNoticeTasks(actions);
-        } catch (noticeError) {
-            console.error("Open notification tasks:", noticeError?.message || noticeError);
+        if (!closedOnly && !openOnly) {
+            try {
+                await ensureOpenNotificationTasks(actions);
+                await ensureOpenNoticeTasks(actions);
+            } catch (noticeError) {
+                console.error("Open notification tasks:", noticeError?.message || noticeError);
+            }
         }
-
-        const manualRows = await TaskManagerTask.find({})
-            .select(
-                "taskType priority taskName description assignee assigneeEmpId assigneeName completionDate originalCompletionDate requestedByName requestedByUserId status createdAt updatedAt sourceDashboardActionId closeRequest history taskNumber",
-            )
+        const taskSelect = "taskType priority taskName description assignee assigneeEmpId assigneeName completionDate originalCompletionDate requestedByName requestedByUserId taskOwnerName originalAssigneeId originalAssigneeEmpId originalAssigneeName status createdAt updatedAt sourceDashboardActionId closeRequest taskNumber";
+        const actionIds = (actions || []).map((action) => action._id).filter(Boolean);
+        const manualFilter = openOnly
+            ? {
+                $or: [
+                    { sourceDashboardActionId: { $in: actionIds } },
+                    {
+                        $and: [
+                            { $or: [{ sourceDashboardActionId: null }, { sourceDashboardActionId: { $exists: false } }] },
+                            { status: { $in: ["Pending", "In Progress"] } },
+                        ],
+                    },
+                ],
+            }
+            : closedOnly
+                ? {
+                    $or: [
+                        { sourceDashboardActionId: { $in: actionIds } },
+                        {
+                            $and: [
+                                { $or: [{ sourceDashboardActionId: null }, { sourceDashboardActionId: { $exists: false } }] },
+                                { status: { $nin: ["Pending", "In Progress"] } },
+                            ],
+                        },
+                    ],
+                }
+                : {};
+        const manualRows = await TaskManagerTask.find(manualFilter)
+            .select(taskSelect)
             .lean()
             .maxTimeMS(10000);
-        await promotion;
+        const historyIds = manualRows
+            .filter((row) => {
+                const original = String(row.originalAssigneeName || row.closeRequest?.originalAssigneeName || "").trim().toLowerCase();
+                const current = String(row.assigneeName || "").trim().toLowerCase();
+                return Boolean(original && current && original !== current);
+            })
+            .map((row) => row._id);
+        if (historyIds.length) {
+            const histories = await TaskManagerTask.find({ _id: { $in: historyIds } })
+                .select("history")
+                .lean()
+                .maxTimeMS(8000);
+            const historyById = new Map(histories.map((row) => [String(row._id), row.history || []]));
+            for (const row of manualRows) row.history = historyById.get(String(row._id)) || [];
+        }
+        if (!openOnly) await promotion;
         const createdRows = [];
         for (const row of manualRows) {
             if (!row.sourceDashboardActionId) createdRows.push(row);
@@ -1854,19 +1935,21 @@ export const getTaskManagerNotifications = async (req, res) => {
         };
 
         const summary = { total: 0, pending: 0, pendingDue: 0, completed: 0 };
-        await alignDecidedGeneralHubTasks(actions);
+        if (!closedOnly && !openOnly) await alignDecidedGeneralHubTasks(actions);
         const preparedFines = await collapsePendingFineDashboardRows(actions);
         const fineOverlays = new Map();
         for (const row of manualRows) {
             if (row.sourceDashboardActionId) fineOverlays.set(String(row.sourceDashboardActionId), row);
         }
-        await alignOpenFineDashboardRows(preparedFines.rows, fineOverlays);
-        await alignOpenLeaveAttendanceAssignees(preparedFines.rows, fineOverlays);
-        const collapsedTasks = await collapseDuplicateDashboardTasks(preparedFines.rows, manualRows);
-        try {
-            await completeFinishedSystemWorkflowTasks({ actions, tasks: manualRows, force: true });
-        } catch (finishError) {
-            console.error("Complete finished system and workflow tasks:", finishError);
+        if (!closedOnly && !openOnly) {
+            await alignOpenFineDashboardRows(preparedFines.rows, fineOverlays);
+            await alignOpenLeaveAttendanceAssignees(preparedFines.rows, fineOverlays);
+        }
+        const collapsedTasks = await collapseDuplicateDashboardTasks(preparedFines.rows, manualRows, { persist: !openOnly });
+        if (!closedOnly && !openOnly) {
+            void completeFinishedSystemWorkflowTasks({ actions, tasks: manualRows }).catch((finishError) => {
+                console.error("Complete finished system and workflow tasks:", finishError);
+            });
         }
         const overlayByAction = collapsedTasks.overlayByAction;
         const hiddenOverlayIds = collapsedTasks.hiddenOverlayIds;
@@ -2017,8 +2100,16 @@ export const getTaskManagerNotifications = async (req, res) => {
                 action,
                 overlay,
             );
-            const originalAssigneeName = noticeOpen ? "" : String(overlay?.closeRequest?.originalAssigneeName || "").trim();
-            const originalAssigneeId = noticeOpen ? "" : String(overlay?.closeRequest?.originalAssigneeId || "");
+            const originalAssigneeName = String(
+                overlay?.originalAssigneeName
+                || overlay?.closeRequest?.originalAssigneeName
+                || "",
+            ).trim();
+            const originalAssigneeId = String(
+                overlay?.originalAssigneeId
+                || overlay?.closeRequest?.originalAssigneeId
+                || "",
+            );
             const requesterName = requesterBase;
             const assigneeClosed = !noticeOpen && (
                 String(overlay?.status || "") === "Completed"
@@ -2071,6 +2162,7 @@ export const getTaskManagerNotifications = async (req, res) => {
                 requestType: action.requestType,
                 requestedKey,
                 todayKey,
+                dueDate: overlay?.completionDate || action.requestedDate || requestedAt,
                 taskType: overlay?.taskType,
                 category,
                 closeRequest: serviceStillOpen ? null : overlay?.closeRequest,
@@ -2093,10 +2185,10 @@ export const getTaskManagerNotifications = async (req, res) => {
 
             summary.total += 1;
             bump("total", requestMonth);
-            if (status === "Pending" || status === "On Hold" || status === "Pending Due" || status === "In Progress" || status === "Reopened" || status === "Open" || status === "Pending Review") {
+            if (status === "Pending" || status === "On Hold" || status === "Pending Due" || status === "Overdue" || status === "In Progress" || status === "Reopened" || status === "Open" || status === "Pending Review") {
                 summary.pending += 1;
                 bump("pending", requestMonth);
-                if (status === "Pending Due") {
+                if (status === "Pending Due" || status === "Overdue") {
                     summary.pendingDue += 1;
                     bump("pendingDue", requestMonth);
                 }
@@ -2110,7 +2202,7 @@ export const getTaskManagerNotifications = async (req, res) => {
                 manual: false,
                 workflowLocked: action.requestType !== "Task Manager",
                 canEdit: access.canEdit,
-                canReassign: access.canReassign,
+                canReassign: access.canReassign && taskAllowsManualReassign(category),
                 canAssign: access.canAssign,
                 canReturn: viewerCanReturnTask(viewer, overlay),
                 canDelete: status === "Rejected" || status === "Cancelled"
@@ -2167,9 +2259,10 @@ export const getTaskManagerNotifications = async (req, res) => {
                 requesterName: listedRequester.name,
                 requesterBaseName: listedRequester.base,
                 requesterPhoto: listedRequester.photo,
+                taskOwnerName: String(overlay?.taskOwnerName || requesterBase || "System").trim() || "System",
                 originalAssigneeName,
                 originalAssigneeId,
-                originalAssigneeEmpId: assigneeCleared ? "" : (assigneeDisplay.originalAssigneeEmpId || String(overlay?.closeRequest?.originalAssigneeEmpId || "").trim()),
+                originalAssigneeEmpId: assigneeCleared ? "" : (assigneeDisplay.originalAssigneeEmpId || String(overlay?.originalAssigneeEmpId || overlay?.closeRequest?.originalAssigneeEmpId || "").trim()),
                 ...assigneeDisplay,
                 assigneeId: assigneeCleared
                     ? ""
@@ -2204,8 +2297,7 @@ export const getTaskManagerNotifications = async (req, res) => {
                             requestedByUserId: overlay?.requestedByUserId,
                             requestType: action.requestType,
                             closed: assigneeClosed
-                                || Boolean(overlay?.closeRequest?.reassignmentReleased)
-                                || (isGeneralHubRequestType(action.requestType) && ["Approved", "Completed", "Closed"].includes(String(action.status || ""))),
+                                || Boolean(overlay?.closeRequest?.reassignmentReleased),
                         })
                         || flowchartHrOwnsTask(viewer, action, flowchartHr)
                         || viewerOwnsSharedBell(viewer, action, bellHolders)
@@ -2260,6 +2352,7 @@ export const getTaskManagerNotifications = async (req, res) => {
             const status = statusShownOnList({
                 requestedKey,
                 todayKey,
+                dueDate: row.completionDate,
                 taskType: row.taskType,
                 closeRequest: row.closeRequest,
                 storedStatus: row.status,
@@ -2274,8 +2367,8 @@ export const getTaskManagerNotifications = async (req, res) => {
                 ? ""
                 : (cleanRequester(heldAssignee) || personName(assignee) || row.assigneeName || row.assigneeEmpId || "Unassigned");
             const requesterBase = String(row.requestedByName || "").trim() || "System";
-            const originalAssigneeName = String(row.closeRequest?.originalAssigneeName || "").trim();
-            const originalAssigneeId = String(row.closeRequest?.originalAssigneeId || "");
+            const originalAssigneeName = String(row.originalAssigneeName || row.closeRequest?.originalAssigneeName || "").trim();
+            const originalAssigneeId = String(row.originalAssigneeId || row.closeRequest?.originalAssigneeId || "");
             const requesterName = requesterBase;
             const assigneeId = assigneeCleared ? "" : String(row.assignee || "");
             const blocksDelete = assigneeBlocksDelete({
@@ -2304,10 +2397,10 @@ export const getTaskManagerNotifications = async (req, res) => {
             if (status === "Closed" || status === "Completed") {
                 summary.completed += 1;
                 bump("completed", completedMonth);
-            } else if (status === "Pending" || status === "Pending Due" || status === "Pending Review" || status === "Open" || status === "Reopened") {
+            } else if (status === "Pending" || status === "Pending Due" || status === "Overdue" || status === "Pending Review" || status === "Open" || status === "Reopened") {
                 summary.pending += 1;
                 bump("pending", requestMonth);
-                if (status === "Pending Due") {
+                if (status === "Pending Due" || status === "Overdue") {
                     summary.pendingDue += 1;
                     bump("pendingDue", requestMonth);
                 }
@@ -2323,11 +2416,9 @@ export const getTaskManagerNotifications = async (req, res) => {
                     : moduleForExpiryOwner(row.description))
                 : moduleForText(row.taskName, row.description, row.taskType);
             const sourceType = String(sourceAction?.requestType || "").trim();
-            const category = isWorkOrderRequestType(sourceType)
-                ? "Project Task"
-                : sourceType === "Inventory Bill Draft"
-                    ? "Workflow Task"
-                    : displayTaskType(row.taskType);
+            const category = sourceType && sourceType !== "Task Manager"
+                ? taskCategory(sourceType, sourceAction?.extra2 || "")
+                : displayTaskType(row.taskType);
             const listedRequester = requesterForTask(sourceType, requesterName, requesterBase);
             const access = listedTaskAccess(viewer, {
                 assigneeId,
@@ -2344,7 +2435,7 @@ export const getTaskManagerNotifications = async (req, res) => {
                 manual: true,
                 workflowLocked: false,
                 canEdit: access.canEdit,
-                canReassign: access.canReassign,
+                canReassign: access.canReassign && taskAllowsManualReassign(category),
                 canAssign: access.canAssign,
                 canReturn: viewerCanReturnTask(viewer, row),
                 canDelete: status === "Rejected" || status === "Cancelled"
@@ -2395,9 +2486,10 @@ export const getTaskManagerNotifications = async (req, res) => {
                 requesterName: listedRequester.name,
                 requesterBaseName: listedRequester.base,
                 requesterPhoto: listedRequester.photo,
+                taskOwnerName: String(row.taskOwnerName || requesterBase || "System").trim() || "System",
                 originalAssigneeName,
                 originalAssigneeId,
-                originalAssigneeEmpId: assigneeCleared ? "" : (assigneeDisplay.originalAssigneeEmpId || String(row.closeRequest?.originalAssigneeEmpId || "").trim()),
+                originalAssigneeEmpId: assigneeCleared ? "" : (assigneeDisplay.originalAssigneeEmpId || String(row.originalAssigneeEmpId || row.closeRequest?.originalAssigneeEmpId || "").trim()),
                 ...assigneeDisplay,
                 assigneeId: assigneeCleared
                     ? ""
@@ -2489,7 +2581,6 @@ export const getTaskManagerNotifications = async (req, res) => {
             task.mainAssigneePhoto = await signPhoto(task.mainAssigneePhoto);
             task.reassignedAssigneePhoto = await signPhoto(task.reassignedAssigneePhoto);
         }));
-
         tasks.sort((a, b) => {
             const aTime = new Date(a.requestDate || a.createdAt || 0).getTime();
             const bTime = new Date(b.requestDate || b.createdAt || 0).getTime();
@@ -2512,6 +2603,29 @@ export const getTaskManagerNotifications = async (req, res) => {
             await attachWorkOrderProjectNames(tasks);
         } catch (projectNameError) {
             console.error("Work order project names failed:", projectNameError);
+        }
+
+        if (openOnly) {
+            void (async () => {
+                await reopenAutoCancelledMomRows();
+                await ensureOpenNotificationTasks(actions);
+                await ensureOpenNoticeTasks(actions);
+                await alignDecidedGeneralHubTasks(actions);
+                const overlays = new Map();
+                for (const row of manualRows) {
+                    if (row.sourceDashboardActionId) overlays.set(String(row.sourceDashboardActionId), row);
+                }
+                await alignOpenFineDashboardRows(actions, overlays);
+                await alignOpenLeaveAttendanceAssignees(actions, overlays);
+                await collapseDuplicateDashboardTasks(actions, manualRows);
+                await completeFinishedSystemWorkflowTasks({ actions, tasks: manualRows });
+            })().catch((repairError) => {
+                console.error("Task list repair:", repairError?.message || repairError);
+            });
+        } else {
+            void runTaskListMaintenance().catch((maintenanceError) => {
+                console.error("Task list maintenance:", maintenanceError?.message || maintenanceError);
+            });
         }
 
         return res.status(200).json({
@@ -2932,11 +3046,9 @@ export async function listProfileEmployeeTasks({ employeeId, employeeCode, emplo
                     ? "Cancelled"
                     : row.status === "Rejected"
                         ? "Rejected"
-                        : open && daysBetween(requestedKey, todayKey) >= 2
-                            ? "Pending Due"
-                            : "Pending";
+                        : overdueOpenStatus("Pending", row.completionDate, todayKey);
             const requesterBase = String(row.requestedByName || "").trim() || "System";
-            const originalAssigneeName = String(row.closeRequest?.originalAssigneeName || "").trim();
+            const originalAssigneeName = String(row.originalAssigneeName || row.closeRequest?.originalAssigneeName || "").trim();
             const requesterName = requesterBase;
             const assigneeId = String(row.assignee || "");
             const assigneeEmpId = String(row.assigneeEmpId || "").trim();
@@ -3165,12 +3277,6 @@ const OPEN_MANUAL_STATUSES = new Set(["Pending", "In Progress"]);
 
 /** Open tasks assigned to the logged-in user. This is the Task Manager sidebar badge. */
 export async function countOpenTasksForAssignee(viewer) {
-    try {
-        await restoreVehicleServicesClosedAsDuplicates();
-        await realignMismatchedVehicleServiceTasks();
-    } catch (error) {
-        console.error("Restore vehicle service tasks:", error?.message || error);
-    }
     const ids = [viewer?.employeeObjectId, viewer?.userId].map((value) => String(value || "")).filter(isObjectId);
     const code = String(viewer?.employeeId || "").trim();
     const assigneeOr = [];
@@ -3303,5 +3409,49 @@ export const getTaskManagerAssigneeCount = async (req, res) => {
     } catch (error) {
         console.error("Task manager assignee count error:", error);
         return res.status(500).json({ message: "Failed to count tasks", count: 0 });
+    }
+};
+
+/** Open expiry tasks for one employee, so the document row can open the same task. */
+export const getEmployeeExpiryTasks = async (req, res) => {
+    try {
+        const employeeId = String(req.query?.employeeId || "").trim();
+        const employeeCode = String(req.query?.employeeCode || "").trim();
+        if (!employeeId && !employeeCode) return res.status(200).json({ tasks: [] });
+        const ownerOr = [];
+        if (employeeId) {
+            ownerOr.push({ requestId: employeeId }, { subjectEmployeeId: employeeId });
+        }
+        if (employeeCode) ownerOr.push({ subjectEmployeeId: employeeCode });
+        const actions = await DashboardAction.find({
+            status: { $in: ["Pending", "On Hold"] },
+            requestType: /Expiry|Not Renew/i,
+            $or: ownerOr,
+        })
+            .select("_id extra1 extra2 requestType requestId taskNumber subjectEmployeeId")
+            .lean()
+            .maxTimeMS(8000);
+        const overlays = actions.length
+            ? await TaskManagerTask.find({
+                sourceDashboardActionId: { $in: actions.map((row) => row._id) },
+                status: { $nin: ["Completed", "Cancelled", "Rejected"] },
+            })
+                .select("sourceDashboardActionId taskNumber")
+                .lean()
+            : [];
+        const overlayByAction = new Map(overlays.map((row) => [String(row.sourceDashboardActionId), row]));
+        const tasks = actions.map((action) => {
+            const overlay = overlayByAction.get(String(action._id));
+            return {
+                actionId: String(action._id),
+                taskNumber: overlay?.taskNumber || action.taskNumber || "",
+                label: String(action.extra1 || "").trim(),
+                requestType: action.requestType || "",
+            };
+        });
+        return res.status(200).json({ tasks });
+    } catch (error) {
+        console.error("Employee expiry tasks:", error);
+        return res.status(500).json({ message: "Failed to load document tasks", tasks: [] });
     }
 };

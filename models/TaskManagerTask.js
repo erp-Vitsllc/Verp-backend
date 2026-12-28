@@ -32,6 +32,10 @@ const taskManagerTaskSchema = new mongoose.Schema(
         attachments: { type: [attachmentSchema], default: [] },
         requestedByName: { type: String, default: "" },
         requestedByUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+        taskOwnerName: { type: String, default: "" },
+        originalAssigneeId: { type: mongoose.Schema.Types.ObjectId, ref: "EmployeeBasic", default: null },
+        originalAssigneeEmpId: { type: String, default: "" },
+        originalAssigneeName: { type: String, default: "" },
         sourceDashboardActionId: { type: mongoose.Schema.Types.ObjectId, default: null },
         taskNumber: { type: String },
         status: {
@@ -178,5 +182,30 @@ taskManagerTaskSchema.index({ assignee: 1, status: 1 });
 taskManagerTaskSchema.index({ sourceDashboardActionId: 1 });
 taskManagerTaskSchema.index({ taskNumber: 1 });
 guardStoredTaskNumber(taskManagerTaskSchema);
+
+taskManagerTaskSchema.pre("save", async function keepTaskOwnerAndOriginalAssignee() {
+    if (this.isNew) {
+        if (!String(this.taskOwnerName || "").trim()) this.taskOwnerName = String(this.requestedByName || "").trim();
+        if (!this.originalAssigneeId && this.assignee) this.originalAssigneeId = this.assignee;
+        if (!String(this.originalAssigneeEmpId || "").trim()) this.originalAssigneeEmpId = String(this.assigneeEmpId || "").trim();
+        if (!String(this.originalAssigneeName || "").trim()) this.originalAssigneeName = String(this.assigneeName || "").trim();
+        return;
+    }
+    const existing = await this.constructor.findById(this._id)
+        .select("requestedByName requestedByUserId taskOwnerName originalAssigneeId originalAssigneeEmpId originalAssigneeName")
+        .lean();
+    if (!existing) return;
+    const owner = String(existing.taskOwnerName || existing.requestedByName || "").trim();
+    if (owner) {
+        this.taskOwnerName = owner;
+        this.requestedByName = String(existing.requestedByName || owner).trim() || owner;
+    }
+    if (existing.requestedByUserId) this.requestedByUserId = existing.requestedByUserId;
+    if (existing.originalAssigneeId) this.originalAssigneeId = existing.originalAssigneeId;
+    if (String(existing.originalAssigneeName || "").trim()) {
+        this.originalAssigneeName = existing.originalAssigneeName;
+        this.originalAssigneeEmpId = existing.originalAssigneeEmpId || this.originalAssigneeEmpId;
+    }
+});
 
 export default mongoose.model("TaskManagerTask", taskManagerTaskSchema);

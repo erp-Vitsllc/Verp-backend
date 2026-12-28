@@ -176,7 +176,7 @@ router.get("/request-loan", (req, res) => {
 });
 
 import { getDashboardStats } from "../controllers/stats/getDashboardStats.js";
-import { getTaskManagerAssigneeCount, getTaskManagerNotifications } from "../controllers/stats/getTaskManagerNotifications.js";
+import { getEmployeeExpiryTasks, getTaskManagerAssigneeCount, getTaskManagerNotifications } from "../controllers/stats/getTaskManagerNotifications.js";
 import { createTaskManagerTask, getTaskManagerAssignees } from "../controllers/stats/createTaskManagerTask.js";
 import { getInheritedTaskAction } from "../utils/reassigneeTaskPower.js";
 import {
@@ -693,6 +693,7 @@ router.get("/dashboard/user-stats", getUserActivityStats);
 
 // Company-wide notification list for Task Manager. Read-only.
 router.get("/task-manager/notifications", getTaskManagerNotifications);
+router.get("/task-manager/expiry-tasks", getEmployeeExpiryTasks);
 router.get("/task-manager/inherited-action", getInheritedTaskAction);
 router.get("/task-manager/assignee-count", getTaskManagerAssigneeCount);
 router.get("/task-manager/assignees", getTaskManagerAssignees);

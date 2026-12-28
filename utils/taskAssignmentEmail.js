@@ -75,14 +75,23 @@ export function taskAssignmentEmail({
     updatedAt = "",
     remarks = "",
     link = "",
+    taskType = "",
+    taskOwner = "",
+    dueDate = "",
+    requiredAction = "",
+    subject: subjectOverride = "",
 } = {}) {
     const title = clean(heading) || "Task Assigned";
     const name = clean(taskName) || "Task";
     const number = clean(taskNumber);
     const state = clean(status) || "Pending";
     const pill = statusColors(state);
-    const subjectPrefix = /reassign/i.test(title) ? "Task reassigned to you" : "Task assigned to you";
-    const subject = `${subjectPrefix}: ${name}`;
+    const subjectPrefix = /reassign/i.test(title)
+        ? "Task reassigned to you"
+        : /notification/i.test(title)
+            ? "Task notification"
+            : "Task assigned to you";
+    const subject = clean(subjectOverride) || `${subjectPrefix}: ${name}`;
     const created = taskMailDate(createdAt);
     const updated = taskMailDateTime(updatedAt);
     const href = clean(link);
@@ -117,14 +126,19 @@ export function taskAssignmentEmail({
     </tr>
     <tr>
       <td style="padding:8px 22px 4px;">
+        ${fieldLine("Task Number", number)}
+        ${fieldLine("Task Type", taskType)}
         ${fieldLine("Task Name", name)}
         ${fieldLine("Task Description", description)}
         ${fieldLine("Created Date", created)}
+        ${fieldLine("Task Owner", taskOwner)}
         ${fieldLine("Assigned By", assignedBy)}
-        ${fieldLine("Assigned To", assignedTo)}
+        ${fieldLine("Current Assignee", assignedTo)}
+        ${fieldLine("Due Date", taskMailDate(dueDate) || dueDate)}
       </td>
     </tr>
     ${latest ? `<tr><td style="padding:4px 22px 0;"><div style="border-top:1px solid #e5e7eb;margin:8px 0 16px;"></div><div style="font-size:16px;font-weight:700;color:#111827;margin:0 0 12px;">Latest Update</div>${latest}</td></tr>` : ""}
+    ${requiredAction ? `<tr><td style="padding:4px 22px 8px;"><div style="font-size:16px;font-weight:700;color:#111827;margin:0 0 12px;">Required Action</div>${fieldLine("Action", requiredAction)}</td></tr>` : ""}
     ${href ? `<tr><td style="padding:8px 22px 18px;"><a href="${escapeHtml(href)}" style="display:block;background:#2563eb;color:#ffffff;text-decoration:none;text-align:center;font-weight:700;font-size:16px;padding:14px 16px;border-radius:8px;">Open Task in ERP<span style="display:block;font-size:12px;font-weight:400;margin-top:4px;">&#8599;</span></a></td></tr>` : ""}
     <tr>
       <td style="padding:8px 22px 20px;border-top:1px solid #e5e7eb;text-align:center;color:#64748b;font-size:13px;line-height:1.5;">

@@ -28,16 +28,16 @@ export const getEmailReminderStageMarker = (daysUntilExpiry) => {
     return null;
 };
 
-/** Pending HR dashboard tasks within 10 days of expiry (incl. 0), or overdue. */
+/** One system task is created 30 days before expiry and stays open while overdue. */
 export const isExpiryTaskWindow = (daysUntilExpiry) =>
-    daysUntilExpiry != null && daysUntilExpiry <= 10;
+    daysUntilExpiry != null && daysUntilExpiry <= 30;
 
 /** True when a certificate is past expiry (strictly before today). */
 export const isCertificateExpired = (daysUntilExpiry) =>
     daysUntilExpiry != null && daysUntilExpiry < 0;
 
 /**
- * HR notification tasks for certificates: milestone window (<=10 incl. expiry day)
+ * HR notification tasks for certificates: milestone window (<=30 incl. expiry day)
  * or any overdue certificate.
  */
 export const isCertificateExpiryHrTaskDue = (daysUntilExpiry) =>

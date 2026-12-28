@@ -92,7 +92,7 @@ test("only a system or workflow task is eligible", () => {
     assert.equal(categoryForAutoComplete(
         { taskType: "Workflow Task" },
         { requestType: "Employee Certificate Request" },
-    ), "General Task");
+    ), "Workflow Task");
     assert.equal(categoryForAutoComplete(
         { taskType: "System Task" },
         { requestType: "Salary Enrollment", extra2: "pending for enrollment" },

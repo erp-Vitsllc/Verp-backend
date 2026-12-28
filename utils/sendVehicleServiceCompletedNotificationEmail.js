@@ -247,60 +247,26 @@ async function ownerEmail(asset) {
     return employeeEmail(asset?.assignedTo);
 }
 
-function escapeRegex(value) {
-    return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-async function employeeByExactName(name) {
-    const cleaned = String(name || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
-    if (!cleaned) return null;
-    const parts = cleaned.split(/\s+/).filter(Boolean);
-    const query = parts.length === 1
-        ? { firstName: new RegExp(`^${escapeRegex(parts[0])}$`, 'i') }
-        : {
-            firstName: new RegExp(`^${escapeRegex(parts[0])}$`, 'i'),
-            lastName: new RegExp(`^${escapeRegex(parts.slice(1).join(' '))}$`, 'i'),
-        };
-    const matches = await EmployeeBasic.find(query).select(EMP_SELECT).limit(2).lean();
-    return matches.length === 1 ? matches[0] : null;
-}
-
-async function collectRecipientEmails(asset, service, remark) {
+async function collectRecipientEmails(asset, service) {
     const emails = [];
     const add = (value) => {
         const email = String(value || '').trim().toLowerCase();
         if (email && !emails.includes(email)) emails.push(email);
     };
 
-    const requester = await creatorEmployeeFromService(service);
-    add(await employeeEmail(requester));
     add(await ownerEmail(asset));
+    add(await employeeEmail(await creatorEmployeeFromService(service)));
 
     for (const department of ['admincontroller', 'hr', 'accounts']) {
         add(await employeeEmail(await getDepartmentHOD(department)));
     }
 
-    const named = [
-        remark.adminOfficerAcceptedByName,
-        remark.hrReviewApprovedByName || remark.hrApprovedByName,
-        remark.accountsQuoteApprovedByName || remark.accountsApprovedByName,
-        remark.garageSubmittedByName,
-        remark.serviceCompletedByName,
-        remark.vehicleDrivenByName,
-        remark.handedOverToName,
-    ];
-    for (const name of named) {
-        add(await employeeEmail(await employeeByExactName(name)));
-    }
-
-    add(await employeeEmail(remark.carDrivenByEmployeeId || remark.vehicleDrivenById));
-    add(await employeeEmail(remark.handedOverToId));
     return emails;
 }
 
 /**
- * After Complete Service — card email to everyone involved in the workflow.
- * One send per completed service (deduped).
+ * After Complete Service — one card email to the vehicle assignee, requester,
+ * Admin Officer, HR, and Accounts. No other completed-service emails.
  */
 export async function sendVehicleServiceCompletedNotificationEmail({
     asset,
@@ -348,7 +314,7 @@ export async function sendVehicleServiceCompletedNotificationEmail({
 
         const recipients = toOverride
             ? [String(toOverride).trim()].filter(Boolean)
-            : await collectRecipientEmails(asset, service, stored);
+            : await collectRecipientEmails(asset, service);
         if (!recipients.length) {
             console.warn('[VehicleServiceCompleted] No workflow recipient email — skip.');
             return { ok: false, reason: 'no-recipients' };

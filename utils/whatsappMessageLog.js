@@ -19,9 +19,18 @@ function actorId(actor) {
     return String(actor.id || actor._id || '').trim();
 }
 
+const WHATSAPP_MESSAGE_SOURCES = ['manual', 'auto', 'broadcast', 'template', 'webhook'];
+
 export function isAutoWhatsAppSource(source) {
     const value = String(source || '').trim().toLowerCase();
     return value === 'auto' || value === 'broadcast' || value === 'template';
+}
+
+/** Inbox rows only accept the stored source names. Any other send label is saved as auto. */
+export function inboxWhatsAppSource(source, fallback = 'auto') {
+    const value = String(source || '').trim().toLowerCase();
+    if (WHATSAPP_MESSAGE_SOURCES.includes(value)) return value;
+    return WHATSAPP_MESSAGE_SOURCES.includes(fallback) ? fallback : 'auto';
 }
 
 export async function resolveWhatsAppContact(phone) {
@@ -66,38 +75,60 @@ export async function logOutboundWhatsAppMessage({
     employeeId = '',
     contactName = '',
 } = {}) {
-    try {
-        const conversationPhone = normalizeWhatsAppPhone(phone);
-        if (!conversationPhone) return null;
+    const conversationPhone = normalizeWhatsAppPhone(phone);
+    if (!conversationPhone) return null;
 
-        const contact = await resolveWhatsAppContact(conversationPhone);
-        const success = result?.success === true;
+    const success = result?.success === true;
+    const loggedSource = inboxWhatsAppSource(source, 'auto');
+    let contact = { employeeId: '', contactName: '' };
+    try {
+        contact = await resolveWhatsAppContact(conversationPhone);
+    } catch (error) {
+        console.warn('[WhatsApp] contact lookup for log failed:', error?.message || error);
+    }
+    let fromPhone = '';
+    try {
         const account = await getWhatsAppBusinessIdentity();
-        const sender = actorName(actor) || (isAutoWhatsAppSource(source) ? 'Auto send' : 'ERP');
-        const doc = await WhatsAppMessage.create({
-            waMessageId: String(result?.messageId || '').trim(),
-            conversationPhone,
-            direction: 'out',
-            source: source || 'manual',
-            status: success ? 'sent' : 'failed',
-            messageType,
-            body: String(body || '').trim(),
-            mediaFileName: String(mediaFileName || '').trim(),
-            mediaUrl: String(mediaUrl || '').trim(),
-            templateName: String(templateName || '').trim(),
-            fromPhone: account.displayPhone || '',
-            toPhone: conversationPhone,
-            contactName: String(contactName || contact.contactName || '').trim(),
-            employeeId: String(employeeId || contact.employeeId || '').trim(),
-            sentByUserId: actorId(actor),
-            sentByName: sender,
-            error: success ? '' : formatWhatsAppFailure(result?.error, result?.metaError?.code),
-            occurredAt: new Date(),
-        });
-        return doc;
+        fromPhone = account?.displayPhone || '';
+    } catch (error) {
+        console.warn('[WhatsApp] sender lookup for log failed:', error?.message || error);
+    }
+
+    const payload = {
+        waMessageId: String(result?.messageId || '').trim(),
+        conversationPhone,
+        direction: 'out',
+        source: loggedSource,
+        status: success ? 'sent' : 'failed',
+        messageType,
+        body: String(body || '').trim(),
+        mediaFileName: String(mediaFileName || '').trim(),
+        mediaUrl: String(mediaUrl || '').trim(),
+        templateName: String(templateName || '').trim(),
+        fromPhone,
+        toPhone: conversationPhone,
+        contactName: String(contactName || contact.contactName || '').trim(),
+        employeeId: String(employeeId || contact.employeeId || '').trim(),
+        sentByUserId: actorId(actor),
+        sentByName: actorName(actor) || (isAutoWhatsAppSource(loggedSource) ? 'Auto send' : 'ERP'),
+        error: success ? '' : formatWhatsAppFailure(result?.error, result?.metaError?.code),
+        occurredAt: new Date(),
+    };
+
+    try {
+        return await WhatsAppMessage.create(payload);
     } catch (error) {
         console.warn('[WhatsApp] outbound log failed:', error?.message || error);
-        return null;
+        try {
+            return await WhatsAppMessage.create({
+                ...payload,
+                source: 'auto',
+                messageType: String(messageType || 'text').trim() || 'text',
+            });
+        } catch (retryError) {
+            console.warn('[WhatsApp] outbound log retry failed:', retryError?.message || retryError);
+            return null;
+        }
     }
 }
 

@@ -3431,31 +3431,6 @@ export const respondVehicleServiceScheduledPeriod = async (req, res) => {
                 hasServiceUpdates: true,
                 serviceRecordId,
             });
-            try {
-                const stakeholders = await resolveWorkflowStakeholders(asset, serviceRecordId);
-                const hr = await resolveAssigneeForStage(STAGE.HR);
-                const accounts = await resolveAssigneeForStage(STAGE.ACCOUNTS);
-                const admin = await resolveAssigneeForStage(STAGE.SCHEDULED);
-                for (const recipient of uniqRecipients([
-                    stakeholders.requester,
-                    stakeholders.assignedEmployee,
-                    stakeholders.primaryReportee,
-                    hr,
-                    accounts,
-                    admin,
-                ])) {
-                    await sendWorkflowEmailWithConsole({
-                        recipient,
-                        asset,
-                        stageLabel: 'Vehicle marked live',
-                        actionLabel: 'Service workflow completed',
-                        detailLine: `Service is marked live and completed. Vehicle status is restored to ${asset.status}.`,
-                        linkPath: vehicleServiceDetailsPathForWorkflow(asset, wf),
-                    });
-                }
-            } catch (notifyErr) {
-                console.error('[VehicleServiceWorkflow] go_live notify stakeholders failed:', notifyErr);
-            }
             persistWorkflowSnapshotToServiceSubdoc(asset);
             await asset.save();
             await closeAdminOfficerServiceTrackNotification({

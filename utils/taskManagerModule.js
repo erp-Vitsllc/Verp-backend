@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import nodemailer from "nodemailer";
-import { rememberSentEmail } from "./emailDispatch.js";
+import { buildEmailDedupeKey, rememberSentEmail, shouldSendErpEmail } from "./emailDispatch.js";
+import EmailNotificationLog from "../models/EmailNotificationLog.js";
 import DashboardAction from "../models/DashboardAction.js";
 import EmployeeBasic from "../models/EmployeeBasic.js";
 import TaskManagerTask from "../models/TaskManagerTask.js";
@@ -1113,12 +1114,41 @@ export async function sendTaskActivityEmail({ to = [], subject, html, recordId =
     const recipients = [...new Set(to.map((item) => String(item || "").trim()).filter(Boolean))];
     if (!mail || !recipients.length) return { sent: false, to: [] };
     const mailSubject = subject || "Task update";
-    await mail.transporter.sendMail({
-        from: mail.from,
-        to: recipients.join(", "),
-        subject: mailSubject,
-        html,
-    });
+    const dedupeKey = buildEmailDedupeKey([
+        "task-activity",
+        recordId,
+        emailType,
+        mailSubject,
+        recipients.join(","),
+    ]);
+    if (recordId && !(await shouldSendErpEmail(dedupeKey, { reminderWindowMs: 2 * 60 * 1000 }))) {
+        return { sent: true, to: recipients, duplicate: true };
+    }
+    try {
+        await mail.transporter.sendMail({
+            from: mail.from,
+            to: recipients.join(", "),
+            subject: mailSubject,
+            html,
+        });
+    } catch (error) {
+        try {
+            await EmailNotificationLog.create({
+                dedupeKey: `${dedupeKey}|failed|${Date.now()}`,
+                module: "Task Manager",
+                emailType,
+                recordId: String(recordId || ""),
+                from: mail.from,
+                to: recipients,
+                subject: mailSubject,
+                html,
+                metadata: { failed: true, error: String(error?.message || error) },
+            });
+        } catch (logError) {
+            console.error("Failed task email log:", logError?.message || logError);
+        }
+        throw error;
+    }
     if (recordId) {
         await rememberSentEmail({
             from: mail.from,
@@ -1129,6 +1159,26 @@ export async function sendTaskActivityEmail({ to = [], subject, html, recordId =
             module: "Task Manager",
             emailType,
         });
+        try {
+            await EmailNotificationLog.findOneAndUpdate(
+                { dedupeKey },
+                {
+                    $set: {
+                        module: "Task Manager",
+                        emailType,
+                        recordId: String(recordId),
+                        from: mail.from,
+                        to: recipients,
+                        subject: mailSubject,
+                        sentAt: new Date(),
+                        metadata: { deduped: true },
+                    },
+                },
+                { upsert: true },
+            );
+        } catch (logError) {
+            if (logError?.code !== 11000) console.error("Task email dedupe log:", logError?.message || logError);
+        }
     }
     return { sent: true, to: recipients };
 }

@@ -2,7 +2,6 @@ import DashboardAction from "../models/DashboardAction.js";
 import EmployeeBasic from "../models/EmployeeBasic.js";
 import Flowchart from "../models/Flowchart.js";
 import TaskManagerTask from "../models/TaskManagerTask.js";
-import { isGeneralHubRequestType } from "./employeeHubRequestTypes.js";
 import { noticeSkipsTaskManager } from "./taskManagerExcludedNotices.js";
 import { originalVehicleServiceRequester, personRequesterName } from "./vehicleServiceNotificationCopy.js";
 
@@ -54,7 +53,6 @@ function clean(value) {
 export function isAutomaticWorkflowHandoff(requestType) {
     const type = String(requestType || "").trim();
     if (!type || noticeSkipsTaskManager(type)) return false;
-    if (isGeneralHubRequestType(type)) return false;
     if (/expiry|not renew|card deleted|value missing|asset overdue|profile incomplete|payment reminder|fuel reminder|images missing|submit reminder/i.test(type)) return false;
     return true;
 }

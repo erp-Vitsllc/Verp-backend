@@ -16,20 +16,20 @@ test("a project task cannot be deleted", () => {
     }), false);
 });
 
-test("admin super user can delete system and workflow tasks", () => {
-    assert.equal(viewerMayDeleteTask(admin, { taskCategory: "Workflow Task" }), true);
-    assert.equal(viewerMayDeleteTask(admin, { taskCategory: "Work Flow Task" }), true);
-    assert.equal(viewerMayDeleteTask(admin, { taskCategory: "System Task" }), true);
+test("system, workflow, and project tasks cannot be deleted", () => {
+    assert.equal(viewerMayDeleteTask(admin, { taskCategory: "Workflow Task" }), false);
+    assert.equal(viewerMayDeleteTask(admin, { taskCategory: "Work Flow Task" }), false);
+    assert.equal(viewerMayDeleteTask(admin, { taskCategory: "System Task" }), false);
     assert.equal(viewerMayDeleteTask(admin, { taskCategory: "General Task" }), true);
     assert.equal(viewerMayDeleteTask(admin, { taskCategory: "General Task", requestedByUserId: "admin-1" }), true);
     assert.equal(viewerMayDeleteTask(admin, { taskCategory: "System Task", closed: true }), false);
 });
 
-test("only an admin can delete a completed or closed task of any type", () => {
+test("only an admin can delete a completed or closed general task", () => {
     for (const status of ["Completed", "Closed"]) {
-        assert.equal(viewerMayDeleteTask(admin, { taskCategory: "Workflow Task", status }), true);
-        assert.equal(viewerMayDeleteTask(admin, { taskCategory: "General Task", status }), true);
-        assert.equal(viewerMayDeleteTask(admin, { taskCategory: "System Task", status }), true);
+        assert.equal(viewerMayDeleteTask(admin, { taskCategory: "Workflow Task", status }), false);
+        assert.equal(viewerMayDeleteTask(admin, { taskCategory: "General Task", status }), false);
+        assert.equal(viewerMayDeleteTask(admin, { taskCategory: "System Task", status }), false);
         assert.equal(viewerMayDeleteTask(requester, {
             taskCategory: "Workflow Task",
             status,
@@ -89,7 +89,7 @@ test("assignment does not turn delete off for the requester or an admin", () => 
     }), false);
 });
 
-test("the requester can delete a general, system, or workflow task", () => {
+test("the requester can delete a general task", () => {
     assert.equal(viewerMayDeleteTask(requester, {
         taskCategory: "General Task",
         requestedByUserId: "user-9",
@@ -106,11 +106,11 @@ test("the requester can delete a general, system, or workflow task", () => {
     assert.equal(viewerMayDeleteTask(requester, {
         taskCategory: "Workflow Task",
         requestedByUserId: "user-9",
-    }), true);
+    }), false);
     assert.equal(viewerMayDeleteTask(requester, {
         taskCategory: "System Task",
         requestedByName: "Raseel Khan",
-    }), true);
+    }), false);
     assert.equal(viewerMayDeleteTask(other, {
         taskCategory: "Workflow Task",
         requestedByName: "Raseel Khan",
