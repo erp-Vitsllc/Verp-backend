@@ -8,6 +8,8 @@ import {
     firstStoredTaskNumber,
     formatTaskNumber,
     listedNumberAfterRefresh,
+    formatSubtaskNumber,
+    parseSubtaskNumber,
     parseTaskNumber,
 } from "./taskNumber.js";
 
@@ -40,6 +42,10 @@ describe("parseTaskNumber", () => {
         assert.equal(parseTaskNumber("task 218"), null);
         assert.equal(firstStoredTaskNumber("", "TSK-26-216", "TSK-26-218"), "TSK-26-216");
         assert.equal(earlierTaskNumber("TSK-26-218", "TSK-26-216"), "TSK-26-216");
+        assert.equal(parseTaskNumber("TSK-26-218-01"), null);
+        assert.equal(parseSubtaskNumber("TSK-26-218-01")?.index, 1);
+        assert.equal(formatSubtaskNumber("TSK-26-218", 2), "TSK-26-218-02");
+        assert.equal(firstStoredTaskNumber("TSK-26-218-01"), "TSK-26-218-01");
     });
 });
 
@@ -84,6 +90,16 @@ describe("applyStableTaskNumbers", () => {
         ];
         applyStableTaskNumbers(tasks, { nextCountByYear: new Map([["26", 218]]) });
         assert.equal(tasks[0].taskNumber, "TSK-26-218");
+        assert.equal(tasks[1].taskNumber, "TSK-26-219");
+    });
+
+    it("keeps a subtask number and does not reuse it as the next main number", () => {
+        const tasks = [
+            { actionId: "sub", requestDate: "2026-10-31T08:00:00.000Z", taskNumber: "TSK-26-218-01" },
+            { actionId: "next", requestDate: "2026-11-01T08:00:00.000Z", taskNumber: "" },
+        ];
+        applyStableTaskNumbers(tasks, { nextCountByYear: new Map([["26", 218]]) });
+        assert.equal(tasks[0].taskNumber, "TSK-26-218-01");
         assert.equal(tasks[1].taskNumber, "TSK-26-219");
     });
 });

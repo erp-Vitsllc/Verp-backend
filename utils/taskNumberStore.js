@@ -5,6 +5,9 @@ import {
     applyStableTaskNumbers,
     formatTaskNumber,
     listedNumberAfterRefresh,
+    keptTaskNumber,
+    formatSubtaskNumber,
+    parseSubtaskNumber,
     parseTaskNumber,
     taskNumberYear,
 } from "./taskNumber.js";
@@ -42,7 +45,7 @@ async function readNumber(kind, id) {
     if (!isObjectId(id)) return "";
     const row = await modelFor(kind).findById(id).select("taskNumber").lean();
     const number = String(row?.taskNumber || "").trim();
-    return parseTaskNumber(number) ? number : "";
+    return keptTaskNumber(number);
 }
 
 async function writeIfEmpty(kind, id, taskNumber) {
@@ -118,12 +121,12 @@ async function refreshSavedNumbers(tasks) {
     ]);
     const found = new Map();
     for (const row of actions) {
-        const number = String(row.taskNumber || "").trim();
-        if (parseTaskNumber(number)) found.set(`action:${row._id}`, number);
+        const number = keptTaskNumber(row.taskNumber);
+        if (number) found.set(`action:${row._id}`, number);
     }
     for (const row of manuals) {
-        const number = String(row.taskNumber || "").trim();
-        if (parseTaskNumber(number)) found.set(`manual:${row._id}`, number);
+        const number = keptTaskNumber(row.taskNumber);
+        if (number) found.set(`manual:${row._id}`, number);
     }
     for (const task of tasks) {
         const copyKey = alsoKey(task);
@@ -261,4 +264,29 @@ async function claimUnlocked({ kind = "action", id, requestDate } = {}) {
 export async function claimTaskNumber({ kind = "action", id, requestDate } = {}) {
     if (!isObjectId(id)) return "";
     return withTaskNumberLock(() => claimUnlocked({ kind, id, requestDate }));
+}
+
+/** Next subtask number under the main task, such as TSK-26-385-01. */
+export async function claimSubtaskNumber({ id, parentTaskKey, parentTaskNumber } = {}) {
+    if (!isObjectId(id)) return "";
+    const parent = String(parentTaskNumber || "").trim();
+    const parentKey = String(parentTaskKey || "").trim();
+    if (!parseTaskNumber(parent) || !parentKey) return "";
+    return withTaskNumberLock(async () => {
+        const current = await readNumber("manual", id);
+        if (current) return current;
+        const rows = await TaskManagerTask.find({ parentTaskKey: parentKey }).select("taskNumber").lean();
+        let max = 0;
+        for (const row of rows) {
+            const parsed = parseSubtaskNumber(row.taskNumber);
+            if (!parsed) continue;
+            if (String(parsed.rawParent || "").toUpperCase() !== parent.toUpperCase()) continue;
+            max = Math.max(max, parsed.index);
+        }
+        const number = formatSubtaskNumber(parent, max + 1);
+        if (!number) return "";
+        await TaskManagerTask.updateOne(emptyNumberFilter(id), { $set: { taskNumber: number } });
+        const saved = await TaskManagerTask.findById(id).select("taskNumber").lean();
+        return keptTaskNumber(saved?.taskNumber);
+    });
 }

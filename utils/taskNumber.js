@@ -30,10 +30,32 @@ export function parseTaskNumber(value) {
     return { year: match[1], count };
 }
 
+/** TSK-26-218-01 — the main task number, then the subtask sequence. */
+export function parseSubtaskNumber(value) {
+    const match = /^(TSK-\d{2}-\d+)-(\d{2,})$/i.exec(String(value || "").trim());
+    if (!match || !parseTaskNumber(match[1])) return null;
+    const index = Number(match[2]);
+    if (!Number.isInteger(index) || index < 1) return null;
+    return { parent: match[1].toUpperCase().replace(/^TSK/i, "TSK"), index, rawParent: match[1] };
+}
+
+export function formatSubtaskNumber(parentNumber, index) {
+    const parent = String(parentNumber || "").trim();
+    const next = Number(index) || 0;
+    if (!parseTaskNumber(parent) || next < 1) return "";
+    return `${parent}-${String(next).padStart(2, "0")}`;
+}
+
+export function keptTaskNumber(value) {
+    const number = String(value || "").trim();
+    if (parseTaskNumber(number) || parseSubtaskNumber(number)) return number;
+    return "";
+}
+
 export function firstStoredTaskNumber(...values) {
     for (const value of values) {
-        const number = String(value || "").trim();
-        if (parseTaskNumber(number)) return number;
+        const number = keptTaskNumber(value);
+        if (number) return number;
     }
     return "";
 }
@@ -44,7 +66,8 @@ export function earlierTaskNumber(left, right) {
     const second = String(right || "").trim();
     const a = parseTaskNumber(first);
     const b = parseTaskNumber(second);
-    if (!a) return b ? second : "";
+    if (parseSubtaskNumber(first)) return first;
+    if (!a) return (b || parseSubtaskNumber(second)) ? second : "";
     if (!b) return first;
     if (a.year !== b.year) return a.year < b.year ? first : second;
     return a.count <= b.count ? first : second;
@@ -97,6 +120,7 @@ export function applyStableTaskNumbers(tasks, { nextCountByYear = null } = {}) {
         if (!task) continue;
         const parsed = parseTaskNumber(task.taskNumber);
         if (!parsed) {
+            if (parseSubtaskNumber(task.taskNumber)) continue;
             task.taskNumber = "";
             missing.push(task);
             continue;
@@ -142,7 +166,7 @@ export function guardStoredTaskNumber(schema) {
         const nextNumber = String(this.taskNumber || "").trim();
         const existing = await this.constructor.findById(this._id).select("taskNumber").lean();
         const saved = String(existing?.taskNumber || "").trim();
-        if (parseTaskNumber(saved) && saved !== nextNumber) this.taskNumber = saved;
+        if (keptTaskNumber(saved) && saved !== nextNumber) this.taskNumber = saved;
     });
 }
 

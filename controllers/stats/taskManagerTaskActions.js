@@ -119,6 +119,7 @@ function dubaiDateKey(value) {
 }
 
 function isGeneralTask(task, action = null) {
+    if (String(task?.parentTaskKey || "").trim()) return true;
     if (String(task?.taskType || "").trim() === "Project Task") return false;
     if (isManualTaskType(task?.taskType)) return true;
     if (String(task?.taskType || "").trim() === "General Task") return true;
@@ -1237,7 +1238,7 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
     let result = flags;
     if (needsRequesterReview) {
     if (reviewPending) {
-        flags.closeMessage = `${saved.completionRequestedByName || saved.returnAssigneeName || "The assignee"} completed this task. Approve it, or reject it with a reason. After you approve, you can close it.`;
+        flags.closeMessage = `${saved.completionRequestedByName || saved.returnAssigneeName || "The assignee"} completed this task. Accept and close it, or reject it with a reason.`;
     } else if (saved.reviewAccepted && open) {
         const kept = personBaseName(saved.returnAssigneeName || task?.assigneeName) || "The assignee";
         flags.closeMessage = `${kept} remains the assignee. The requester can close this task.`;
@@ -1715,8 +1716,18 @@ async function buildDetail(target, viewer) {
         : [...taskEmails, ...recordEmails];
     for (const row of rowsForThisTask) {
         const id = String(row?.id || "");
-        const bodyKey = `${row?.subject || ""}\n${(row?.to || []).join(",")}\n${row?.html || ""}`;
+        const recipients = (row?.to || []).join(",");
+        const bodyKey = `${row?.subject || ""}\n${recipients}\n${row?.html || ""}`;
         if (!id || seenEmail.has(id) || (row?.html && seenBody.has(bodyKey))) continue;
+        if (!row?.html) {
+            const richerCopy = rowsForThisTask.some((other) => (
+                other !== row
+                && other?.html
+                && other?.subject === row?.subject
+                && (other?.to || []).join(",") === recipients
+            ));
+            if (richerCopy) continue;
+        }
         seenEmail.add(id);
         if (row?.html) seenBody.add(bodyKey);
         emails.push(row);
@@ -1854,15 +1865,19 @@ async function buildDetail(target, viewer) {
             source,
             ...(manual ? {} : vehicleDisplayFor(action, vehicles)),
         }),
-        taskCategory: manual
-            ? (displayTaskType(task?.taskType) || "General Task")
-            : categoryFromRequestType(action?.requestType, action?.extra2 || ""),
+        taskCategory: String(task?.parentTaskKey || "").trim()
+            ? "General Task"
+            : (manual
+                ? (displayTaskType(task?.taskType) || "General Task")
+                : categoryFromRequestType(action?.requestType, action?.extra2 || "")),
         displayStatus: detailDisplayStatus(task, action, manual),
         holdSteps: holdRow.holdSteps || [],
-        requestType: manual ? displayTaskType(task.taskType) : action.requestType,
-        priority: (manual
+        requestType: String(task?.parentTaskKey || "").trim()
+            ? "General Task"
+            : (manual ? displayTaskType(task.taskType) : action.requestType),
+        priority: (!String(task?.parentTaskKey || "").trim() && (manual
             ? (displayTaskType(task?.taskType) || "General Task")
-            : categoryFromRequestType(action?.requestType, action?.extra2 || "")) === "System Task"
+            : categoryFromRequestType(action?.requestType, action?.extra2 || "")) === "System Task")
             ? "High"
             : (task?.priority || "Medium"),
         status: task?.status || action?.status || "Pending",
@@ -2107,10 +2122,14 @@ export const getTaskManagerTask = async (req, res) => {
         const viewer = await resolveTaskViewer(req);
         const detail = await buildDetail(target, viewer);
         detail.canReassign = false;
-        detail.subtasks = await listSubtasks(detail.actionId);
         detail.parentTaskKey = String(target.task?.parentTaskKey || "");
         detail.parentTaskNumber = String(target.task?.parentTaskNumber || "");
         detail.parentTaskName = String(target.task?.parentTaskName || "");
+        if (detail.parentTaskKey) {
+            const parentName = await parentTaskDisplayName(detail.parentTaskKey);
+            if (parentName) detail.parentTaskName = parentName;
+        }
+        detail.subtasks = await listSubtasks(detail.parentTaskKey || detail.actionId);
         return res.status(200).json({ task: detail });
     } catch (error) {
         console.error("Task detail error:", error);
@@ -2320,6 +2339,27 @@ export const updateTaskManagerTask = async (req, res) => {
         return res.status(500).json({ message: "Failed to update task" });
     }
 };
+
+async function parentTaskDisplayName(parentTaskKey) {
+    const target = await loadTarget(parentTaskKey);
+    if (!target) return "";
+    const manual = target.kind === "manual";
+    const task = target.task;
+    const action = target.action;
+    const titled = taskTitleAndDescription({
+        requestType: manual ? task?.taskType : action?.requestType,
+        extra1: manual ? task?.description : action?.extra1,
+        extra2: manual ? "" : action?.extra2,
+        extra3: manual ? "" : action?.extra3,
+        subjectName: manual ? "" : action?.subjectName,
+        subjectEmployeeId: manual ? "" : action?.subjectEmployeeId,
+        comment: manual ? "" : action?.comment,
+        taskName: task?.taskName,
+        description: task?.description || (manual ? "" : action?.extra2),
+        manual,
+    });
+    return String(titled?.taskName || task?.taskName || action?.subjectName || "").trim();
+}
 
 async function listSubtasks(parentTaskKey) {
     const key = String(parentTaskKey || "").trim();
@@ -2893,7 +2933,7 @@ export const submitTaskCompletion = async (req, res) => {
                         hello: requesterName,
                         lines: [
                             `${viewer.name} completed this task and sent it to you for review.`,
-                            "Approve it, or reject it with a reason. After you approve, you can close the task.",
+                            "Accept and close it, or reject it with a reason.",
                         ],
                         taskName: task.taskName,
                         description: note.text,
@@ -4732,12 +4772,15 @@ export const addTaskManagerUpdate = async (req, res) => {
         if (!text) return res.status(400).json({ message: "Work update is required." });
         if (text.length > 2000) return res.status(400).json({ message: "Work update must be 2000 characters or less." });
         const mentionIds = Array.isArray(req.body?.mentions) ? req.body.mentions : [];
+        const incomingFiles = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
+        if (incomingFiles.length > 1) return res.status(400).json({ message: "Attach one file to a work update." });
         const viewer = await resolveTaskViewer(req);
         const task = target.task || (target.action ? await ensureOverlay(target.action) : null);
         if (!task) return res.status(404).json({ message: "Task not found." });
         if (workUpdateBlocked(task)) {
             return res.status(400).json({ message: "This task is closed. Reopen it before adding a work update." });
         }
+        const storedFiles = await storeTaskAttachments(incomingFiles);
         const destination = target.kind === "manual"
             ? moduleForText(task.taskName, task.description, task.taskType)
             : moduleForRequestType(target.action?.requestType, `${target.action?.extra1 || ""} ${target.action?.extra2 || ""} ${target.action?.extra3 || ""}`);
@@ -4764,7 +4807,9 @@ export const addTaskManagerUpdate = async (req, res) => {
             kind: "Work Update",
             badge: "",
             text,
+            attachments: storedFiles,
         }, mail);
+        if (storedFiles.length) task.attachments = [...(task.attachments || []), ...storedFiles];
         task.history = task.history || [];
         task.history.push(historyEntry("Work Update", text, viewer.name));
         await task.save();

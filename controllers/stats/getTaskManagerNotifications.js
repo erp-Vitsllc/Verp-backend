@@ -2459,9 +2459,11 @@ export const getTaskManagerNotifications = async (req, res) => {
                     : moduleForExpiryOwner(row.description))
                 : moduleForText(row.taskName, row.description, row.taskType);
             const sourceType = String(sourceAction?.requestType || "").trim();
-            const category = sourceType && sourceType !== "Task Manager"
-                ? taskCategory(sourceType, sourceAction?.extra2 || "")
-                : displayTaskType(row.taskType);
+            const category = String(row.parentTaskKey || "").trim()
+                ? "General Task"
+                : (sourceType && sourceType !== "Task Manager"
+                    ? taskCategory(sourceType, sourceAction?.extra2 || "")
+                    : displayTaskType(row.taskType));
             const listedRequester = requesterForTask(sourceType, requesterName, requesterBase);
             const access = listedTaskAccess(viewer, {
                 assigneeId,

@@ -76,6 +76,7 @@ const taskManagerTaskSchema = new mongoose.Schema(
                     requesterNotified: { type: Boolean, default: false },
                     assigneeName: { type: String, default: "" },
                     requesterName: { type: String, default: "" },
+                    attachments: { type: [attachmentSchema], default: [] },
                 },
             ],
             default: [],

@@ -1120,6 +1120,7 @@ export async function sendTaskActivityEmail({ to = [], subject, html, recordId =
         emailType,
         mailSubject,
         recipients.join(","),
+        html,
     ]);
     if (recordId && !(await shouldSendErpEmail(dedupeKey, { reminderWindowMs: 2 * 60 * 1000 }))) {
         return { sent: true, to: recipients, duplicate: true };
@@ -1170,6 +1171,7 @@ export async function sendTaskActivityEmail({ to = [], subject, html, recordId =
                         from: mail.from,
                         to: recipients,
                         subject: mailSubject,
+                        html,
                         sentAt: new Date(),
                         metadata: { deduped: true },
                     },

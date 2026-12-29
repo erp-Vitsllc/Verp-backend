@@ -205,9 +205,10 @@ export function composeTaskDescription({
                 ? extra2
                 : ""
         )),
-        account: text(source.accountNo || utility.account),
+        account: text(source.accountNo || (/utility/.test(typeKey) ? utility.account : "")),
         utility: text(utility.utility && /utility/.test(typeKey) ? utility.utility : ""),
         month: text(utility.month && /utility/.test(typeKey) ? utility.month : ""),
+        changeRequested: "",
         bills: text(meta.billCount),
         from: text(source.from || meta.from),
         to: text(source.to || meta.to),
@@ -229,6 +230,13 @@ export function composeTaskDescription({
     if (/^employee /.test(typeKey) && !facts.reason) facts.reason = text(extra1);
     if ((typeKey === "loan" || typeKey.includes("advance")) && /^aed\b/i.test(text(extra1)) && !facts.amount) {
         facts.amount = money(extra1);
+    }
+    if (typeKey.includes("profile activation")) {
+        const activationText = text(extra1);
+        const reasonMatch = activationText.match(/Reason:\s*([^.]*)/i);
+        const changeMatch = activationText.match(/Changes requested:\s*([^.]*)/i);
+        if (!facts.reason && reasonMatch?.[1]) facts.reason = text(reasonMatch[1]);
+        facts.changeRequested = text(changeMatch?.[1] || source.changeRequested);
     }
 
     const attendanceTask = isAttendanceTaskType(typeKey);
@@ -313,6 +321,7 @@ export function composeTaskDescription({
     add("Reference", facts.reference);
     add("Status", facts.status);
     add("Requested by", facts.requestedBy);
+    add("Change Requested", facts.changeRequested);
     add("Reason", facts.reason);
     if (typeKey === "inventory bill draft") {
         const billNo = text(extra1).replace(/^(bill edit|delivery edit|delivery approval)\s*[·•-]\s*/i, "")
@@ -322,7 +331,7 @@ export function composeTaskDescription({
         if (itemLines.length) lines.push(["Items:", ...itemLines].join("\n"));
     }
 
-    const leftover = attendanceTask ? "" : [extra2, extra1, source.note].map(text).find((value) => {
+    const leftover = attendanceTask || typeKey.includes("profile activation") ? "" : [extra2, extra1, source.note].map(text).find((value) => {
         if (!value || value.length < 12) return false;
         if (seen.has(value.toLowerCase())) return false;
         if (owner.name && value.replace(/\s*\([^)]*\)\s*$/, "").trim() === owner.name) return false;

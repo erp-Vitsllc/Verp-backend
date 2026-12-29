@@ -4,7 +4,8 @@ import TaskManagerTask from "../../models/TaskManagerTask.js";
 import { uploadDocumentToS3 } from "../../utils/s3Upload.js";
 import { canonicalTaskType, isManualTaskType, resolveTaskViewer, sendTaskReassignedEmail, syncManualTaskNotification, taskOpenPath } from "../../utils/taskManagerModule.js";
 import { viewerMaySeeAllNotifications } from "./getTaskManagerNotifications.js";
-import { claimTaskNumber } from "../../utils/taskNumberStore.js";
+import { claimSubtaskNumber, claimTaskNumber, oneTaskNumber } from "../../utils/taskNumberStore.js";
+import { parseTaskNumber } from "../../utils/taskNumber.js";
 import DashboardAction from "../../models/DashboardAction.js";
 import User from "../../models/User.js";
 
@@ -32,11 +33,12 @@ async function loadParentTask(parentTaskKey) {
         };
     }
     if (!isObjectId(parentTaskKey)) return null;
-    const action = await DashboardAction.findById(parentTaskKey).select("subjectName extra1 assignedTo assignedToEmpId").lean();
+    const action = await DashboardAction.findById(parentTaskKey).select("subjectName extra1 assignedTo assignedToEmpId taskNumber requestedDate createdAt").lean();
     if (!action) return null;
     const overlay = await TaskManagerTask.findOne({ sourceDashboardActionId: parentTaskKey }).select("taskNumber taskName assignee assigneeEmpId assigneeName closeRequest").lean();
     return {
-        taskNumber: overlay?.taskNumber || "",
+        taskNumber: overlay?.taskNumber || action.taskNumber || "",
+        requestDate: action.requestedDate || action.createdAt || null,
         taskName: overlay?.taskName || action.subjectName || action.extra1 || "",
         parentTaskKey: "",
         assigneeId: String(overlay?.closeRequest?.returnAssigneeId || overlay?.assignee || action.assignedTo || ""),
@@ -242,11 +244,33 @@ export const createTaskManagerTask = async (req, res) => {
         });
         let taskNumber = "";
         try {
-            taskNumber = await claimTaskNumber({
-                kind: "manual",
-                id: created._id,
-                requestDate: created.createdAt,
-            });
+            if (parentTaskKey) {
+                let parentNumber = parseTaskNumber(parentTaskNumber) ? parentTaskNumber : "";
+                if (!parentNumber) {
+                    parentNumber = await oneTaskNumber({
+                        actionId: parentTaskKey.startsWith("manual-") ? "" : parentTaskKey,
+                        manualId: parentTaskKey.startsWith("manual-") ? parentTaskKey.slice("manual-".length) : "",
+                        requestDate: created.createdAt,
+                    });
+                }
+                if (parentNumber && parentNumber !== parentTaskNumber) {
+                    parentTaskNumber = parentNumber;
+                    created.parentTaskNumber = parentNumber;
+                    await created.save();
+                }
+                taskNumber = await claimSubtaskNumber({
+                    id: created._id,
+                    parentTaskKey,
+                    parentTaskNumber: parentNumber,
+                });
+            }
+            if (!taskNumber) {
+                taskNumber = await claimTaskNumber({
+                    kind: "manual",
+                    id: created._id,
+                    requestDate: created.createdAt,
+                });
+            }
             if (taskNumber) created.taskNumber = taskNumber;
         } catch (numberError) {
             console.error("Task number save failed:", numberError);

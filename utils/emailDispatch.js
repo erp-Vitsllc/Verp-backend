@@ -662,7 +662,7 @@ export async function findEmailsForTask({ ids = [], prefixes = [], focus = '', r
     let rows = await EmailNotificationLog.find(query)
         .sort({ sentAt: -1 })
         .limit(200)
-        .select('from to cc subject html sentAt emailType module recordId')
+        .select('from to cc subject html sentAt emailType module recordId metadata')
         .lean();
 
     if (needle) {
@@ -688,6 +688,7 @@ export async function findEmailsForTask({ ids = [], prefixes = [], focus = '', r
         sentAt: row.sentAt || row.createdAt || null,
         emailType: row.emailType || row.module || '',
         recordId: row.recordId || '',
+        failed: Boolean(row.metadata?.failed),
     }));
 }
 
