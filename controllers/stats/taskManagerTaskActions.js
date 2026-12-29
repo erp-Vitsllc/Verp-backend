@@ -1107,9 +1107,7 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
     const flags = {
         reassigned,
         canEdit: actionAccess.canEdit,
-        canReassign: actionAccess.canReassign && taskAllowsManualReassign(
-            action ? categoryFromRequestType(action.requestType, action.extra2 || "") : (displayTaskType(task?.taskType) || "General Task"),
-        ),
+        canReassign: false,
         canAssign: actionAccess.canAssign,
         canCloseUnassigned: open && !reviewPending && !closeScheduled && (Boolean(saved.assigneeCleared) || Boolean(saved.reviewAccepted)) && (requesterViewer || viewer?.superUser),
         canReturn: open && reassigned && viewerIsAssignee && !viewerIsOriginal,
@@ -1771,11 +1769,7 @@ async function buildDetail(target, viewer) {
         workOrderDescription: labels.workOrderDescription,
         manual,
         workflowLocked,
-        canReassign: viewerCanReassign(viewer, currentAssigneeId, assigneeEmpId) && taskAllowsManualReassign(
-            manual
-                ? (displayTaskType(task?.taskType) || "General Task")
-                : categoryFromRequestType(action?.requestType, action?.extra2 || ""),
-        ),
+        canReassign: false,
         taskOwnerName: String(task?.taskOwnerName || requesterName || "System").trim() || "System",
         canDelete,
         deleteBlockedByAssignee,
@@ -2060,7 +2054,13 @@ export const getTaskManagerTask = async (req, res) => {
             }
         }
         const viewer = await resolveTaskViewer(req);
-        return res.status(200).json({ task: await buildDetail(target, viewer) });
+        const detail = await buildDetail(target, viewer);
+        detail.canReassign = false;
+        detail.subtasks = await listSubtasks(detail.actionId);
+        detail.parentTaskKey = String(target.task?.parentTaskKey || "");
+        detail.parentTaskNumber = String(target.task?.parentTaskNumber || "");
+        detail.parentTaskName = String(target.task?.parentTaskName || "");
+        return res.status(200).json({ task: detail });
     } catch (error) {
         console.error("Task detail error:", error);
         return res.status(500).json({ message: "Failed to load task details" });
@@ -2270,7 +2270,28 @@ export const updateTaskManagerTask = async (req, res) => {
     }
 };
 
+async function listSubtasks(parentTaskKey) {
+    const key = String(parentTaskKey || "").trim();
+    if (!key) return [];
+    const rows = await TaskManagerTask.find({ parentTaskKey: key })
+        .select("taskNumber taskName taskType priority status assigneeName completionDate createdAt")
+        .sort({ createdAt: -1 })
+        .lean();
+    return rows.map((row) => ({
+        actionId: `manual-${row._id}`,
+        taskNumber: row.taskNumber || "",
+        taskName: row.taskName || "",
+        taskType: row.taskType || "General Task",
+        priority: row.priority || "",
+        status: row.status || "Pending",
+        assigneeName: row.assigneeName || "",
+        completionDate: row.completionDate || null,
+        createdAt: row.createdAt || null,
+    }));
+}
+
 export const reassignTaskManagerTask = async (req, res) => {
+    return res.status(403).json({ message: "Reassign is no longer available." });
     try {
         if (!(await denyUnlessViewer(req, res))) return;
         const target = await loadTarget(req.params.taskKey);

@@ -37,6 +37,9 @@ const taskManagerTaskSchema = new mongoose.Schema(
         originalAssigneeEmpId: { type: String, default: "" },
         originalAssigneeName: { type: String, default: "" },
         sourceDashboardActionId: { type: mongoose.Schema.Types.ObjectId, default: null },
+        parentTaskKey: { type: String, default: "", index: true },
+        parentTaskNumber: { type: String, default: "" },
+        parentTaskName: { type: String, default: "" },
         taskNumber: { type: String },
         status: {
             type: String,

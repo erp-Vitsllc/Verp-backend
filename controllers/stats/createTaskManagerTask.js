@@ -5,6 +5,7 @@ import { uploadDocumentToS3 } from "../../utils/s3Upload.js";
 import { canonicalTaskType, isManualTaskType, sendTaskReassignedEmail, syncManualTaskNotification, taskOpenPath } from "../../utils/taskManagerModule.js";
 import { viewerMaySeeAllNotifications } from "./getTaskManagerNotifications.js";
 import { claimTaskNumber } from "../../utils/taskNumberStore.js";
+import DashboardAction from "../../models/DashboardAction.js";
 
 const PRIORITIES = new Set(["High", "Medium", "Low"]);
 const MAX_ATTACHMENTS = 5;
@@ -12,6 +13,28 @@ const MAX_ATTACHMENTS = 5;
 function isObjectId(value) {
     const text = String(value || "");
     return /^[a-fA-F0-9]{24}$/.test(text) && mongoose.Types.ObjectId.isValid(text);
+}
+
+async function loadParentTask(parentTaskKey) {
+    if (parentTaskKey.startsWith("manual-")) {
+        const id = parentTaskKey.slice("manual-".length);
+        if (!isObjectId(id)) return null;
+        const task = await TaskManagerTask.findById(id).select("taskNumber taskName parentTaskKey").lean();
+        if (!task) return null;
+        return {
+            taskNumber: task.taskNumber || "",
+            taskName: task.taskName || "",
+            parentTaskKey: String(task.parentTaskKey || "").trim(),
+        };
+    }
+    if (!isObjectId(parentTaskKey)) return null;
+    const action = await DashboardAction.findById(parentTaskKey).select("subjectName extra1").lean();
+    if (!action) return null;
+    const overlay = await TaskManagerTask.findOne({ sourceDashboardActionId: parentTaskKey }).select("taskNumber taskName").lean();
+    return {
+        taskNumber: overlay?.taskNumber || "",
+        taskName: overlay?.taskName || action.subjectName || action.extra1 || "",
+    };
 }
 
 function personName(record) {
@@ -61,7 +84,8 @@ export const createTaskManagerTask = async (req, res) => {
             return res.status(403).json({ message: "Access denied. HRM view permission is required." });
         }
 
-        const taskType = canonicalTaskType(req.body?.taskType);
+        const parentTaskKey = String(req.body?.parentTaskKey || "").trim();
+        const taskType = parentTaskKey ? "General Task" : canonicalTaskType(req.body?.taskType);
         const priority = String(req.body?.priority || "").trim();
         const taskName = String(req.body?.taskName || "").trim();
         const description = String(req.body?.description || "").trim();
@@ -104,6 +128,20 @@ export const createTaskManagerTask = async (req, res) => {
             return res.status(400).json({ message: "Selected assignee was not found." });
         }
 
+        let parentTaskNumber = "";
+        let parentTaskName = "";
+        if (parentTaskKey) {
+            const parent = await loadParentTask(parentTaskKey);
+            if (!parent) {
+                return res.status(400).json({ message: "The parent task was not found." });
+            }
+            if (parent.parentTaskKey) {
+                return res.status(400).json({ message: "A subtask cannot have its own subtask." });
+            }
+            parentTaskNumber = parent.taskNumber;
+            parentTaskName = parent.taskName;
+        }
+
         const storedFiles = [];
         for (const file of attachments) {
             const data = String(file?.data || "");
@@ -133,6 +171,9 @@ export const createTaskManagerTask = async (req, res) => {
             originalAssigneeId: assignee._id,
             originalAssigneeEmpId: assignee.employeeId || "",
             originalAssigneeName: personName(assignee) || assignee.employeeId || "",
+            parentTaskKey,
+            parentTaskNumber,
+            parentTaskName,
             status: "Pending",
             history: [
                 {

@@ -2206,7 +2206,7 @@ export const getTaskManagerNotifications = async (req, res) => {
                 manual: false,
                 workflowLocked: action.requestType !== "Task Manager",
                 canEdit: access.canEdit,
-                canReassign: access.canReassign && taskAllowsManualReassign(category),
+                canReassign: false,
                 canAssign: access.canAssign,
                 canReturn: viewerCanReturnTask(viewer, overlay),
                 canDelete: status === "Rejected" || status === "Cancelled"
@@ -2439,7 +2439,7 @@ export const getTaskManagerNotifications = async (req, res) => {
                 manual: true,
                 workflowLocked: false,
                 canEdit: access.canEdit,
-                canReassign: access.canReassign && taskAllowsManualReassign(category),
+                canReassign: false,
                 canAssign: access.canAssign,
                 canReturn: viewerCanReturnTask(viewer, row),
                 canDelete: status === "Rejected" || status === "Cancelled"
