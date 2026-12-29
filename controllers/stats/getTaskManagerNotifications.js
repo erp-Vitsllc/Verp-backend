@@ -1875,7 +1875,7 @@ export const getTaskManagerNotifications = async (req, res) => {
                 console.error("Open notification tasks:", noticeError?.message || noticeError);
             }
         }
-        const taskSelect = "taskType priority taskName description assignee assigneeEmpId assigneeName completionDate originalCompletionDate requestedByName requestedByUserId taskOwnerName originalAssigneeId originalAssigneeEmpId originalAssigneeName status createdAt updatedAt sourceDashboardActionId closeRequest taskNumber";
+        const taskSelect = "taskType priority taskName description assignee assigneeEmpId assigneeName completionDate originalCompletionDate requestedByName requestedByUserId taskOwnerName originalAssigneeId originalAssigneeEmpId originalAssigneeName status createdAt updatedAt sourceDashboardActionId closeRequest taskNumber parentTaskKey";
         const actionIds = (actions || []).map((action) => action._id).filter(Boolean);
         const manualFilter = openOnly
             ? {
@@ -1906,6 +1906,45 @@ export const getTaskManagerNotifications = async (req, res) => {
             .select(taskSelect)
             .lean()
             .maxTimeMS(10000);
+        const subtaskParents = [...new Set(manualRows.map((row) => String(row.parentTaskKey || "").trim()).filter(Boolean))];
+        if (subtaskParents.length) {
+            const parentAssigneeByKey = new Map();
+            const manualParentIds = subtaskParents.filter((key) => key.startsWith("manual-")).map((key) => key.slice("manual-".length)).filter((id) => mongoose.Types.ObjectId.isValid(id));
+            const actionParentIds = subtaskParents.filter((key) => !key.startsWith("manual-") && mongoose.Types.ObjectId.isValid(key));
+            if (manualParentIds.length) {
+                const parents = await TaskManagerTask.find({ _id: { $in: manualParentIds } }).select("assignee assigneeName closeRequest").lean();
+                for (const parent of parents) {
+                    parentAssigneeByKey.set(`manual-${parent._id}`, String(parent.closeRequest?.returnAssigneeName || parent.assigneeName || "").trim());
+                }
+            }
+            if (actionParentIds.length) {
+                const overlays = await TaskManagerTask.find({ sourceDashboardActionId: { $in: actionParentIds } }).select("sourceDashboardActionId assignee assigneeName closeRequest").lean();
+                for (const overlay of overlays) {
+                    parentAssigneeByKey.set(String(overlay.sourceDashboardActionId), String(overlay.closeRequest?.returnAssigneeName || overlay.assigneeName || "").trim());
+                }
+                const missingActionIds = actionParentIds.filter((id) => !parentAssigneeByKey.get(id));
+                if (missingActionIds.length) {
+                    const actions = await DashboardAction.find({ _id: { $in: missingActionIds } }).select("assignedTo").lean();
+                    const assigneeIds = actions.map((action) => action.assignedTo).filter(Boolean);
+                    const employees = assigneeIds.length
+                        ? await EmployeeBasic.find({ _id: { $in: assigneeIds } }).select("firstName lastName").lean()
+                        : [];
+                    const nameById = new Map(employees.map((employee) => [String(employee._id), personName(employee)]));
+                    for (const action of actions) {
+                        const name = String(nameById.get(String(action.assignedTo || "")) || "").trim();
+                        if (name) parentAssigneeByKey.set(String(action._id), name);
+                    }
+                }
+            }
+            for (const row of manualRows) {
+                const parentKey = String(row.parentTaskKey || "").trim();
+                const parentAssignee = parentAssigneeByKey.get(parentKey);
+                if (!parentAssignee) continue;
+                row.requestedByName = parentAssignee;
+                row.taskOwnerName = parentAssignee;
+                row.requestedByUserId = null;
+            }
+        }
         const historyIds = manualRows
             .filter((row) => {
                 const original = String(row.originalAssigneeName || row.closeRequest?.originalAssigneeName || "").trim().toLowerCase();
@@ -2538,6 +2577,8 @@ export const getTaskManagerNotifications = async (req, res) => {
                 subjectName: assigneeDisplay.assigneeLockedToOriginal ? assigneeDisplay.listedAssigneeName : assigneeName,
                 requestedBy: listedRequester.name,
                 requestedByName: listedRequester.name,
+                parentTaskKey: String(row.parentTaskKey || ""),
+                parentTaskNumber: String(row.parentTaskNumber || ""),
                 status: row.status || "Pending",
                 requestedDate: requestedAt,
             });

@@ -2,10 +2,11 @@ import mongoose from "mongoose";
 import EmployeeBasic from "../../models/EmployeeBasic.js";
 import TaskManagerTask from "../../models/TaskManagerTask.js";
 import { uploadDocumentToS3 } from "../../utils/s3Upload.js";
-import { canonicalTaskType, isManualTaskType, sendTaskReassignedEmail, syncManualTaskNotification, taskOpenPath } from "../../utils/taskManagerModule.js";
+import { canonicalTaskType, isManualTaskType, resolveTaskViewer, sendTaskReassignedEmail, syncManualTaskNotification, taskOpenPath } from "../../utils/taskManagerModule.js";
 import { viewerMaySeeAllNotifications } from "./getTaskManagerNotifications.js";
 import { claimTaskNumber } from "../../utils/taskNumberStore.js";
 import DashboardAction from "../../models/DashboardAction.js";
+import User from "../../models/User.js";
 
 const PRIORITIES = new Set(["High", "Medium", "Low"]);
 const MAX_ATTACHMENTS = 5;
@@ -19,22 +20,50 @@ async function loadParentTask(parentTaskKey) {
     if (parentTaskKey.startsWith("manual-")) {
         const id = parentTaskKey.slice("manual-".length);
         if (!isObjectId(id)) return null;
-        const task = await TaskManagerTask.findById(id).select("taskNumber taskName parentTaskKey").lean();
+        const task = await TaskManagerTask.findById(id).select("taskNumber taskName parentTaskKey assignee assigneeEmpId assigneeName closeRequest").lean();
         if (!task) return null;
         return {
             taskNumber: task.taskNumber || "",
             taskName: task.taskName || "",
             parentTaskKey: String(task.parentTaskKey || "").trim(),
+            assigneeId: String(task.closeRequest?.returnAssigneeId || task.assignee || ""),
+            assigneeEmpId: task.closeRequest?.returnAssigneeEmpId || task.assigneeEmpId || "",
+            assigneeName: task.closeRequest?.returnAssigneeName || task.assigneeName || "",
         };
     }
     if (!isObjectId(parentTaskKey)) return null;
-    const action = await DashboardAction.findById(parentTaskKey).select("subjectName extra1").lean();
+    const action = await DashboardAction.findById(parentTaskKey).select("subjectName extra1 assignedTo assignedToEmpId").lean();
     if (!action) return null;
-    const overlay = await TaskManagerTask.findOne({ sourceDashboardActionId: parentTaskKey }).select("taskNumber taskName").lean();
+    const overlay = await TaskManagerTask.findOne({ sourceDashboardActionId: parentTaskKey }).select("taskNumber taskName assignee assigneeEmpId assigneeName closeRequest").lean();
     return {
         taskNumber: overlay?.taskNumber || "",
         taskName: overlay?.taskName || action.subjectName || action.extra1 || "",
+        parentTaskKey: "",
+        assigneeId: String(overlay?.closeRequest?.returnAssigneeId || overlay?.assignee || action.assignedTo || ""),
+        assigneeEmpId: overlay?.closeRequest?.returnAssigneeEmpId || overlay?.assigneeEmpId || action.assignedToEmpId || "",
+        assigneeName: overlay?.closeRequest?.returnAssigneeName || overlay?.assigneeName || "",
     };
+}
+
+async function parentAssigneeEmployee(parent) {
+    if (isObjectId(parent?.assigneeId)) {
+        const byId = await EmployeeBasic.findById(parent.assigneeId).select("firstName lastName employeeId").lean();
+        if (byId) return byId;
+    }
+    const code = String(parent?.assigneeEmpId || "").trim();
+    if (!code) return null;
+    return EmployeeBasic.findOne({ employeeId: code }).select("firstName lastName employeeId").lean();
+}
+
+function viewerIsParentAssignee(viewer, employee) {
+    if (!viewer || !employee) return false;
+    const id = String(employee._id || "");
+    if (id && viewer.employeeObjectId && id === String(viewer.employeeObjectId)) return true;
+    const code = String(employee.employeeId || "").trim().toLowerCase();
+    if (code && viewer.employeeId && code === String(viewer.employeeId).trim().toLowerCase()) return true;
+    const viewerName = String(viewer.name || "").trim().toLowerCase();
+    const employeeName = personName(employee).toLowerCase();
+    return Boolean(viewerName && employeeName && viewerName === employeeName);
 }
 
 function personName(record) {
@@ -130,6 +159,8 @@ export const createTaskManagerTask = async (req, res) => {
 
         let parentTaskNumber = "";
         let parentTaskName = "";
+        let requesterName = String(req.user?.name || "").trim() || "System";
+        let requesterUserId = isObjectId(req.user?.id) ? req.user.id : undefined;
         if (parentTaskKey) {
             const parent = await loadParentTask(parentTaskKey);
             if (!parent) {
@@ -138,8 +169,21 @@ export const createTaskManagerTask = async (req, res) => {
             if (parent.parentTaskKey) {
                 return res.status(400).json({ message: "A subtask cannot have its own subtask." });
             }
+            const parentAssignee = await parentAssigneeEmployee(parent);
+            if (!parentAssignee) {
+                return res.status(400).json({ message: "The main task needs an assignee before a subtask can be created." });
+            }
+            const viewer = await resolveTaskViewer(req);
+            if (!viewer?.superUser && !viewerIsParentAssignee(viewer, parentAssignee)) {
+                return res.status(403).json({ message: "Only the main task assignee can create a subtask." });
+            }
             parentTaskNumber = parent.taskNumber;
             parentTaskName = parent.taskName;
+            requesterName = personName(parentAssignee) || parent.assigneeName || "System";
+            const linkedUser = parentAssignee.employeeId
+                ? await User.findOne({ employeeId: parentAssignee.employeeId }).select("_id").lean()
+                : null;
+            requesterUserId = linkedUser?._id || undefined;
         }
 
         const storedFiles = [];
@@ -165,9 +209,9 @@ export const createTaskManagerTask = async (req, res) => {
             assigneeName: personName(assignee) || assignee.employeeId || "Unassigned",
             completionDate,
             attachments: storedFiles,
-            requestedByName: String(req.user?.name || "").trim() || "System",
-            requestedByUserId: isObjectId(req.user?.id) ? req.user.id : undefined,
-            taskOwnerName: String(req.user?.name || "").trim() || "System",
+            requestedByName: requesterName,
+            requestedByUserId: requesterUserId,
+            taskOwnerName: requesterName,
             originalAssigneeId: assignee._id,
             originalAssigneeEmpId: assignee.employeeId || "",
             originalAssigneeName: personName(assignee) || assignee.employeeId || "",
@@ -192,7 +236,7 @@ export const createTaskManagerTask = async (req, res) => {
                     text: `Task created and assigned to ${personName(assignee) || "the assignee"} for processing.`,
                     createdAt: new Date(),
                     assigneeName: personName(assignee) || "",
-                    requesterName: String(req.user?.name || "").trim() || "System",
+                    requesterName,
                 },
             ],
         });
