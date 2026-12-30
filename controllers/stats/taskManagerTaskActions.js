@@ -2128,6 +2128,10 @@ export const getTaskManagerTask = async (req, res) => {
         if (detail.parentTaskKey) {
             const parentName = await parentTaskDisplayName(detail.parentTaskKey);
             if (parentName) detail.parentTaskName = parentName;
+            if (!detail.parentTaskNumber) {
+                const parentNumber = await parentTaskDisplayNumber(detail.parentTaskKey);
+                if (parentNumber) detail.parentTaskNumber = parentNumber;
+            }
         }
         detail.subtasks = await listSubtasks(detail.parentTaskKey || detail.actionId);
         return res.status(200).json({ task: detail });
@@ -2359,6 +2363,12 @@ async function parentTaskDisplayName(parentTaskKey) {
         manual,
     });
     return String(titled?.taskName || task?.taskName || action?.subjectName || "").trim();
+}
+
+async function parentTaskDisplayNumber(parentTaskKey) {
+    const target = await loadTarget(parentTaskKey);
+    if (!target) return "";
+    return String(target.task?.taskNumber || target.action?.taskNumber || "").trim();
 }
 
 async function listSubtasks(parentTaskKey) {
