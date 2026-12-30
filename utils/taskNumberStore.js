@@ -260,6 +260,26 @@ async function claimUnlocked({ kind = "action", id, requestDate } = {}) {
     return (await readNumber(kind, id)) || "";
 }
 
+/** Next standalone task number, even when the record already has a subtask number. */
+export async function claimFreshTaskNumber(requestDate = new Date()) {
+    return withTaskNumberLock(async () => {
+        const storedMax = await storedMaxByYear();
+        const year = taskNumberYear(requestDate || new Date());
+        const base = storedMax.get(year) || 0;
+        await TaskNumberCounter.updateOne(
+            { _id: year },
+            { $max: { seq: base } },
+            { upsert: true },
+        );
+        const doc = await TaskNumberCounter.findOneAndUpdate(
+            { _id: year },
+            { $inc: { seq: 1 } },
+            { new: true, upsert: true },
+        );
+        return formatTaskNumber(year, doc?.seq || base + 1);
+    });
+}
+
 /** Give one task the next saved number. Returns "" until the list has saved its numbers once. */
 export async function claimTaskNumber({ kind = "action", id, requestDate } = {}) {
     if (!isObjectId(id)) return "";

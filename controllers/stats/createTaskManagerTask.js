@@ -143,7 +143,7 @@ export const createTaskManagerTask = async (req, res) => {
             return res.status(400).json({ message: "Select an assignee." });
         }
         if (!completionDate) {
-            return res.status(400).json({ message: "Completion date is required." });
+            return res.status(400).json({ message: "Due date is required." });
         }
         if (attachments.length > MAX_ATTACHMENTS) {
             return res.status(400).json({ message: `You can attach up to ${MAX_ATTACHMENTS} files.` });

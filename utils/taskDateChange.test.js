@@ -8,10 +8,11 @@ const parties = {
     reassignee: "reassignee@company.test",
 };
 
-test("change date is limited to the requester, then the reassignee, then the assignee", () => {
-    assert.equal(dateChangeActorRole({ requester: true, assignee: true, reassignee: true }), "requester");
+test("only the assignee can start a completion date change", () => {
+    assert.equal(dateChangeActorRole({ requester: true, assignee: true, reassignee: true }), "assignee");
     assert.equal(dateChangeActorRole({ assignee: true, reassignee: true }), "assignee");
-    assert.equal(dateChangeActorRole({ reassignee: true }), "reassignee");
+    assert.equal(dateChangeActorRole({ reassignee: true }), "");
+    assert.equal(dateChangeActorRole({ requester: true }), "");
     assert.equal(dateChangeActorRole({ assignee: true }), "assignee");
     assert.equal(dateChangeActorRole({}), "");
 });

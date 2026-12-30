@@ -16,7 +16,7 @@ function categoryKey(value) {
     return String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-/** System, workflow, and project tasks stay. A general task may be deleted by its owner. */
+/** System, workflow, and project tasks stay. Only the requester may delete a general task. */
 export function requesterMayDeleteCategory(taskCategory) {
     return categoryKey(taskCategory) === "general task";
 }
@@ -77,9 +77,8 @@ export function statusAllowsOnlyAdminDelete(status) {
 }
 
 /**
- * A completed or closed task of any type can be deleted only by an admin super user.
- * An open task can be deleted by the requester or an admin super user.
- * An assignee who is not the requester cannot delete, and assignment does not turn delete off for the requester or an admin.
+ * Only an open general task can be deleted, and only by its requester.
+ * An admin, the assignee, and every other person cannot delete it.
  */
 export function viewerMayDeleteTask(viewer, {
     taskCategory = "",
@@ -91,7 +90,6 @@ export function viewerMayDeleteTask(viewer, {
 } = {}) {
     if (!requesterMayDeleteCategory(taskCategory)) return false;
     if (finished || statusAllowsOnlyAdminDelete(status) || closed) return false;
-    if (viewer?.superUser) return true;
     return viewerIsRequester(viewer, requestedByName, requestedByUserId);
 }
 

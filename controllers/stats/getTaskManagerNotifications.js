@@ -2604,6 +2604,20 @@ export const getTaskManagerNotifications = async (req, res) => {
             delete task.storedOnTask;
         }
 
+        try {
+            const childRows = await TaskManagerTask.find({
+                parentTaskKey: { $exists: true, $nin: [null, ""] },
+            }).select("parentTaskKey").lean().maxTimeMS(8000);
+            const parentsWithChildren = new Set(
+                childRows.map((row) => String(row.parentTaskKey || "").trim()).filter(Boolean),
+            );
+            for (const task of tasks) {
+                task.hasSubtasks = parentsWithChildren.has(String(task.actionId || ""));
+            }
+        } catch (subtaskFlagError) {
+            console.error("Task subtask flags failed:", subtaskFlagError);
+        }
+
         const signedPhotos = new Map();
         const signPhoto = (raw) => {
             const text = String(raw || "").trim().replace(/^\/+/, "");

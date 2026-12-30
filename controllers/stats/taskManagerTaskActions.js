@@ -27,7 +27,7 @@ import { deleteDashboardActionsForVehicleService } from "../../utils/cleanupAsse
 import { evaluateSourceTaskCompletion } from "../../utils/sourceTaskCompletion.js";
 import { firstStoredTaskNumber } from "../../utils/taskNumber.js";
 import { rememberFinishedPeople } from "../../utils/taskActionTracks.js";
-import { oneTaskNumber } from "../../utils/taskNumberStore.js";
+import { claimFreshTaskNumber, oneTaskNumber } from "../../utils/taskNumberStore.js";
 import { releaseCompletedTaskFromNotificationBars } from "../../utils/completeFinishedSystemWorkflowTasks.js";
 import { alignDecidedGeneralHubTasks, applyHubDecisionToTask } from "../../utils/alignDecidedGeneralHubTasks.js";
 import { withdrawPendingSalaryEnrollment } from "../../utils/salaryEnrollmentApprovalNotify.js";
@@ -93,7 +93,7 @@ import {
     upsertTaskNotice,
     viewerCanReassign,
 } from "../../utils/taskManagerModule.js";
-import { assigneeBlocksDelete, recordIsFinishedForDelete, requesterMayDeleteCategory, viewerMayDeleteTask } from "../../utils/taskDeleteAccess.js";
+import { assigneeBlocksDelete, recordIsFinishedForDelete, requesterMayDeleteCategory } from "../../utils/taskDeleteAccess.js";
 import { taskAllowsManualClose, taskAllowsManualReassign } from "../../utils/taskPolicy.js";
 import { adminDeletedTaskEmail } from "../../utils/adminDeletedTaskEmail.js";
 import { taskAssignmentEmail } from "../../utils/taskAssignmentEmail.js";
@@ -849,6 +849,29 @@ async function blockOpenWorkOrderProject(res, action) {
     return true;
 }
 
+const FINISHED_SUBTASK_STATUSES = ["Completed", "Cancelled", "Rejected", "Closed"];
+
+async function unfinishedSubtaskCount(task, action = null) {
+    if (String(task?.parentTaskKey || "").trim()) return 0;
+    const keys = [];
+    if (task?._id && !task?.sourceDashboardActionId) keys.push(`manual-${task._id}`);
+    if (action?._id) keys.push(String(action._id));
+    if (task?.sourceDashboardActionId) keys.push(String(task.sourceDashboardActionId));
+    const unique = [...new Set(keys.filter(Boolean))];
+    if (!unique.length) return 0;
+    const rows = await TaskManagerTask.find({ parentTaskKey: { $in: unique } }).select("status").lean();
+    return rows.filter((row) => !FINISHED_SUBTASK_STATUSES.includes(String(row.status || ""))).length;
+}
+
+async function blockUntilSubtasksFinished(res, target) {
+    const openCount = await unfinishedSubtaskCount(target?.task, target?.action);
+    if (!openCount) return false;
+    res.status(400).json({
+        message: "Close every subtask before closing this main task.",
+    });
+    return true;
+}
+
 async function keepReassignmentVisible(task, target, { previous, newAssignee, reassigneeName, taskName, moduleName, noticeText = "" }) {
     if (!task) return;
     const watchers = [];
@@ -1188,11 +1211,8 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
         canRejectGeneral: false,
     };
     const dateType = displayTaskType(task?.taskType) || (action ? categoryFromRequestType(action.requestType, action.extra2 || "") : "");
-    const isReassignee = Boolean(reassigned && viewerIsAssignee && !viewerIsOriginal);
     const dateRole = dateChangeActorRole({
-        requester: requesterViewer,
-        assignee: Boolean(viewerIsOriginal || (viewerIsAssignee && !isReassignee)),
-        reassignee: isReassignee,
+        assignee: viewerIsAssignee,
     });
     const dateTypeAllowed = dateType === "Workflow Task" || isManualTaskType(dateType);
     const dateRequest = task?.dateChangeRequest?.toObject
@@ -1270,13 +1290,27 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
     } catch (blockError) {
         console.error("Work order project completion check failed:", blockError);
     }
-    if (!blockMessage) return result;
+    if (blockMessage) {
+        result = {
+            ...result,
+            canCompleteGeneral: false,
+            canCloseUnassigned: false,
+            canCloseNow: false,
+            closeMessage: reviewPending ? result.closeMessage : blockMessage,
+        };
+    }
+    const openSubtasks = await unfinishedSubtaskCount(task, action);
+    if (!openSubtasks) return result;
     return {
         ...result,
         canCompleteGeneral: false,
         canCloseUnassigned: false,
+        canApproveGeneral: false,
+        canSubmitCompletion: false,
+        canApproveCompletion: false,
         canCloseNow: false,
-        closeMessage: reviewPending ? result.closeMessage : blockMessage,
+        canConfirmComplete: false,
+        closeMessage: "Close every subtask before closing this main task.",
     };
 }
 
@@ -1764,10 +1798,7 @@ async function buildDetail(target, viewer) {
         hasOtherAssignee,
     };
     const canDelete = requesterMayDeleteCategory(deleteCategory) && !deleteSealed && !finishedForDelete && (
-        !generalTaskClosed(task) && (
-            requesterMayDelete
-            || viewerMayDeleteTask(viewer, deleteFields)
-        )
+        !generalTaskClosed(task) && requesterMayDelete
     );
     const deleteBlockedByAssignee = Boolean(
         hasOtherAssignee
@@ -2134,6 +2165,20 @@ export const getTaskManagerTask = async (req, res) => {
             }
         }
         detail.subtasks = await listSubtasks(detail.parentTaskKey || detail.actionId);
+        const viewed = assigneeOf(target);
+        const viewedRequester = await viewerIsTaskRequester(target.task, viewer, target.action);
+        const viewedAssignee = viewerIsCurrentAssignee(viewer, {
+            assigneeId: viewed.assigneeId,
+            assigneeEmpId: viewed.assigneeEmpId,
+            assigneeName: target.task?.assigneeName || target.action?.assignedToEmpId || "",
+        });
+        const openSubtasks = (detail.subtasks || []).filter((row) => !["Completed", "Cancelled", "Rejected", "Closed"].includes(String(row.status || "")));
+        const viewedOpen = !["Completed", "Cancelled", "Rejected"].includes(String(target.task?.status || target.action?.status || ""));
+        detail.canDetach = Boolean(
+            viewedOpen
+            && (viewedRequester || viewedAssignee)
+            && (detail.parentTaskKey || openSubtasks.length),
+        );
         return res.status(200).json({ task: detail });
     } catch (error) {
         console.error("Task detail error:", error);
@@ -2164,7 +2209,11 @@ export const updateTaskManagerTask = async (req, res) => {
         if (!PRIORITIES.has(priority)) return res.status(400).json({ message: "Choose a task priority." });
         if (!taskName) return res.status(400).json({ message: "Task name is required." });
         if (!isObjectId(assigneeId)) return res.status(400).json({ message: "Select an assignee." });
-        if (!completionDate) return res.status(400).json({ message: "Completion date is required." });
+        if (!completionDate) return res.status(400).json({ message: "Due date is required." });
+        const shownDate = shownCompletionDate(target.task, target.action);
+        if (dubaiDateKey(shownDate) && dubaiDateKey(shownDate) !== dubaiDateKey(completionDate)) {
+            return res.status(403).json({ message: "Only the assignee can change the due date." });
+        }
 
         const assignee = await findAssignee(assigneeId);
         if (!assignee) return res.status(400).json({ message: "Selected assignee was not found." });
@@ -2219,7 +2268,7 @@ export const updateTaskManagerTask = async (req, res) => {
             if (dateChange.changed) {
                 task.history.push(historyEntry(
                     "Completion Date",
-                    `Completion date changed from ${dateChange.fromLabel || "—"} to ${dateChange.toLabel}.`,
+                    `Due date changed from ${dateChange.fromLabel || "—"} to ${dateChange.toLabel}.`,
                     viewer.name,
                 ));
             }
@@ -2263,7 +2312,7 @@ export const updateTaskManagerTask = async (req, res) => {
             if (dateChange.changed) {
                 overlay.history.push(historyEntry(
                     "Completion Date",
-                    `Completion date changed from ${dateChange.fromLabel || "—"} to ${dateChange.toLabel}.`,
+                    `Due date changed from ${dateChange.fromLabel || "—"} to ${dateChange.toLabel}.`,
                     viewer.name,
                 ));
             }
@@ -2375,7 +2424,7 @@ async function listSubtasks(parentTaskKey) {
     const key = String(parentTaskKey || "").trim();
     if (!key) return [];
     const rows = await TaskManagerTask.find({ parentTaskKey: key })
-        .select("taskNumber taskName taskType priority status assignee assigneeEmpId assigneeName completionDate createdAt")
+        .select("taskNumber taskName taskType priority status assignee assigneeEmpId assigneeName completionDate createdAt requestedByName")
         .sort({ createdAt: -1 })
         .lean();
     return rows.map((row) => ({
@@ -2390,6 +2439,7 @@ async function listSubtasks(parentTaskKey) {
         assigneeName: row.assigneeName || "",
         completionDate: row.completionDate || null,
         createdAt: row.createdAt || null,
+        requestedByName: row.requestedByName || "",
     }));
 }
 
@@ -2742,6 +2792,7 @@ async function closeTaskForRequester(res, target, viewer, noteText, taskKey) {
     }
     if (await blockOpenWorkOrderProject(res, target.action)) return true;
     if (await blockUntilSourceFinished(res, target)) return true;
+    if (await blockUntilSubtasksFinished(res, target)) return true;
     const stage = captureStageBeforeClose(task);
     const note = String(noteText || "").trim();
     await giveTaskBackToOriginalAssignee(task, target, viewer.name);
@@ -2900,6 +2951,7 @@ export const submitTaskCompletion = async (req, res) => {
                 return res.status(403).json({ message: "Only the assignee can complete this task." });
             }
             if (await blockOpenWorkOrderProject(res, target.action)) return;
+            if (await blockUntilSubtasksFinished(res, target)) return;
             const requester = await resolveTaskRequesterEmployee(task);
             if (!requester?._id) {
                 return res.status(400).json({ message: "The original requester could not be found." });
@@ -2981,6 +3033,7 @@ export const submitTaskCompletion = async (req, res) => {
         if (saved.completionRequestedAt && !saved.completionConfirmedAt && !saved.reassignmentReleased) {
             return res.status(400).json({ message: "This task is already waiting for the original assignee to approve it." });
         }
+        if (await blockUntilSubtasksFinished(res, target)) return;
         const text = `${viewer.name} completed this task. ${note.text}`;
         task.closeRequest = {
             ...saved,
@@ -3082,6 +3135,7 @@ export const reviewGeneralTask = async (req, res) => {
             }
             if (await blockOpenWorkOrderProject(res, target.action)) return;
             if (await blockUntilSourceFinished(res, target)) return;
+            if (await blockUntilSubtasksFinished(res, target)) return;
             task.status = "Completed";
             task.closeRequest = {
                 ...saved,
@@ -3128,6 +3182,7 @@ export const reviewGeneralTask = async (req, res) => {
             return res.status(400).json({ message: "This task is not waiting for review." });
         }
         if (decision === "approve" && isGeneralTask(task, target.action)) {
+            if (await blockUntilSubtasksFinished(res, target)) return;
             const keptName = personBaseName(saved.returnAssigneeName || task.assigneeName) || "The assignee";
             const keptId = saved.returnAssigneeId || task.assignee;
             if (!task.assignee && saved.returnAssigneeId) task.assignee = saved.returnAssigneeId;
@@ -3471,6 +3526,7 @@ export const confirmTaskCompletion = async (req, res) => {
         if (!saved.completionRequestedAt || saved.completionConfirmedAt || saved.reassignmentReleased) {
             return res.status(400).json({ message: "The reassigned employee has to complete this task before you approve or reject it." });
         }
+        if (decision === "approve" && await blockUntilSubtasksFinished(res, target)) return;
         const requestedId = saved.completionRequestedById;
         const recipient = isObjectId(requestedId)
             ? await employeeById(requestedId)
@@ -4038,6 +4094,7 @@ export const updateTaskManagerTaskStatus = async (req, res) => {
         }
         if (status === "Completed") {
             if (await blockUntilSourceFinished(res, { ...target, task })) return;
+            if (await blockUntilSubtasksFinished(res, { ...target, task })) return;
             if (completionWindowOpen(task)) {
                 return res.status(400).json({ message: "This task is already closed. The status becomes Completed after 2 days." });
             }
@@ -4465,20 +4522,20 @@ export const changeTaskCompletionDate = async (req, res) => {
         const dateType = displayTaskType(target.task?.taskType)
             || (action ? categoryFromRequestType(action.requestType, action.extra2 || "") : "");
         if (dateType !== "Workflow Task" && !isManualTaskType(dateType)) {
-            return res.status(400).json({ message: "Only a workflow task, a general task, or a project task can change its completion date." });
+            return res.status(400).json({ message: "Only a workflow task, a general task, or a project task can change its due date." });
         }
         const note = readDescription(req.body);
         if (note.error) return res.status(400).json({ message: note.error });
         const nextDate = parseCompletionDate(req.body?.completionDate);
-        if (!nextDate) return res.status(400).json({ message: "Choose a completion date." });
+        if (!nextDate) return res.status(400).json({ message: "Choose a due date." });
 
         const current = assigneeOf(target);
         const flags = await closeFlags(target.task, viewer, current.assigneeId, current.assigneeEmpId, action);
         if (flags.dateChangePending) {
-            return res.status(400).json({ message: "A completion date change is already waiting for approval." });
+            return res.status(400).json({ message: "A due date change is already waiting for approval." });
         }
-        if (!flags.dateChangeRole) {
-            return res.status(403).json({ message: "You cannot change the completion date of this task." });
+        if (flags.dateChangeRole !== "assignee") {
+            return res.status(403).json({ message: "Only the assignee can change the due date." });
         }
 
         let task = target.task;
@@ -4488,7 +4545,7 @@ export const changeTaskCompletionDate = async (req, res) => {
 
         const shown = shownCompletionDate(task, action);
         if (dubaiDateKey(shown) && dubaiDateKey(shown) === dubaiDateKey(nextDate)) {
-            return res.status(400).json({ message: "Choose a different completion date." });
+            return res.status(400).json({ message: "Choose a different due date." });
         }
         const people = await dateChangePeople(task, action);
         const fromLabel = readableDate(shown) || "—";
@@ -4498,7 +4555,7 @@ export const changeTaskCompletionDate = async (req, res) => {
 
         if (flags.dateChangeRole === "requester") {
             const change = applyChangedCompletionDate(task, nextDate, shown);
-            if (!change.changed) return res.status(400).json({ message: "Choose a different completion date." });
+            if (!change.changed) return res.status(400).json({ message: "Choose a different due date." });
             task.dateChangeRequest = {
                 status: "",
                 requestedByRole: "",
@@ -4516,19 +4573,19 @@ export const changeTaskCompletionDate = async (req, res) => {
             task.markModified("dateChangeRequest");
             task.history.push(historyEntry(
                 "Completion Date",
-                `Completion date changed from ${change.fromLabel || fromLabel} to ${change.toLabel || toLabel}. ${note.text}`,
+                `Due date changed from ${change.fromLabel || fromLabel} to ${change.toLabel || toLabel}. ${note.text}`,
                 viewer.name,
             ));
             await pushDateChangeUpdate(task, viewer, {
                 badge: "Changed",
-                text: `Completion date changed from ${change.fromLabel || fromLabel} to ${change.toLabel || toLabel}.\n${note.text}`,
+                text: `Due date changed from ${change.fromLabel || fromLabel} to ${change.toLabel || toLabel}.\n${note.text}`,
             });
             await task.save();
             const mailed = await emailDateChange(target, task, "requester-changed", people, {
-                subject: `Completion date changed: ${taskName}`,
-                lines: [`${viewer.name} changed the completion date from ${change.fromLabel || fromLabel} to ${change.toLabel || toLabel}.`],
+                subject: `Due date changed: ${taskName}`,
+                lines: [`${viewer.name} changed the due date from ${change.fromLabel || fromLabel} to ${change.toLabel || toLabel}.`],
                 description: note.text,
-                emailType: "Completion date changed",
+                emailType: "Due date changed",
             });
             await rememberDateMail(task, viewer.name, mailed.sent);
             await syncCompletionDateNotice(task);
@@ -4538,7 +4595,7 @@ export const changeTaskCompletionDate = async (req, res) => {
                 : "The requester and assignee were emailed at their company address.";
             return res.status(200).json({
                 outcome: "changed",
-                message: mailed.sent ? `Completion date changed. ${who}` : "Completion date changed. No company email was found.",
+                message: mailed.sent ? `Due date changed. ${who}` : "Due date changed. No company email was found.",
                 task: await buildDetail(fresh || { ...target, task }, viewer),
             });
         }
@@ -4561,25 +4618,25 @@ export const changeTaskCompletionDate = async (req, res) => {
         task.markModified("dateChangeRequest");
         task.history.push(historyEntry(
             "Completion Date",
-            `Asked to change the completion date from ${fromLabel} to ${toLabel}. Waiting for the ${waitingFor} to approve. ${note.text}`,
+            `Asked to change the due date from ${fromLabel} to ${toLabel}. Waiting for the ${waitingFor} to approve. ${note.text}`,
             viewer.name,
         ));
         await pushDateChangeUpdate(task, viewer, {
             badge: "Pending approval",
-            text: `Asked to change the completion date from ${fromLabel} to ${toLabel}. Waiting for the ${waitingFor} to approve.\n${note.text}`,
+            text: `Asked to change the due date from ${fromLabel} to ${toLabel}. Waiting for the ${waitingFor} to approve.\n${note.text}`,
         });
         await task.save();
         const event = flags.dateChangeRole === "reassignee" ? "reassignee-requested" : "assignee-requested";
         const approver = flags.dateChangeRole === "reassignee" ? people.assignee : people.requester;
         const mailed = await emailDateChange(target, task, event, people, {
-            subject: `Approve completion date change: ${taskName}`,
+            subject: `Approve due date change: ${taskName}`,
             hello: personName(approver) || "there",
             lines: [
-                `${viewer.name} asked to change the completion date from ${fromLabel} to ${toLabel}.`,
+                `${viewer.name} asked to change the due date from ${fromLabel} to ${toLabel}.`,
                 "Open the task to approve it, or reject it with a reason.",
             ],
             description: note.text,
-            emailType: "Completion date approval",
+            emailType: "Due date approval",
         });
         await rememberDateMail(task, viewer.name, mailed.sent);
         const fresh = await loadTarget(req.params.taskKey);
@@ -4593,7 +4650,7 @@ export const changeTaskCompletionDate = async (req, res) => {
         });
     } catch (error) {
         console.error("Change completion date error:", error);
-        return res.status(500).json({ message: "Failed to change the completion date" });
+        return res.status(500).json({ message: "Failed to change the due date" });
     }
 };
 
@@ -4616,11 +4673,11 @@ export const decideTaskCompletionDate = async (req, res) => {
         const task = target.task;
         const request = storedDateRequest(task);
         if (request.status !== "Pending" || !request.proposedDate) {
-            return res.status(400).json({ message: "There is no completion date change waiting for approval." });
+            return res.status(400).json({ message: "There is no due date change waiting for approval." });
         }
         const proposed = request.proposedDate instanceof Date ? request.proposedDate : new Date(request.proposedDate);
         if (Number.isNaN(proposed.getTime())) {
-            return res.status(400).json({ message: "The requested completion date is not valid." });
+            return res.status(400).json({ message: "The requested due date is not valid." });
         }
         const people = await dateChangePeople(task, action);
         const fromLabel = readableDate(request.previousDate) || "—";
@@ -4642,13 +4699,13 @@ export const decideTaskCompletionDate = async (req, res) => {
             task.markModified("dateChangeRequest");
             task.history.push(historyEntry(
                 "Completion Date",
-                `Rejected the completion date change from ${fromLabel} to ${toLabel}. ${reason}`,
+                `Rejected the due date change from ${fromLabel} to ${toLabel}. ${reason}`,
                 viewer.name,
             ));
             await pushDateChangeUpdate(task, viewer, {
                 badge: "Rejected",
                 text: [
-                    `Rejected the completion date change from ${fromLabel} to ${toLabel}.`,
+                    `Rejected the due date change from ${fromLabel} to ${toLabel}.`,
                     request.description ? `Request: ${request.description}` : "",
                     `Reason: ${reason}`,
                 ].filter(Boolean).join("\n"),
@@ -4663,15 +4720,15 @@ export const decideTaskCompletionDate = async (req, res) => {
                 ? { ...people, reassignee: asker }
                 : { ...people, assignee: asker };
             const mailed = await emailDateChange(target, task, event, rejectPeople, {
-                subject: `Completion date change rejected: ${taskName}`,
+                subject: `Due date change rejected: ${taskName}`,
                 hello: personName(asker) || request.requestedByName || "there",
                 lines: [
-                    `${viewer.name} rejected the completion date change from ${fromLabel} to ${toLabel}.`,
+                    `${viewer.name} rejected the due date change from ${fromLabel} to ${toLabel}.`,
                     request.description ? `Request: ${request.description}` : "",
                     `Reason: ${reason}`,
                 ].filter(Boolean),
                 description: "",
-                emailType: "Completion date rejected",
+                emailType: "Due date rejected",
             });
             await rememberDateMail(task, viewer.name, mailed.sent);
             const fresh = await loadTarget(req.params.taskKey);
@@ -4686,7 +4743,7 @@ export const decideTaskCompletionDate = async (req, res) => {
 
         const change = applyChangedCompletionDate(task, proposed, shownCompletionDate(task, action));
         if (!change.changed) {
-            return res.status(400).json({ message: "Choose a different completion date." });
+            return res.status(400).json({ message: "Choose a different due date." });
         }
         task.dateChangeRequest = {
             ...request,
@@ -4698,23 +4755,23 @@ export const decideTaskCompletionDate = async (req, res) => {
         task.markModified("dateChangeRequest");
         task.history.push(historyEntry(
             "Completion Date",
-            `Approved the completion date change from ${change.fromLabel || fromLabel} to ${change.toLabel || toLabel}. ${request.description || ""}`.trim(),
+            `Approved the due date change from ${change.fromLabel || fromLabel} to ${change.toLabel || toLabel}. ${request.description || ""}`.trim(),
             viewer.name,
         ));
         await pushDateChangeUpdate(task, viewer, {
             badge: "Approved",
             text: [
-                `Approved the completion date change from ${change.fromLabel || fromLabel} to ${change.toLabel || toLabel}.`,
+                `Approved the due date change from ${change.fromLabel || fromLabel} to ${change.toLabel || toLabel}.`,
                 request.description || "",
             ].filter(Boolean).join("\n"),
         });
         await task.save();
         const event = request.requestedByRole === "reassignee" ? "reassignee-approved" : "assignee-approved";
         const mailed = await emailDateChange(target, task, event, people, {
-            subject: `Completion date changed: ${taskName}`,
-            lines: [`${viewer.name} approved the completion date change from ${change.fromLabel || fromLabel} to ${change.toLabel || toLabel}.`],
+            subject: `Due date changed: ${taskName}`,
+            lines: [`${viewer.name} approved the due date change from ${change.fromLabel || fromLabel} to ${change.toLabel || toLabel}.`],
             description: request.description || "",
-            emailType: "Completion date changed",
+            emailType: "Due date changed",
         });
         await rememberDateMail(task, viewer.name, mailed.sent);
         await syncCompletionDateNotice(task);
@@ -4726,12 +4783,12 @@ export const decideTaskCompletionDate = async (req, res) => {
                 : "The assignee was emailed at their company address.");
         return res.status(200).json({
             outcome: "approved",
-            message: mailed.sent ? `Completion date changed. ${who}` : "Completion date changed. No company email was found.",
+            message: mailed.sent ? `Due date changed. ${who}` : "Due date changed. No company email was found.",
             task: await buildDetail(fresh || target, viewer),
         });
     } catch (error) {
         console.error("Decide completion date error:", error);
-        return res.status(500).json({ message: "Failed to decide the completion date" });
+        return res.status(500).json({ message: "Failed to decide the due date" });
     }
 };
 
@@ -5245,6 +5302,7 @@ export const decideTaskManagerWorkflow = async (req, res) => {
                 }
             } else {
                 if (await blockUntilSourceFinished(res, target)) return;
+                if (await blockUntilSubtasksFinished(res, target)) return;
                 const stage = captureStageBeforeClose(task);
                 await giveTaskBackToOriginalAssignee(task, target, viewer.name);
                 task.status = "Completed";
@@ -5905,16 +5963,9 @@ export const deleteTaskManagerTask = async (req, res) => {
         } else {
             const requesterMayDelete = requesterMayDeleteCategory(deleteCategory)
                 && await viewerIsTaskRequester(target.task, viewer, target.action);
-            const allowed = requesterMayDelete || viewerMayDeleteTask(viewer, {
-                taskCategory: deleteCategory,
-                requestedByName: String(target.task?.parentTaskKey || "").trim()
-                    ? ((await parentAssigneeForSubtask(target.task).then((person) => personName(person))) || target.task?.requestedByName || "")
-                    : (target.task?.requestedByName || target.action?.requestedByName || ""),
-                requestedByUserId: String(target.task?.parentTaskKey || "").trim() ? undefined : target.task?.requestedByUserId,
-            });
-            if (!allowed) {
+            if (!requesterMayDelete) {
                 return res.status(403).json({
-                    message: "Only the person who requested this task, or an admin super user, can delete it.",
+                    message: "Only the requester can delete a general task.",
                 });
             }
         }
@@ -5958,5 +6009,162 @@ export const deleteTaskManagerTask = async (req, res) => {
     } catch (error) {
         console.error("Delete task error:", error);
         return res.status(500).json({ message: "Failed to delete task" });
+    }
+};
+
+function sameViewerPerson(viewer, employee) {
+    if (!viewer || !employee) return false;
+    return viewerIsCurrentAssignee(viewer, {
+        assigneeId: String(employee._id || employee.assigneeId || ""),
+        assigneeEmpId: employee.employeeId || employee.assigneeEmpId || "",
+        assigneeName: personName(employee) || employee.assigneeName || "",
+    });
+}
+
+async function detachActorRole(viewer, subtask, parentTarget) {
+    const subRequester = await resolveTaskRequesterEmployee(subtask);
+    const subAssignee = isObjectId(subtask?.assignee) ? await findAssignee(String(subtask.assignee)) : null;
+    const parentRequester = parentTarget
+        ? await viewerIsTaskRequester(parentTarget.task, viewer, parentTarget.action)
+        : false;
+    const parentAssignee = parentTarget
+        ? viewerIsCurrentAssignee(viewer, assigneeOf(parentTarget))
+        : false;
+    if (sameViewerPerson(viewer, subRequester) || parentRequester) return "requester";
+    if (sameViewerPerson(viewer, subAssignee) || parentAssignee) return "assignee";
+    return "";
+}
+
+export const detachTaskManagerSubtask = async (req, res) => {
+    try {
+        if (!(await denyUnlessViewer(req, res))) return;
+        const viewer = await resolveTaskViewer(req);
+        const viewed = await loadTarget(req.params.taskKey);
+        if (!viewed) return res.status(404).json({ message: "Task not found." });
+
+        const requestedKey = String(req.body?.subtaskKey || "").trim();
+        const viewedParent = String(viewed.task?.parentTaskKey || "").trim();
+        const subtaskKey = requestedKey || (viewedParent ? String(req.params.taskKey) : "");
+        if (!subtaskKey) return res.status(400).json({ message: "Choose a subtask to detach." });
+
+        const subTarget = await loadTarget(subtaskKey);
+        const subtask = subTarget?.task;
+        const parentKey = String(subtask?.parentTaskKey || "").trim();
+        if (!subtask || !parentKey) {
+            return res.status(400).json({ message: "Only a subtask can be detached." });
+        }
+        const groupKey = viewedParent || String(req.params.taskKey);
+        if (parentKey !== groupKey && parentKey !== String(viewed.action?._id || "") && `manual-${subtask._id}` !== String(req.params.taskKey)) {
+            return res.status(400).json({ message: "That subtask does not belong to this task." });
+        }
+        if (["Completed", "Cancelled", "Rejected"].includes(String(subtask.status || ""))) {
+            return res.status(400).json({ message: "A closed subtask cannot be detached." });
+        }
+
+        const parentTarget = await loadTarget(parentKey);
+        const viewedRole = await detachActorRole(viewer, viewedParent ? viewed.task : subtask, parentTarget);
+        const viewedCurrent = assigneeOf(viewed);
+        const viewedAllowed = (await viewerIsTaskRequester(viewed.task, viewer, viewed.action))
+            || viewerIsCurrentAssignee(viewer, {
+                assigneeId: viewedCurrent.assigneeId,
+                assigneeEmpId: viewedCurrent.assigneeEmpId,
+                assigneeName: viewed.task?.assigneeName || "",
+            });
+        if (!viewedAllowed && !viewedRole) {
+            return res.status(403).json({ message: "Only the requester or the assignee can detach a subtask." });
+        }
+        const actorRole = viewedRole || await detachActorRole(viewer, subtask, parentTarget);
+        if (!actorRole) {
+            return res.status(403).json({ message: "Only the requester or the assignee can detach a subtask." });
+        }
+
+        const previousNumber = String(subtask.taskNumber || "").trim();
+        const nextNumber = await claimFreshTaskNumber(subtask.createdAt || new Date());
+        if (!nextNumber) return res.status(500).json({ message: "Could not give the detached task a new number." });
+
+        const parentNumber = String(subtask.parentTaskNumber || parentTarget?.task?.taskNumber || parentTarget?.action?.taskNumber || "").trim();
+        await TaskManagerTask.updateOne(
+            { _id: subtask._id },
+            {
+                $set: {
+                    taskNumber: nextNumber,
+                    parentTaskKey: "",
+                    parentTaskNumber: "",
+                    parentTaskName: "",
+                },
+                $push: {
+                    history: historyEntry(
+                        "Detached",
+                        `Detached from ${parentNumber || "the main task"}. Task number changed from ${previousNumber || "—"} to ${nextNumber}.`,
+                        viewer.name,
+                    ),
+                },
+            },
+        );
+        await DashboardAction.updateMany(
+            { requestId: { $in: [subtask._id, String(subtask._id)] }, requestType: "Task Manager" },
+            { $set: { taskNumber: nextNumber } },
+        );
+
+        const fresh = await TaskManagerTask.findById(subtask._id);
+        if (fresh) {
+            try {
+                await syncManualTaskNotification(fresh);
+            } catch (syncError) {
+                console.error("Detached task notification sync failed:", syncError);
+            }
+        }
+        if (parentTarget?.task) {
+            parentTarget.task.history = parentTarget.task.history || [];
+            parentTarget.task.history.push(historyEntry(
+                "Detached",
+                `${previousNumber || "A subtask"} was detached and is now ${nextNumber}.`,
+                viewer.name,
+            ));
+            await parentTarget.task.save();
+        }
+
+        const recipient = actorRole === "requester"
+            ? (isObjectId(subtask.assignee) ? await findAssignee(String(subtask.assignee)) : null)
+            : await resolveTaskRequesterEmployee(subtask);
+        let emailSent = false;
+        if (recipient && !sameViewerPerson(viewer, recipient)) {
+            const mailed = await mailEmployee(recipient, {
+                subject: `Subtask detached: ${fresh?.taskName || subtask.taskName || "Task"}`,
+                html: taskActionHtml({
+                    hello: personName(recipient) || "there",
+                    lines: [
+                        `${viewer.name} detached this subtask from ${parentNumber || "the main task"}.`,
+                        `The task number changed from ${previousNumber || "—"} to ${nextNumber}. It is now a separate task.`,
+                    ],
+                    taskName: fresh?.taskName || subtask.taskName,
+                    description: fresh?.description || subtask.description,
+                    link: `${emailFrontendUrl()}${taskOpenPath(`manual-${subtask._id}`)}`,
+                    taskNumber: nextNumber,
+                    taskType: "General Task",
+                    taskOwner: fresh?.requestedByName || subtask.requestedByName,
+                    assignedTo: fresh?.assigneeName || subtask.assigneeName,
+                    dueDate: fresh?.completionDate || subtask.completionDate,
+                    status: fresh?.status || subtask.status || "Pending",
+                }),
+                recordId: subtask._id,
+                emailType: "Subtask detached",
+            });
+            emailSent = Boolean(mailed?.sent);
+        }
+
+        const who = actorRole === "requester" ? "the assigned employee" : "the requester";
+        return res.status(200).json({
+            message: emailSent
+                ? `Subtask detached as ${nextNumber}. ${who} was emailed.`
+                : `Subtask detached as ${nextNumber}.`,
+            taskKey: `manual-${subtask._id}`,
+            taskNumber: nextNumber,
+            previousNumber,
+            emailSent,
+        });
+    } catch (error) {
+        console.error("Detach subtask error:", error);
+        return res.status(500).json({ message: "Failed to detach the subtask" });
     }
 };

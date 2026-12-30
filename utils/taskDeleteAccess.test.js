@@ -20,7 +20,7 @@ test("system, workflow, and project tasks cannot be deleted", () => {
     assert.equal(viewerMayDeleteTask(admin, { taskCategory: "Workflow Task" }), false);
     assert.equal(viewerMayDeleteTask(admin, { taskCategory: "Work Flow Task" }), false);
     assert.equal(viewerMayDeleteTask(admin, { taskCategory: "System Task" }), false);
-    assert.equal(viewerMayDeleteTask(admin, { taskCategory: "General Task" }), true);
+    assert.equal(viewerMayDeleteTask(admin, { taskCategory: "General Task" }), false);
     assert.equal(viewerMayDeleteTask(admin, { taskCategory: "General Task", requestedByUserId: "admin-1" }), true);
     assert.equal(viewerMayDeleteTask(admin, { taskCategory: "System Task", closed: true }), false);
 });
@@ -50,7 +50,7 @@ test("an approved workflow and a completed general task are finished", () => {
     assert.equal(recordIsFinishedForDelete({ status: "Pending" }, { status: "Pending" }), false);
 });
 
-test("assignment does not turn delete off for the requester or an admin", () => {
+test("assignment does not turn delete off for the requester", () => {
     assert.equal(assigneeBlocksDelete({
         assigneeId: "64b000000000000000000002",
         assigneeName: "Fidha Sherin",
@@ -80,6 +80,11 @@ test("assignment does not turn delete off for the requester or an admin", () => 
     }), true);
     assert.equal(viewerMayDeleteTask(admin, {
         taskCategory: "General Task",
+        hasOtherAssignee: true,
+    }), false);
+    assert.equal(viewerMayDeleteTask(admin, {
+        taskCategory: "General Task",
+        requestedByUserId: "admin-1",
         hasOtherAssignee: true,
     }), true);
     assert.equal(viewerMayDeleteTask(other, {
