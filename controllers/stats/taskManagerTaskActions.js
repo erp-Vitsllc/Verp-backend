@@ -1703,12 +1703,13 @@ async function buildDetail(target, viewer) {
     const hideReassigned = assigneeCleared || taskClosed || Boolean(task?.closeRequest?.reassignmentReleased);
 
     const { assigneeId: currentAssigneeId, assigneeEmpId } = assigneeOf(target);
+    const workflowAssigneeReplaced = !manual && action?.requestType !== "Task Manager";
     const assigneePair = reassignmentAssignees({
         assigneeName: cardAssignee.name,
-        originalAssigneeName,
-        closed: hideReassigned,
+        originalAssigneeName: workflowAssigneeReplaced ? "" : originalAssigneeName,
+        closed: workflowAssigneeReplaced ? false : hideReassigned,
     });
-    const showOriginalAssignee = Boolean(assigneePair.reassignedAssigneeName || (taskClosed && originalAssigneeName));
+    const showOriginalAssignee = !workflowAssigneeReplaced && Boolean(assigneePair.reassignedAssigneeName || (taskClosed && originalAssigneeName));
     const originalEmp = showOriginalAssignee && isObjectId(originalAssigneeId)
         ? await employeeById(originalAssigneeId)
         : null;
@@ -2051,32 +2052,32 @@ async function buildDetail(target, viewer) {
         updatedAt: task?.updatedAt || action?.updatedAt || null,
         assigneeId: assigneeCleared
             ? ""
-            : (taskClosed && originalAssigneeName && originalAssigneeId)
+            : (!workflowAssigneeReplaced && taskClosed && originalAssigneeName && originalAssigneeId)
                 ? originalAssigneeId
                 : (cardAssignee.id || String(currentAssigneeId || "")),
         assigneeName: assigneeCleared
             ? ""
-            : (taskClosed && originalAssigneeName)
+            : (!workflowAssigneeReplaced && taskClosed && originalAssigneeName)
                 ? (assigneePair.mainAssigneeName || originalAssigneeName)
                 : cardAssignee.name,
         assigneeEmpId: assigneeCleared
             ? ""
-            : (taskClosed && originalAssigneeName)
+            : (!workflowAssigneeReplaced && taskClosed && originalAssigneeName)
                 ? (originalEmp?.employeeId || task?.closeRequest?.originalAssigneeEmpId || "")
                 : (cardAssignee.employeeId || assigneeEmpId || ""),
         assigneeRole: assigneeCleared
             ? ""
-            : (taskClosed && originalAssigneeName) ? (originalEmp?.designation || "") : cardAssignee.role,
+            : (!workflowAssigneeReplaced && taskClosed && originalAssigneeName) ? (originalEmp?.designation || "") : cardAssignee.role,
         assigneeEmail: assigneeCleared
             ? ""
-            : (taskClosed && originalAssigneeName)
+            : (!workflowAssigneeReplaced && taskClosed && originalAssigneeName)
                 ? (originalEmp?.companyEmail || originalEmp?.workEmail || "")
                 : cardAssignee.email,
-        assigneePhone: assigneeCleared ? "" : (taskClosed && originalAssigneeName) ? (originalEmp?.phone || "") : cardAssignee.phone,
+        assigneePhone: assigneeCleared ? "" : (!workflowAssigneeReplaced && taskClosed && originalAssigneeName) ? (originalEmp?.phone || "") : cardAssignee.phone,
         assigneePhoto: assigneeCleared
             ? ""
             : await signedProfilePhoto(
-                (taskClosed && originalAssigneeName) ? (originalEmp?.profilePicture || "") : cardAssignee.photo,
+                (!workflowAssigneeReplaced && taskClosed && originalAssigneeName) ? (originalEmp?.profilePicture || "") : cardAssignee.photo,
             ),
         mainAssigneeName: assigneeCleared ? "" : (assigneePair.mainAssigneeName || cardAssignee.name),
         reassignedAssigneeName: assigneeCleared ? "" : assigneePair.reassignedAssigneeName,

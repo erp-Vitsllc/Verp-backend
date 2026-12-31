@@ -943,7 +943,7 @@ export async function alignOpenFineDashboardRows(actions = [], overlaysByAction 
             action.assignedTo = person.employeeObjectId;
             action.assignedToEmpId = person.employeeId;
             assigneeWrites.push({ action, person, overlay, previousName });
-            if (overlay && !overlayWasReassigned(overlay)) {
+            if (overlay) {
                 overlay.assignee = person.employeeObjectId;
                 overlay.assigneeEmpId = person.employeeId;
                 if (person.name) overlay.assigneeName = person.name;
@@ -991,15 +991,15 @@ export async function alignOpenFineDashboardRows(actions = [], overlaysByAction 
                     },
                 },
             }))));
-            const overlayWrites = assigneeWrites.filter(({ overlay }) => overlay?._id && !overlayWasReassigned(overlay));
+            const overlayWrites = assigneeWrites.filter(({ overlay }) => overlay?._id);
             if (overlayWrites.length) {
                 writes.push(TaskManagerTask.bulkWrite(overlayWrites.map(({ overlay, person, previousName }) => {
                     const nextName = String(person.name || "").trim();
                     const fromName = String(previousName || "").trim();
                     const history = nextName && fromName && fromName.toLowerCase() !== nextName.toLowerCase()
                         ? {
-                            event: "Reassigned",
-                            detail: `Reassigned from ${fromName} to ${nextName}.`,
+                            event: "Assigned",
+                            detail: `Assignee changed from ${fromName} to ${nextName}.`,
                             actorName: fromName,
                             createdAt: new Date(),
                         }
@@ -1299,8 +1299,12 @@ function listedTaskAccess(viewer, {
     };
 }
 
-function assigneeColumns({ assigneeName, assigneeId, assigneePhoto, originalAssigneeName, originalAssigneeId, byId, photoForName, closed = false }) {
-    const pair = reassignmentAssignees({ assigneeName, originalAssigneeName, closed });
+function assigneeColumns({ assigneeName, assigneeId, assigneePhoto, originalAssigneeName, originalAssigneeId, byId, photoForName, closed = false, currentOnly = false }) {
+    const pair = reassignmentAssignees({
+        assigneeName,
+        originalAssigneeName: currentOnly ? "" : originalAssigneeName,
+        closed: currentOnly ? false : closed,
+    });
     const originalRecord = byId.get(String(originalAssigneeId || ""));
     const currentPhoto = assigneePhoto || "";
     const originalPhoto = originalRecord?.profilePicture || photoForName(pair.mainAssigneeName) || "";
@@ -2183,6 +2187,7 @@ export const getTaskManagerNotifications = async (req, res) => {
                 byId,
                 photoForName,
                 closed: assigneeClosed || (!noticeOpen && Boolean(overlay?.closeRequest?.reassignmentReleased)),
+                currentOnly: true,
             });
             const destination = moduleForRequestType(action.requestType, `${action.extra1 || ""} ${action.extra2 || ""} ${action.extra3 || ""}`);
             const category = taskCategory(action.requestType, action.extra2 || "");
@@ -2427,6 +2432,9 @@ export const getTaskManagerNotifications = async (req, res) => {
                 assigneeCleared,
             });
             const assigneeClosed = status === "Completed" || status === "Closed";
+            const linkedRequestType = String(sourceForRow?.requestType || "").trim();
+            const workflowAssigneeReplaced = Boolean(linkedRequestType && linkedRequestType !== "Task Manager")
+                || (!isManualTaskType(row.taskType) && String(row.taskType || "").trim() !== "General Task");
             const assigneeDisplay = assigneeColumns({
                 assigneeName,
                 assigneeId,
@@ -2436,6 +2444,7 @@ export const getTaskManagerNotifications = async (req, res) => {
                 byId,
                 photoForName,
                 closed: assigneeCleared || assigneeClosed || Boolean(row.closeRequest?.reassignmentReleased),
+                currentOnly: workflowAssigneeReplaced,
             });
             const requestMonth = monthKeyFromDateKey(requestedKey);
             const completedMonth = monthKeyFromDateKey(dueKey);
