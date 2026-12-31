@@ -66,6 +66,8 @@ import { processFleetHandoverEscalation } from "./utils/processFleetHandoverEsca
 import { processToolsAssignmentAckEscalation } from "./utils/toolsAssignmentAckEscalation.js";
 import { processBirthdayWishes } from "./utils/processBirthdayWishes.js";
 import { scheduleDailyAtMidnight, getScheduledEmailTimeZone } from "./utils/scheduleDailyAtMidnight.js";
+import { scheduleDailyAtHour } from "./utils/scheduleDailyAtHour.js";
+import { runScheduledDailyTaskSummary } from "./utils/processDailyTaskSummary.js";
 import { setupEmailSubjectTag } from "./utils/setupEmailSubjectTag.js";
 import { purgeExpiredAdminDeletionArchives } from "./services/adminDeletionArchiveService.js";
 import { rerouteAllPendingAssetCreationApprovals } from "./utils/assetApprovalHelpers.js";
@@ -399,6 +401,16 @@ function startScheduledJobs() {
 
     later(155 * 1000, "ToolsMonthlyAssetReports", processToolsMonthlyAssetReports);
     scheduleDailyAtMidnight(() => processToolsMonthlyAssetReports(), { name: "ToolsMonthlyAssetReports" });
+
+    scheduleDailyAtHour(() => runScheduledDailyTaskSummary(), { name: "DailyTaskSummary", hour: 7, minute: 0 });
+    later(240 * 1000, "DailyTaskSummaryCatchUp", async () => {
+        const { getZonedParts } = await import("./utils/scheduleDailyAtMidnight.js");
+        const { dailyTaskSummarySendEnabled } = await import("./utils/processDailyTaskSummary.js");
+        if (!dailyTaskSummarySendEnabled()) return;
+        const clock = getZonedParts(new Date(), scheduledEmailTz);
+        if (clock.hour < 7) return;
+        await runScheduledDailyTaskSummary();
+    });
 
     later(20 * 1000, "AssetApprovalReroute", async () => {
         const counts = await rerouteAllPendingAssetCreationApprovals();

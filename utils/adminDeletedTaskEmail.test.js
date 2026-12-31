@@ -10,13 +10,13 @@ test("admin delete email tells the assignee the task is gone", () => {
         description: "Complete the asset assignment.",
         actorName: "Super User(System)",
     });
-    assert.equal(mail.subject, "Task deleted: TSK-26-1346 — Asset Assigning");
-    assert.match(mail.html, /Hello Netra Prasad/);
-    assert.match(mail.html, /Admin deleted this task\. You no longer need to work on it\./);
+    assert.equal(mail.subject, "Super User(System) Deleted the Task to Netra Prasad – Asset Assigning | TSK-26-1346");
+    assert.match(mail.html, /Deleted/);
+    assert.match(mail.html, /#64748B/);
+    assert.match(mail.html, /Super User\(System\) deleted this task\. You no longer need to work on it\./);
     assert.match(mail.html, /Asset Assigning/);
     assert.match(mail.html, /TSK-26-1346/);
     assert.match(mail.html, /Complete the asset assignment\./);
-    assert.match(mail.html, /Deleted by:.*Super User\(System\)/);
     assert.doesNotMatch(mail.html, /Open Task/i);
     assert.doesNotMatch(mail.html, /href=/i);
 });
@@ -28,10 +28,8 @@ test("admin delete email escapes the task name and works without a number", () =
         description: "",
         actorName: "",
     });
-    assert.equal(mail.subject, "Task deleted: <script>");
-    assert.match(mail.html, /Hello A &amp; B/);
+    assert.equal(mail.subject, "Task Deleted – <script>");
+    assert.match(mail.html, /A &amp; B/);
     assert.match(mail.html, /&lt;script&gt;/);
     assert.doesNotMatch(mail.html, /<script>/);
-    assert.doesNotMatch(mail.html, /Task number/);
-    assert.doesNotMatch(mail.html, /Deleted by/);
 });

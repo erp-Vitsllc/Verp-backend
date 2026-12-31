@@ -1,54 +1,77 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { taskAssignmentEmail, taskMailDate, taskMailDateTime } from "./taskAssignmentEmail.js";
+import { taskAssignmentEmail, taskMailDate, taskMailDateTime, taskMailSubject } from "./taskAssignmentEmail.js";
 
 test("assignment card uses the task notice layout", () => {
     const mail = taskAssignmentEmail({
-        heading: "Task Assigned",
-        taskNumber: "TSK-26-105",
-        status: "Pending",
-        taskName: "CCTV Installation",
-        description: "Complete CCTV installation and submit the inspection report.",
-        createdAt: "2026-11-20T08:00:00.000Z",
-        assignedBy: "Project Manager",
-        assignedTo: "Site Engineer",
-        updatedBy: "Site Engineer",
-        updatedAt: "2026-11-24T10:30:00.000Z",
-        remarks: "Installation completed. Kindly approve the task closure.",
+        action: "newTask",
+        taskNumber: "TSK-26-567",
+        taskName: "Profile Activation",
+        description: "Review employee profile activation and salary details.",
+        createdBy: "Saritha CT",
+        assignedBy: "Saritha CT",
+        assignedTo: "Raseel Muhammad",
+        taskType: "Workflow Task",
+        priority: "Medium",
+        dueDate: "2027-01-05T08:00:00.000Z",
         link: "https://live.verp.cloud/task-manager/manual-1",
     });
 
-    assert.equal(mail.subject, "Task assigned to you: CCTV Installation");
-    assert.match(mail.html, /VEGA DIGITAL/);
-    assert.match(mail.html, /VERP – Task Management/);
-    assert.match(mail.html, /Task Assigned/);
-    assert.match(mail.html, /Task No: TSK-26-105/);
-    assert.match(mail.html, /Pending/);
-    assert.match(mail.html, /Task Name:.*CCTV Installation/);
-    assert.match(mail.html, /Task Description:.*inspection report/);
-    assert.match(mail.html, /Created Date:.*20 Nov 2026/);
-    assert.match(mail.html, /Assigned By:.*Project Manager/);
-    assert.match(mail.html, /Current Assignee:.*Site Engineer/);
-    assert.match(mail.html, /Latest Update/);
-    assert.match(mail.html, /Updated By:.*Site Engineer/);
-    assert.match(mail.html, /Remarks:.*approve the task closure/);
+    assert.equal(mail.subject, "A Task Has Been Assigned to You – Profile Activation | TSK-26-567");
+    assert.match(mail.html, /charset="UTF-8"/);
+    assert.match(mail.html, /VEGA Digital/);
+    assert.match(mail.html, /TASK MANAGER/);
+    assert.match(mail.html, /TSK-26-567/);
+    assert.match(mail.html, /New Task/);
+    assert.match(mail.html, /#2563EB/);
+    assert.match(mail.html, /Profile Activation/);
+    assert.match(mail.html, /Created by Saritha CT/);
+    assert.match(mail.html, /Task sent by/);
+    assert.match(mail.html, /Assigned to/);
+    assert.match(mail.html, /Workflow Task/);
+    assert.match(mail.html, /Medium/);
+    assert.match(mail.html, /05 Jan 2027/);
     assert.match(mail.html, /Open Task in ERP/);
     assert.match(mail.html, /href="https:\/\/live\.verp\.cloud\/task-manager\/manual-1"/);
     assert.match(mail.html, /VEGA Digital IT Solutions LLC/);
-    assert.match(mail.html, /Automated ERP Task Notification/);
+    assert.match(mail.html, /Automated ERP notification/);
     assert.equal(taskMailDate("2026-11-20T08:00:00.000Z"), "20 Nov 2026");
     assert.match(taskMailDateTime("2026-11-24T10:30:00.000Z"), /24 Nov 2026, 02:30 PM/);
 });
 
-test("reassignment keeps the reassigned subject and escapes the task name", () => {
-    const mail = taskAssignmentEmail({
-        heading: "Task Reassigned",
+test("action badge colour and subject change with the action", () => {
+    const detached = taskAssignmentEmail({
+        action: "detached",
         taskName: "A & <B>",
-        status: "In Progress",
-        assignedTo: "Raseel",
+        taskNumber: "TSK-26-540",
+        actorName: "NESMI NESMI",
+        recipientName: "Raseell Muhmmad",
+        assignedTo: "Raseell Muhmmad",
     });
-    assert.equal(mail.subject, "Task reassigned to you: A & <B>");
-    assert.match(mail.html, /A &amp; &lt;B&gt;/);
-    assert.doesNotMatch(mail.html, /<B>/);
-    assert.match(mail.html, /In Progress/);
+    assert.equal(detached.subject, "NESMI NESMI Detached the Sub Task to Raseell Muhmmad – A & <B> | TSK-26-540");
+    assert.match(detached.html, /Detached/);
+    assert.match(detached.html, /A &amp; &lt;B&gt;/);
+    assert.doesNotMatch(detached.html, /<B>/);
+
+    const cancelled = taskAssignmentEmail({
+        action: "cancelled",
+        taskName: "Profile Activation",
+        taskNumber: "TSK-26-567",
+        actorName: "Saritha CT",
+    });
+    assert.match(cancelled.html, /Cancelled/);
+    assert.match(cancelled.html, /#64748B/);
+    assert.equal(
+        taskMailSubject({
+            action: "workUpdate",
+            actorName: "Raseel Muhammad",
+            recipientName: "Saritha CT",
+            taskName: "Profile Activation",
+            taskNumber: "TSK-26-567",
+        }),
+        "Raseel Muhammad Added a Work Update to Saritha CT – Profile Activation | TSK-26-567",
+    );
+    assert.match(taskAssignmentEmail({ action: "rejected", taskName: "Task" }).html, /#DC2626/);
+    assert.match(taskAssignmentEmail({ action: "closed", taskName: "Task" }).html, /#16A34A/);
+    assert.match(taskAssignmentEmail({ action: "dueToday", taskName: "Task" }).html, /#EA580C/);
 });

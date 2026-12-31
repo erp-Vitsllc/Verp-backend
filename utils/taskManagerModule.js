@@ -1065,6 +1065,11 @@ export async function sendTaskReassignedEmail({
     requesterName,
     recordId = "",
     emailType = "Task reassigned",
+    action = "",
+    taskType = "",
+    priority = "",
+    dueDate = "",
+    createdBy = "",
 } = {}) {
     const mail = mailTransport();
     const to = await companyEmailAddress(toEmp);
@@ -1076,18 +1081,24 @@ export async function sendTaskReassignedEmail({
     const actor = assignedBy || requesterName || "";
     const note = remarks || reason || "";
     const card = taskAssignmentEmail({
+        action: action || (/reassign/i.test(heading) ? "reassigned" : "newTask"),
         heading,
         taskNumber,
         status,
         taskName,
         description,
         createdAt,
+        createdBy: createdBy || actor,
         assignedBy: actor,
         assignedTo: assigneeName,
-        updatedBy: updatedBy || actor,
-        updatedAt: updatedAt || new Date(),
+        actorName: actor,
+        recipientName: assigneeName,
         remarks: note,
         link,
+        taskType,
+        priority,
+        dueDate,
+        taskOwner: requesterName || createdBy || actor,
     });
     await mail.transporter.sendMail({
         from: mail.from,

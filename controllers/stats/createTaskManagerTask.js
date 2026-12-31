@@ -294,8 +294,15 @@ export const createTaskManagerTask = async (req, res) => {
                     assignedTo: personName(assignee),
                     updatedBy: creatorName,
                     updatedAt: created.createdAt,
-                    remarks: "Task created and assigned to you.",
-                    heading: "Task Assigned",
+                    remarks: parentTaskKey
+                        ? "A new sub task has been assigned to you."
+                        : "A new task has been assigned to you.",
+                    heading: parentTaskKey ? "New Sub Task" : "Task Assigned",
+                    action: parentTaskKey ? "newSubTask" : "newTask",
+                    taskType: created.taskType || taskType,
+                    priority: created.priority || priority,
+                    dueDate: created.completionDate || completionDate,
+                    createdBy: requesterName || creatorName,
                     taskPath: `${taskOpenPath(`manual-${created._id}`)}${taskNumber ? `?no=${encodeURIComponent(taskNumber)}` : ""}`,
                     recordId: String(created._id),
                     emailType: "Task created",

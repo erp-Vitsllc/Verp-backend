@@ -43,111 +43,318 @@ export function taskMailDateTime(value) {
     return `${DATE_LABEL.format(date)}, ${clock}`;
 }
 
-function statusColors(status) {
-    const text = clean(status).toLowerCase();
-    if (text.includes("pending")) return { background: "#FDE7D6", color: "#C2410C" };
-    if (text.includes("progress")) return { background: "#DBEAFE", color: "#1D4ED8" };
-    if (text.includes("complete") || text.includes("approved")) return { background: "#DCFCE7", color: "#15803D" };
-    if (text.includes("reject") || text.includes("cancel")) return { background: "#FEE2E2", color: "#B91C1C" };
-    return { background: "#F1F5F9", color: "#334155" };
+const TONE = {
+    blue: "#2563EB",
+    orange: "#EA580C",
+    red: "#DC2626",
+    green: "#16A34A",
+    grey: "#64748B",
+};
+
+const ACTIONS = {
+    newTask: {
+        badge: "New Task",
+        tone: "blue",
+        subject: "A Task Has Been Assigned to You",
+        intro: "A new task has been assigned to you. Please review and take the required action.",
+    },
+    newSubTask: {
+        badge: "New Sub Task",
+        tone: "blue",
+        subject: "A Sub Task Has Been Assigned to You",
+        intro: "A new sub task has been assigned to you. Please review and take the required action.",
+    },
+    workUpdate: {
+        badge: "Work Update",
+        tone: "blue",
+        subject: "Work Update",
+        intro: "A work update was added on this task. Please review it.",
+    },
+    comment: {
+        badge: "Comment",
+        tone: "blue",
+        subject: "New Comment",
+        intro: "A comment was added on this task. Please review it.",
+    },
+    edited: {
+        badge: "Edited",
+        tone: "blue",
+        subject: "Task Details Were Updated",
+        intro: "The task details were updated. Please review the change.",
+    },
+    detached: {
+        badge: "Detached",
+        tone: "blue",
+        subject: "Sub Task Detached",
+        intro: "This sub task was detached and is now a separate task.",
+    },
+    reassigned: {
+        badge: "Reassigned",
+        tone: "blue",
+        subject: "A Task Has Been Assigned to You",
+        intro: "This task has been assigned to you. Please review and take the required action.",
+    },
+    returned: {
+        badge: "Returned",
+        tone: "blue",
+        subject: "Task Returned to You",
+        intro: "This task was returned to you. Please review and take the required action.",
+    },
+    reopened: {
+        badge: "Reopened",
+        tone: "blue",
+        subject: "Task Reopened",
+        intro: "This task was reopened. Please continue the work.",
+    },
+    recalled: {
+        badge: "Recalled",
+        tone: "blue",
+        subject: "Task Recalled",
+        intro: "This completed task was recalled and is no longer waiting for approval.",
+    },
+    dateChange: {
+        badge: "Due Date",
+        tone: "orange",
+        subject: "Due Date Change",
+        intro: "The task due date needs your review.",
+    },
+    reminder: {
+        badge: "Reminder",
+        tone: "orange",
+        subject: "Task Reminder",
+        intro: "This is a reminder to review the task and take the required action.",
+    },
+    dueToday: {
+        badge: "Due Today",
+        tone: "orange",
+        subject: "Task Due Today",
+        intro: "This task is due today. Please review and take the required action.",
+    },
+    overdue: {
+        badge: "Overdue",
+        tone: "red",
+        subject: "Task Overdue",
+        intro: "This task is overdue. Please review and take the required action.",
+    },
+    rejected: {
+        badge: "Rejected",
+        tone: "red",
+        subject: "Task Rejected",
+        intro: "This task was rejected. Please review the reason.",
+    },
+    completed: {
+        badge: "Completed",
+        tone: "green",
+        subject: "Task Completed",
+        intro: "This task was completed. Please review it.",
+    },
+    closed: {
+        badge: "Closed",
+        tone: "green",
+        subject: "Task Closed",
+        intro: "This task was closed.",
+    },
+    approved: {
+        badge: "Approved",
+        tone: "green",
+        subject: "Task Approved",
+        intro: "This task was approved.",
+    },
+    cancelled: {
+        badge: "Cancelled",
+        tone: "grey",
+        subject: "Task Cancelled",
+        intro: "This task was cancelled.",
+    },
+    deleted: {
+        badge: "Deleted",
+        tone: "grey",
+        subject: "Task Deleted",
+        intro: "This task was deleted. You no longer need to work on it.",
+    },
+};
+
+function actionMeta(action, heading = "") {
+    const key = clean(action);
+    if (ACTIONS[key]) return ACTIONS[key];
+    const title = clean(heading).toLowerCase();
+    if (title.includes("sub")) return ACTIONS.newSubTask;
+    if (title.includes("reassign")) return ACTIONS.reassigned;
+    if (title.includes("assign")) return ACTIONS.newTask;
+    return {
+        badge: clean(heading) || "Task Update",
+        tone: "blue",
+        subject: clean(heading) || "Task Update",
+        intro: "Please review this task and take the required action.",
+    };
 }
 
-function fieldLine(label, value) {
-    const text = String(value ?? "").trim();
+function taskRef(taskName, taskNumber) {
+    const name = clean(taskName) || "Task";
+    const number = clean(taskNumber);
+    return number ? `${name} | ${number}` : name;
+}
+
+export function taskMailSubject({
+    action = "",
+    heading = "",
+    actorName = "",
+    recipientName = "",
+    taskName = "",
+    taskNumber = "",
+    subject = "",
+} = {}) {
+    if (clean(subject)) return clean(subject);
+    const meta = actionMeta(action, heading);
+    const actor = clean(actorName);
+    const recipient = clean(recipientName);
+    let lead = meta.subject;
+    if (action === "workUpdate" && actor) lead = `${actor} Added a Work Update`;
+    else if (action === "comment" && actor) lead = `${actor} Added a Comment`;
+    else if (action === "detached" && actor) lead = `${actor} Detached the Sub Task`;
+    else if (action === "cancelled" && actor) lead = `${actor} Cancelled the Task`;
+    else if (action === "closed" && actor) lead = `${actor} Closed the Task`;
+    else if (action === "rejected" && actor) lead = `${actor} Rejected the Task`;
+    else if (action === "completed" && actor) lead = `${actor} Completed the Task`;
+    else if (action === "edited" && actor) lead = `${actor} Updated the Task`;
+    else if (action === "deleted" && actor) lead = `${actor} Deleted the Task`;
+    else if ((action === "newTask" || action === "newSubTask" || action === "reassigned") && actor && recipient) {
+        lead = `${actor} Assigned the Task to ${recipient}`;
+        if (action === "newTask") lead = "A Task Has Been Assigned to You";
+        if (action === "newSubTask") lead = "A Sub Task Has Been Assigned to You";
+    }
+    if (recipient && actor && !["newTask", "newSubTask"].includes(action) && !lead.includes(recipient)) {
+        lead = `${lead} to ${recipient}`;
+    }
+    return `${lead} – ${taskRef(taskName, taskNumber)}`;
+}
+
+function typePill(taskType) {
+    const text = clean(taskType);
     if (!text) return "";
-    return `<p style="margin:0 0 12px;font-size:15px;line-height:1.45;color:#0f172a;"><strong>${escapeHtml(label)}:</strong> ${escapeHtml(text).replace(/\n/g, "<br>")}</p>`;
+    const workflow = /workflow/i.test(text);
+    const background = workflow ? "#F3E8FF" : "#DBEAFE";
+    const color = workflow ? "#7C3AED" : "#1D4ED8";
+    return `<span style="display:inline-block;background:${background};color:${color};font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;">${escapeHtml(text)}</span>`;
+}
+
+function priorityPill(priority) {
+    const text = clean(priority);
+    if (!text) return "";
+    const key = text.toLowerCase();
+    const background = key === "high" ? "#FEE2E2" : key === "low" ? "#DCFCE7" : "#FFEDD5";
+    const color = key === "high" ? "#B91C1C" : key === "low" ? "#15803D" : "#C2410C";
+    return `<span style="display:inline-block;background:${background};color:${color};font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;">${escapeHtml(text)}</span>`;
+}
+
+function detailRow(label, valueHtml) {
+    if (!valueHtml) return "";
+    return `<tr>
+      <td style="padding:8px 0;color:#64748b;font-size:14px;width:42%;vertical-align:top;">${escapeHtml(label)}</td>
+      <td style="padding:8px 0;color:#0f172a;font-size:14px;font-weight:600;vertical-align:top;">${valueHtml}</td>
+    </tr>`;
 }
 
 /**
- * Card used when a task is assigned or reassigned.
- * The employee receives it at their company email address.
+ * Task Manager email card. The badge, colour, subject, and intro follow the action.
  */
 export function taskAssignmentEmail({
+    action = "",
     heading = "Task Assigned",
     taskNumber = "",
     status = "Pending",
     taskName = "",
     description = "",
     createdAt = "",
+    createdBy = "",
     assignedBy = "",
     assignedTo = "",
-    updatedBy = "",
-    updatedAt = "",
+    actorName = "",
+    recipientName = "",
     remarks = "",
     link = "",
     taskType = "",
     taskOwner = "",
     dueDate = "",
+    priority = "",
     requiredAction = "",
     subject: subjectOverride = "",
 } = {}) {
-    const title = clean(heading) || "Task Assigned";
+    const meta = actionMeta(action, heading);
     const name = clean(taskName) || "Task";
     const number = clean(taskNumber);
-    const state = clean(status) || "Pending";
-    const pill = statusColors(state);
-    const subjectPrefix = /reassign/i.test(title)
-        ? "Task reassigned to you"
-        : /notification/i.test(title)
-            ? "Task notification"
-            : "Task assigned to you";
-    const subject = clean(subjectOverride) || `${subjectPrefix}: ${name}`;
-    const created = taskMailDate(createdAt);
-    const updated = taskMailDateTime(updatedAt);
+    const creator = clean(createdBy) || clean(taskOwner) || clean(assignedBy) || clean(actorName);
+    const sender = clean(assignedBy) || clean(actorName) || creator;
+    const assignee = clean(assignedTo) || clean(recipientName);
+    const intro = clean(requiredAction) || clean(remarks) || meta.intro;
+    const subject = taskMailSubject({
+        action,
+        heading,
+        actorName: actorName || sender,
+        recipientName: recipientName || assignee,
+        taskName: name,
+        taskNumber: number,
+        subject: subjectOverride,
+    });
     const href = clean(link);
-    const latest = [
-        fieldLine("Updated By", updatedBy),
-        fieldLine("Updated Date", updated),
-        fieldLine("Remarks", remarks),
+    const tone = TONE[meta.tone] || TONE.blue;
+    const rows = [
+        detailRow("Task sent by", sender ? escapeHtml(sender) : ""),
+        detailRow("Assigned to", assignee ? escapeHtml(assignee) : ""),
+        detailRow("Task description", clean(description) ? escapeHtml(description).replace(/\n/g, "<br>") : ""),
+        detailRow("Task type", typePill(taskType)),
+        detailRow("Priority", priorityPill(priority)),
+        detailRow("Task due date", taskMailDate(dueDate) ? escapeHtml(taskMailDate(dueDate)) : (clean(dueDate) ? escapeHtml(dueDate) : "")),
     ].join("");
 
     const html = `<!DOCTYPE html>
 <html>
+<head><meta charset="UTF-8"></head>
 <body style="margin:0;padding:24px 12px;background:#f3f4f6;font-family:Arial,Helvetica,sans-serif;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;overflow:hidden;">
     <tr>
-      <td style="background:#1b365d;padding:18px 22px;">
-        <div style="color:#ffffff;font-size:20px;font-weight:700;letter-spacing:0.04em;">VEGA DIGITAL</div>
-        <div style="color:#d6e0ee;font-size:13px;margin-top:4px;">VERP – Task Management</div>
-      </td>
-    </tr>
-    <tr>
-      <td style="padding:22px 22px 8px;">
-        <div style="font-size:22px;font-weight:700;color:#111827;margin:0 0 16px;">${escapeHtml(title)}</div>
+      <td style="background:#1e3a5f;padding:16px 22px;">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
           <tr>
-            <td style="color:#64748b;font-size:14px;">Task No: ${escapeHtml(number || "—")}</td>
-            <td align="right">
-              <span style="display:inline-block;background:${pill.background};color:${pill.color};font-size:12px;font-weight:700;padding:5px 10px;border-radius:999px;">${escapeHtml(state)}</span>
-            </td>
+            <td style="color:#ffffff;font-size:18px;font-weight:700;">VEGA Digital</td>
+            <td align="right" style="color:#ffffff;font-size:12px;font-weight:700;letter-spacing:0.08em;">TASK MANAGER</td>
           </tr>
         </table>
       </td>
     </tr>
     <tr>
-      <td style="padding:8px 22px 4px;">
-        ${fieldLine("Task Number", number)}
-        ${fieldLine("Task Type", taskType)}
-        ${fieldLine("Task Name", name)}
-        ${fieldLine("Task Description", description)}
-        ${fieldLine("Created Date", created)}
-        ${fieldLine("Task Owner", taskOwner)}
-        ${fieldLine("Assigned By", assignedBy)}
-        ${fieldLine("Current Assignee", assignedTo)}
-        ${fieldLine("Due Date", taskMailDate(dueDate) || dueDate)}
+      <td style="padding:20px 22px 8px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+          <tr>
+            <td style="color:#94a3b8;font-size:13px;">${escapeHtml(number || "—")}</td>
+            <td align="right" style="color:${tone};font-size:13px;font-weight:700;">${escapeHtml(meta.badge)}</td>
+          </tr>
+        </table>
+        <div style="font-size:26px;font-weight:700;color:#0f172a;margin:10px 0 6px;">${escapeHtml(name)}</div>
+        ${creator ? `<div style="color:#64748b;font-size:14px;margin:0 0 10px;">Created by ${escapeHtml(creator)}</div>` : ""}
+        ${clean(description) ? `<div style="color:#334155;font-size:14px;line-height:1.5;">${escapeHtml(description).replace(/\n/g, "<br>")}</div>` : ""}
       </td>
     </tr>
-    ${latest ? `<tr><td style="padding:4px 22px 0;"><div style="border-top:1px solid #e5e7eb;margin:8px 0 16px;"></div><div style="font-size:16px;font-weight:700;color:#111827;margin:0 0 12px;">Latest Update</div>${latest}</td></tr>` : ""}
-    ${requiredAction ? `<tr><td style="padding:4px 22px 8px;"><div style="font-size:16px;font-weight:700;color:#111827;margin:0 0 12px;">Required Action</div>${fieldLine("Action", requiredAction)}</td></tr>` : ""}
-    ${href ? `<tr><td style="padding:8px 22px 18px;"><a href="${escapeHtml(href)}" style="display:block;background:#2563eb;color:#ffffff;text-decoration:none;text-align:center;font-weight:700;font-size:16px;padding:14px 16px;border-radius:8px;">Open Task in ERP<span style="display:block;font-size:12px;font-weight:400;margin-top:4px;">&#8599;</span></a></td></tr>` : ""}
     <tr>
-      <td style="padding:8px 22px 20px;border-top:1px solid #e5e7eb;text-align:center;color:#64748b;font-size:13px;line-height:1.5;">
-        VEGA Digital IT Solutions LLC<br>Automated ERP Task Notification
+      <td style="padding:8px 22px 0;"><div style="border-top:1px solid #e5e7eb;"></div></td>
+    </tr>
+    <tr>
+      <td style="padding:16px 22px 8px;color:#0f172a;font-size:15px;line-height:1.5;">${escapeHtml(intro)}</td>
+    </tr>
+    <tr>
+      <td style="padding:4px 22px 8px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${rows}</table>
+      </td>
+    </tr>
+    ${href ? `<tr><td style="padding:12px 22px 18px;"><a href="${escapeHtml(href)}" style="display:block;background:#2563eb;color:#ffffff;text-decoration:none;text-align:center;font-weight:700;font-size:16px;padding:14px 16px;border-radius:8px;">Open Task in ERP</a></td></tr>` : ""}
+    <tr>
+      <td style="padding:8px 22px 20px;text-align:center;color:#64748b;font-size:13px;line-height:1.5;">
+        VEGA Digital IT Solutions LLC<br>Automated ERP notification
       </td>
     </tr>
   </table>
 </body>
 </html>`;
 
-    return { subject, html };
+    return { subject, html, badge: meta.badge, status: clean(status) };
 }

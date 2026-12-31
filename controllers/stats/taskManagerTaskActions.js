@@ -229,8 +229,28 @@ function escapeHtml(value) {
         .replace(/>/g, "&gt;");
 }
 
-function taskActionHtml({ hello, lines = [], taskName, description, link, taskNumber = "", taskType = "", taskOwner = "", assignedBy = "", assignedTo = "", dueDate = "", status = "Pending" }) {
-    const card = taskAssignmentEmail({
+function taskActionMail({
+    hello,
+    lines = [],
+    taskName,
+    description,
+    link,
+    taskNumber = "",
+    taskType = "",
+    taskOwner = "",
+    assignedBy = "",
+    assignedTo = "",
+    dueDate = "",
+    status = "Pending",
+    action = "",
+    actorName = "",
+    recipientName = "",
+    priority = "",
+    createdBy = "",
+    subject = "",
+} = {}) {
+    return taskAssignmentEmail({
+        action,
         heading: "Task Notification",
         taskNumber,
         status,
@@ -238,14 +258,22 @@ function taskActionHtml({ hello, lines = [], taskName, description, link, taskNu
         description,
         taskType,
         taskOwner,
-        assignedBy: assignedBy || hello,
-        assignedTo,
+        createdBy: createdBy || taskOwner,
+        assignedBy: assignedBy || actorName || hello,
+        assignedTo: assignedTo || recipientName,
+        actorName: actorName || assignedBy || hello,
+        recipientName: recipientName || assignedTo || hello,
         dueDate,
+        priority,
         remarks: lines.filter(Boolean).join(" "),
         link,
-        requiredAction: lines[0] || "Open the task in the ERP and take the required action.",
+        requiredAction: lines.filter(Boolean).join(" ") || "Open the task in the ERP and take the required action.",
+        subject,
     });
-    return card.html;
+}
+
+function taskActionHtml(options) {
+    return taskActionMail(options).html;
 }
 
 function readDescription(body) {
@@ -305,16 +333,29 @@ async function emailTaskHistory(task, { event, detail, actorName }) {
     if (!audience.to.length) return { sent: false };
     const taskKey = task?.sourceDashboardActionId ? String(task.sourceDashboardActionId) : `manual-${task?._id || ""}`;
     const link = `${emailFrontendUrl()}/task-manager/${encodeURIComponent(taskKey)}`;
+    const action = String(task?.status || "") === "Cancelled" ? "cancelled" : "edited";
+    const card = taskActionMail({
+        action,
+        actorName,
+        recipientName: audience.assigneeName || audience.requesterName,
+        lines: [`${actorName || "Someone"} — ${detail || event}`],
+        taskName: task?.taskName,
+        taskNumber: task?.taskNumber,
+        description: task?.description,
+        taskType: task?.taskType,
+        priority: task?.priority,
+        dueDate: task?.completionDate,
+        assignedTo: task?.assigneeName,
+        assignedBy: task?.requestedByName,
+        createdBy: task?.requestedByName,
+        status: task?.status,
+        link,
+    });
     try {
         return await sendTaskActivityEmail({
             to: audience.to,
-            subject: `Task ${event}: ${task?.taskName || "Task"}`,
-            html: taskActionHtml({
-                hello: "there",
-                lines: [`${actorName || "Someone"} — ${detail || event}`],
-                taskName: task?.taskName,
-                link,
-            }),
+            subject: card.subject,
+            html: card.html,
             recordId: String(task?.sourceDashboardActionId || task?._id || ""),
             emailType: `Task ${event}`,
         });
@@ -380,16 +421,26 @@ async function notifyParties(task, { notifyKind, subject, html }) {
 }
 
 async function pushWorkUpdate(task, entry, preparedMail = null) {
+    const updateCard = taskActionMail({
+        action: String(task?.status || "") === "Cancelled" ? "cancelled" : "workUpdate",
+        actorName: entry.authorName,
+        recipientName: task?.assigneeName || task?.requestedByName,
+        lines: [entry.text],
+        taskName: task.taskName,
+        taskNumber: task.taskNumber,
+        description: task.description,
+        taskType: task.taskType,
+        priority: task.priority,
+        dueDate: task.completionDate,
+        assignedTo: task.assigneeName,
+        assignedBy: task.requestedByName,
+        createdBy: task.requestedByName,
+        status: task.status,
+    });
     const mail = preparedMail || await notifyParties(task, {
         notifyKind: "workUpdate",
-        subject: `Task Updated: ${task.taskName || "Task"}`,
-        html: `
-            <p>The following task has been updated:</p>
-            <p><strong>Task Name:</strong> ${escapeHtml(task.taskName)}</p>
-            <p><strong>Update By:</strong> ${escapeHtml(entry.authorName)}</p>
-            <p><strong>Update Details:</strong> ${escapeHtml(entry.text)}</p>
-            <p><strong>Current Status:</strong> ${escapeHtml(task.status || "Pending")}</p>
-        `,
+        subject: updateCard.subject,
+        html: updateCard.html,
     });
     task.updates = task.updates || [];
     task.updates.push({ ...entry, ...mail, createdAt: new Date() });
@@ -418,20 +469,30 @@ async function notifyWorkUpdateAudience(task, { text, authorName, mentionIds, ac
     if (!to.length) return result;
     const taskKey = task?.sourceDashboardActionId ? String(task.sourceDashboardActionId) : `manual-${task?._id || ""}`;
     const taskLink = `${emailFrontendUrl()}/task-manager/${encodeURIComponent(taskKey)}`;
-    const sectionLink = accessPath ? `${emailFrontendUrl()}${accessPath.startsWith("/") ? accessPath : `/${accessPath}`}` : "";
+    const card = taskActionMail({
+        action: "workUpdate",
+        actorName: authorName,
+        recipientName: audience.requesterName || audience.assigneeName,
+        lines: [`${authorName || "Someone"} added a work update.`, text],
+        taskName: task.taskName,
+        taskNumber: task.taskNumber,
+        description: task.description,
+        taskType: task.taskType,
+        priority: task.priority,
+        dueDate: task.completionDate,
+        assignedTo: task.assigneeName,
+        assignedBy: task.requestedByName,
+        createdBy: task.requestedByName,
+        status: task.status,
+        link: taskLink,
+    });
     try {
         const sent = await sendTaskActivityEmail({
             to,
-            subject: `Task Updated: ${task.taskName || "Task"}`,
+            subject: card.subject,
             recordId: String(task?.sourceDashboardActionId || task?._id || ""),
             emailType: "Work update",
-            html: `
-                <p>${escapeHtml(authorName || "Someone")} added a work update.</p>
-                <p><strong>${escapeHtml(task.taskName || "Task")}</strong></p>
-                <p>${escapeHtml(text)}</p>
-                <p><a href="${escapeHtml(taskLink)}">Open the task</a></p>
-                ${sectionLink ? `<p><a href="${escapeHtml(sectionLink)}">Open the related page</a></p>` : ""}
-            `,
+            html: card.html,
         });
         result.emailSent = Boolean(sent.sent);
         result.assigneeNotified = Boolean(result.emailSent && audience.assignee);
@@ -1055,15 +1116,27 @@ async function notifyRequesterTaskClosed(task, target) {
         : "Your task is closed. After 2 days the status becomes Completed. An admin super user can reopen it. If this is a general task, you can reopen it with a reason.";
     let channel = "";
     if (companyEmail) {
+        const closedCard = taskActionMail({
+            action: "closed",
+            recipientName: requesterName,
+            hello: requesterName,
+            lines: [sentence],
+            taskName: task.taskName,
+            taskNumber: task.taskNumber,
+            description: task.description,
+            taskType: task.taskType,
+            priority: task.priority,
+            dueDate: task.completionDate,
+            assignedTo: task.assigneeName,
+            assignedBy: task.requestedByName,
+            createdBy: task.requestedByName,
+            status: task.status,
+            link,
+        });
         const sent = await sendTaskActivityEmail({
             to: [companyEmail],
-            subject: `Your task is closed: ${task.taskName || "Task"}`,
-            html: taskActionHtml({
-                hello: requesterName,
-                lines: [sentence],
-                taskName: task.taskName,
-                link,
-            }),
+            subject: closedCard.subject,
+            html: closedCard.html,
             recordId,
             emailType: "Task closed",
         });
@@ -2738,8 +2811,10 @@ export const returnTaskManagerTask = async (req, res) => {
         try {
             const taskNumber = await taskNumberFor(target);
             const sent = await mailEmployee(original, {
-                subject: `Task returned to you: ${taskNumber || task.taskName || "Task"}`,
-                html: taskActionHtml({
+                ...taskActionMail({
+                    action: "returned",
+                    actorName: viewer.name,
+                    recipientName: originalName,
                     hello: originalName,
                     lines: [
                         `${viewer.name} returned this task to you.`,
@@ -2747,7 +2822,15 @@ export const returnTaskManagerTask = async (req, res) => {
                         `Task name: ${task.taskName || "Task"}`,
                     ],
                     taskName: task.taskName,
+                    taskNumber,
                     description: note.text,
+                    taskType: task.taskType,
+                    priority: task.priority,
+                    dueDate: task.completionDate,
+                    assignedTo: task.assigneeName,
+                    assignedBy: task.requestedByName,
+                    createdBy: task.requestedByName,
+                    status: task.status,
                     link: taskDetailLink(target),
                 }),
                 recordId,
@@ -2840,15 +2923,25 @@ async function closeTaskForRequester(res, target, viewer, noteText, taskKey) {
         const requester = await resolveTaskRequesterEmployee(task);
         const requesterName = personName(requester) || personBaseName(task.requestedByName) || "there";
         const sent = await mailEmployee(requester, {
-            subject: `Task closed: ${task.taskName || "Task"}`,
-            html: taskActionHtml({
+            ...taskActionMail({
+                action: "closed",
+                actorName: viewer.name,
+                recipientName: requesterName,
                 hello: requesterName,
                 lines: [
                     `${viewer.name} closed this task.`,
                     "Open the task and choose Reopen the task to return it to the stage it was in before it closed.",
                 ],
                 taskName: task.taskName,
+                taskNumber: task.taskNumber,
                 description: note,
+                taskType: task.taskType,
+                priority: task.priority,
+                dueDate: task.completionDate,
+                assignedTo: task.assigneeName,
+                assignedBy: task.requestedByName,
+                createdBy: task.requestedByName,
+                status: task.status,
                 link: taskDetailLink(target),
             }),
             recordId: String(target.action?._id || task._id || ""),
@@ -2990,15 +3083,25 @@ export const submitTaskCompletion = async (req, res) => {
             let emailSent = false;
             try {
                 const sent = await mailEmployee(requester, {
-                    subject: `Review completed task: ${task.taskName || "Task"}`,
-                    html: taskActionHtml({
+                    ...taskActionMail({
+                        action: "completed",
+                        actorName: viewer.name,
+                        recipientName: requesterName,
                         hello: requesterName,
                         lines: [
                             `${viewer.name} completed this task and sent it to you for review.`,
                             "Accept and close it, or reject it with a reason.",
                         ],
                         taskName: task.taskName,
+                        taskNumber: task.taskNumber,
                         description: note.text,
+                        taskType: task.taskType,
+                        priority: task.priority,
+                        dueDate: task.completionDate,
+                        assignedTo: task.assigneeName,
+                        assignedBy: task.requestedByName,
+                        createdBy: task.requestedByName,
+                        status: task.status,
                         link: taskDetailLink(target),
                     }),
                     recordId: String(task._id || ""),
@@ -3075,15 +3178,25 @@ export const submitTaskCompletion = async (req, res) => {
         let emailSent = false;
         try {
             const sent = await mailEmployee(original, {
-                subject: `Task completed for your approval: ${task.taskName || "Task"}`,
-                html: taskActionHtml({
+                ...taskActionMail({
+                    action: "completed",
+                    actorName: viewer.name,
+                    recipientName: personName(original) || "",
                     hello: personName(original) || "there",
                     lines: [
                         `${viewer.name} completed this task.`,
                         "Approve it, or reject it with a reason.",
                     ],
                     taskName: task.taskName,
+                    taskNumber: task.taskNumber,
                     description: note.text,
+                    taskType: task.taskType,
+                    priority: task.priority,
+                    dueDate: task.completionDate,
+                    assignedTo: task.assigneeName,
+                    assignedBy: task.requestedByName,
+                    createdBy: task.requestedByName,
+                    status: task.status,
                     link: taskDetailLink(target),
                 }),
                 recordId: String(target.action?._id || task._id || ""),
@@ -3247,13 +3360,24 @@ export const reviewGeneralTask = async (req, res) => {
             if (kept?._id) {
                 try {
                     const sent = await mailEmployee(kept, {
-                        subject: `Task Successfully Closed: ${task.taskName || "Task"}`,
-                        html: taskActionHtml({
+                        ...taskActionMail({
+                            action: "closed",
+                            actorName: viewer.name,
+                            recipientName: personName(kept) || keptName,
                             hello: personName(kept) || keptName,
                             lines: [
                                 `${viewer.name} accepted the completion and closed this task.`,
                             ],
                             taskName: task.taskName,
+                            taskNumber: task.taskNumber,
+                            description: task.description,
+                            taskType: task.taskType,
+                            priority: task.priority,
+                            dueDate: task.completionDate,
+                            assignedTo: task.assigneeName,
+                            assignedBy: task.requestedByName,
+                            createdBy: task.requestedByName,
+                            status: task.status,
                             link: taskDetailLink(target),
                         }),
                         recordId: String(task._id || ""),
@@ -3338,13 +3462,24 @@ export const reviewGeneralTask = async (req, res) => {
             if (kept?._id) {
                 try {
                     const sent = await mailEmployee(kept, {
-                        subject: `Task approved: ${task.taskName || "Task"}`,
-                        html: taskActionHtml({
+                        ...taskActionMail({
+                            action: "approved",
+                            actorName: viewer.name,
+                            recipientName: personName(kept) || keptName,
                             hello: personName(kept) || keptName,
                             lines: [
                                 `${viewer.name} approved this task. You remain the assignee.`,
                             ],
                             taskName: task.taskName,
+                            taskNumber: task.taskNumber,
+                            description: task.description,
+                            taskType: task.taskType,
+                            priority: task.priority,
+                            dueDate: task.completionDate,
+                            assignedTo: task.assigneeName,
+                            assignedBy: task.requestedByName,
+                            createdBy: task.requestedByName,
+                            status: task.status,
                             link: taskDetailLink(target),
                         }),
                         recordId: String(task._id || ""),
@@ -3395,14 +3530,24 @@ export const reviewGeneralTask = async (req, res) => {
                 try {
                     const assigneeName = personName(assignee) || saved.returnAssigneeName || "there";
                     const sent = await mailEmployee(assignee, {
-                        subject: `Task rejected: ${task.taskName || "Task"}`,
-                        html: taskActionHtml({
+                        ...taskActionMail({
+                            action: "rejected",
+                            actorName: viewer.name,
+                            recipientName: assigneeName,
                             hello: assigneeName,
                             lines: [
                                 `${viewer.name} rejected this task. The status is Rejected.`,
                             ],
                             taskName: task.taskName,
+                            taskNumber: task.taskNumber,
                             description: note.text,
+                            taskType: task.taskType,
+                            priority: task.priority,
+                            dueDate: task.completionDate,
+                            assignedTo: task.assigneeName,
+                            assignedBy: task.requestedByName,
+                            createdBy: task.requestedByName,
+                            status: task.status,
                             link: taskDetailLink(target),
                         }),
                         recordId: String(task._id || ""),
@@ -3462,14 +3607,24 @@ export const reviewGeneralTask = async (req, res) => {
         let emailSent = false;
         try {
             const sent = await mailEmployee(assignee, {
-                subject: `Task returned: ${task.taskName || "Task"}`,
-                html: taskActionHtml({
+                ...taskActionMail({
+                    action: "rejected",
+                    actorName: viewer.name,
+                    recipientName: assigneeName,
                     hello: assigneeName,
                     lines: [
                         `${viewer.name} rejected this task. It is open again for you to correct and resubmit.`,
                     ],
                     taskName: task.taskName,
+                    taskNumber: task.taskNumber,
                     description: note.text,
+                    taskType: task.taskType,
+                    priority: task.priority,
+                    dueDate: task.completionDate,
+                    assignedTo: task.assigneeName,
+                    assignedBy: task.requestedByName,
+                    createdBy: task.requestedByName,
+                    status: task.status,
                     link: taskDetailLink(target),
                 }),
                 recordId: String(task._id || ""),
@@ -3561,15 +3716,25 @@ export const confirmTaskCompletion = async (req, res) => {
             if (recipient) {
                 try {
                     const sent = await mailEmployee(recipient, {
-                        subject: `Task returned to you: ${task.taskName || "Task"}`,
-                        html: taskActionHtml({
+                        ...taskActionMail({
+                            action: "rejected",
+                            actorName: viewer.name,
+                            recipientName,
                             hello: recipientName,
                             lines: [
                                 `${viewer.name} rejected this completed task.`,
                                 "Complete my task again after you have corrected it.",
                             ],
                             taskName: task.taskName,
+                            taskNumber: task.taskNumber,
                             description: note.text,
+                            taskType: task.taskType,
+                            priority: task.priority,
+                            dueDate: task.completionDate,
+                            assignedTo: task.assigneeName,
+                            assignedBy: task.requestedByName,
+                            createdBy: task.requestedByName,
+                            status: task.status,
                             link: taskDetailLink(target),
                         }),
                         recordId: String(target.action?._id || task._id || ""),
@@ -3698,14 +3863,25 @@ export const recallTaskCompletion = async (req, res) => {
             if (requester) {
                 try {
                     const sent = await mailEmployee(requester, {
-                        subject: `Task recalled: ${task.taskName || "Task"}`,
-                        html: taskActionHtml({
+                        ...taskActionMail({
+                            action: "recalled",
+                            actorName: viewer.name,
+                            recipientName: requesterName,
                             hello: requesterName,
                             lines: [
                                 `${viewer.name} recalled this completed task.`,
                                 "It is no longer waiting for your approval.",
                             ],
                             taskName: task.taskName,
+                            taskNumber: task.taskNumber,
+                            description: task.description,
+                            taskType: task.taskType,
+                            priority: task.priority,
+                            dueDate: task.completionDate,
+                            assignedTo: task.assigneeName,
+                            assignedBy: task.requestedByName,
+                            createdBy: task.requestedByName,
+                            status: task.status,
                             link: taskDetailLink(target),
                         }),
                         recordId: String(target.action?._id || task._id || ""),
@@ -3788,14 +3964,25 @@ export const recallTaskCompletion = async (req, res) => {
         if (original) {
             try {
                 const sent = await mailEmployee(original, {
-                    subject: `Task recalled: ${task.taskName || "Task"}`,
-                    html: taskActionHtml({
+                    ...taskActionMail({
+                        action: "recalled",
+                        actorName: viewer.name,
+                        recipientName: originalName,
                         hello: originalName,
                         lines: [
                             `${viewer.name} recalled this task.`,
                             "It is no longer waiting for your approval.",
                         ],
                         taskName: task.taskName,
+                        taskNumber: task.taskNumber,
+                        description: task.description,
+                        taskType: task.taskType,
+                        priority: task.priority,
+                        dueDate: task.completionDate,
+                        assignedTo: task.assigneeName,
+                        assignedBy: task.requestedByName,
+                        createdBy: task.requestedByName,
+                        status: task.status,
                         link: taskDetailLink(target),
                     }),
                     recordId: String(target.action?._id || task._id || ""),
@@ -3972,8 +4159,10 @@ export const reopenTaskManagerTask = async (req, res) => {
             const mailTarget = worker
                 || (isObjectId(stage.assigneeId) ? await employeeById(stage.assigneeId) : await findEmployeeByName(workerName));
             const sent = await mailEmployee(mailTarget, {
-                subject: `Task reopened: ${taskNumber || task.taskName || "Task"}`,
-                html: taskActionHtml({
+                ...taskActionMail({
+                    action: "reopened",
+                    actorName: viewer.name,
+                    recipientName: workerName,
                     hello: workerName,
                     lines: [
                         `${viewer.name} reopened this task. It is back to the stage it was in before it closed.`,
@@ -3982,6 +4171,15 @@ export const reopenTaskManagerTask = async (req, res) => {
                         ...(noteText ? [`Reason: ${noteText}`] : []),
                     ],
                     taskName: task.taskName,
+                    taskNumber,
+                    description: task.description,
+                    taskType: task.taskType,
+                    priority: task.priority,
+                    dueDate: task.completionDate,
+                    assignedTo: task.assigneeName,
+                    assignedBy: task.requestedByName,
+                    createdBy: task.requestedByName,
+                    status: task.status,
                     link: taskDetailLink(target),
                 }),
                 recordId: String(task._id || target.action?._id || ""),
@@ -4193,17 +4391,28 @@ export const closeTaskManagerRequest = async (req, res) => {
                 return res.status(400).json({ message: "The original assignee has no email address." });
             }
             const reassignedName = task.assigneeName || viewer.name || "The reassigned employee";
-            const subject = `${reassignedName} completed this task`;
-            const html = `
-                <p>Hello ${escapeHtml(personName(original) || "there")},</p>
-                <p>${escapeHtml(reassignedName)} completed this task. You can close this request now.</p>
-                <p><strong>${escapeHtml(task.taskName || "Task")}</strong></p>
-                <p><a href="${escapeHtml(link)}">Open the task</a></p>
-            `;
+            const closeCard = taskActionMail({
+                action: "completed",
+                actorName: reassignedName,
+                recipientName: personName(original) || "",
+                hello: personName(original) || "there",
+                lines: [`${reassignedName} completed this task. You can close this request now.`],
+                taskName: task.taskName,
+                taskNumber: task.taskNumber,
+                description: task.description,
+                taskType: task.taskType,
+                priority: task.priority,
+                dueDate: task.completionDate,
+                assignedTo: task.assigneeName,
+                assignedBy: task.requestedByName,
+                createdBy: task.requestedByName,
+                status: task.status,
+                link,
+            });
             const sent = await sendTaskActivityEmail({
                 to: [originalEmail],
-                subject,
-                html,
+                subject: closeCard.subject,
+                html: closeCard.html,
                 recordId,
                 emailType: "Close request",
             });
@@ -4273,15 +4482,27 @@ export const closeTaskManagerRequest = async (req, res) => {
         const requesterName = personName(requester) || personBaseName(task.requestedByName) || "there";
         let channel = "";
         if (companyEmail) {
+            const closedCard = taskActionMail({
+                action: "closed",
+                recipientName: requesterName,
+                hello: requesterName,
+                lines: ["Your task is closed. After 2 days the status becomes Completed. An admin super user can reopen it. If this is a general task, you can reopen it with a reason."],
+                taskName: task.taskName,
+                taskNumber: task.taskNumber,
+                description: task.description,
+                taskType: task.taskType,
+                priority: task.priority,
+                dueDate: task.completionDate,
+                assignedTo: task.assigneeName,
+                assignedBy: task.requestedByName,
+                createdBy: task.requestedByName,
+                status: task.status,
+                link,
+            });
             const sent = await sendTaskActivityEmail({
                 to: [companyEmail],
-                subject: `Your task is closed: ${task.taskName || "Task"}`,
-                html: `
-                    <p>Hello ${escapeHtml(requesterName)},</p>
-                    <p>Your task is closed. After 2 days the status becomes Completed. An admin super user can reopen it. If this is a general task, you can reopen it with a reason.</p>
-                    <p><strong>${escapeHtml(task.taskName || "Task")}</strong></p>
-                    <p><a href="${escapeHtml(link)}">Open the task</a></p>
-                `,
+                subject: closedCard.subject,
+                html: closedCard.html,
                 recordId,
                 emailType: "Request completed",
             });
@@ -4363,14 +4584,27 @@ export const addTaskManagerComment = async (req, res) => {
         if (!task && target.action) task = await ensureOverlay(target.action);
         const safeText = sanitizeComment(text);
         if (!plainText(safeText)) return res.status(400).json({ message: "Comment is required." });
+        const commentCard = taskActionMail({
+            action: "comment",
+            actorName: viewer.name,
+            recipientName: task.assigneeName || task.requestedByName,
+            lines: [`${viewer.name} added a comment.`, plainText(safeText)],
+            taskName: task.taskName,
+            taskNumber: task.taskNumber,
+            description: task.description,
+            taskType: task.taskType,
+            priority: task.priority,
+            dueDate: task.completionDate,
+            assignedTo: task.assigneeName,
+            assignedBy: task.requestedByName,
+            createdBy: task.requestedByName,
+            status: task.status,
+            link: taskDetailLink({ task, action: target.action }),
+        });
         const mail = await notifyParties(task, {
             notifyKind: "comment",
-            subject: `New Comment: ${task.taskName || "Task"}`,
-            html: `
-                <p>${escapeHtml(viewer.name)} added a comment.</p>
-                <p>${safeText}</p>
-                <p><strong>Task:</strong> ${escapeHtml(task.taskName || "Task")}</p>
-            `,
+            subject: commentCard.subject,
+            html: commentCard.html,
         });
         task.comments = task.comments || [];
         task.comments.push({
@@ -4457,16 +4691,29 @@ async function emailDateChange(target, task, event, people, { subject, lines, de
     const to = dateChangeMailTargets(event, dateChangeAddresses(people));
     if (!to.length) return { sent: false, to };
     try {
+        const dateCard = taskActionMail({
+            action: /reject/i.test(emailType) ? "rejected" : "dateChange",
+            actorName: "",
+            recipientName: hello || "",
+            hello: hello || "there",
+            lines,
+            taskName: task?.taskName,
+            taskNumber: task?.taskNumber,
+            description,
+            taskType: task?.taskType,
+            priority: task?.priority,
+            dueDate: task?.completionDate,
+            assignedTo: task?.assigneeName,
+            assignedBy: task?.requestedByName,
+            createdBy: task?.requestedByName,
+            status: task?.status,
+            link: taskDetailLink({ ...target, task }),
+            subject: subject ? `${subject} – ${task?.taskName || "Task"}${task?.taskNumber ? ` | ${task.taskNumber}` : ""}` : "",
+        });
         const result = await sendTaskActivityEmail({
             to,
-            subject,
-            html: taskActionHtml({
-                hello: hello || "there",
-                lines,
-                taskName: task?.taskName,
-                description,
-                link: taskDetailLink({ ...target, task }),
-            }),
+            subject: dateCard.subject,
+            html: dateCard.html,
             recordId: String(task?.sourceDashboardActionId || target?.action?._id || task?._id || ""),
             emailType,
         });
@@ -6130,8 +6377,10 @@ export const detachTaskManagerSubtask = async (req, res) => {
         let emailSent = false;
         if (recipient && !sameViewerPerson(viewer, recipient)) {
             const mailed = await mailEmployee(recipient, {
-                subject: `Subtask detached: ${fresh?.taskName || subtask.taskName || "Task"}`,
-                html: taskActionHtml({
+                ...taskActionMail({
+                    action: "detached",
+                    actorName: viewer.name,
+                    recipientName: personName(recipient) || "",
                     hello: personName(recipient) || "there",
                     lines: [
                         `${viewer.name} detached this subtask from ${parentNumber || "the main task"}.`,
@@ -6145,6 +6394,7 @@ export const detachTaskManagerSubtask = async (req, res) => {
                     taskOwner: fresh?.requestedByName || subtask.requestedByName,
                     assignedTo: fresh?.assigneeName || subtask.assigneeName,
                     dueDate: fresh?.completionDate || subtask.completionDate,
+                    priority: fresh?.priority || subtask.priority,
                     status: fresh?.status || subtask.status || "Pending",
                 }),
                 recordId: subtask._id,
