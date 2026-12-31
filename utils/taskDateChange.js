@@ -1,11 +1,13 @@
 
-export function dateChangeActorRole({ assignee = false } = {}) {
+export function dateChangeActorRole({ requester = false, assignee = false, other = false } = {}) {
+    if (requester) return "requester";
     if (assignee) return "assignee";
+    if (other) return "other";
     return "";
 }
 
 export function canDecideDateChange({ requester = false, assignee = false, requestRole = "" } = {}) {
-    if (requestRole === "assignee") return Boolean(requester);
+    if (requestRole === "assignee" || requestRole === "other") return Boolean(requester);
     if (requestRole === "reassignee") return Boolean(assignee);
     return false;
 }

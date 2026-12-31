@@ -645,7 +645,7 @@ export function completionAwaitingApproval(saved = {}, done = false) {
 }
 
 /**
- * Edit stays with the requester and an admin super user.
+ * Edit stays with the requester of an open general task.
  * Before completion, the assignee and the requester can both reassign.
  * Once the assignee submits completion, that assignee loses Reassign.
  * After a rejection sends the task back, both can reassign again until it is completed.
@@ -663,7 +663,7 @@ export function taskEditAndReassignAccess({
 } = {}) {
     const privileged = Boolean(superUser || requester);
     const approved = Boolean(reviewAccepted);
-    const canEdit = Boolean(open && privileged);
+    const canEdit = Boolean(open && requester);
     const canAssign = Boolean(open && approved && privileged);
     let canReassign = false;
     if (open && !approved) {

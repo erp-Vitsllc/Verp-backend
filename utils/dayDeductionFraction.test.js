@@ -89,6 +89,12 @@ describe('day deduction fraction', () => {
         assert.equal(dayDeductionFraction(row, [row], policy, week), 0.5);
     });
 
+    it('is zero on a marked holiday even when the punch is late', () => {
+        const row = lateDay('2026-12-03', '15:02');
+        assert.equal(dayDeductionFraction(row, [row], {}, week, new Set(['2026-12-03'])), 0);
+        assert.equal(dayDeductionFraction({ ...row, statusKey: 'holiday' }, [row], {}, week), 0);
+    });
+
     it('is zero after the deduction is already waived', () => {
         const row = { date: '2026-10-05', statusKey: 'authorized_leave', deductionWaived: true };
         assert.equal(dayDeductionFraction(row, [row], { authorizedLeaveDeductionDays: 1 }, week), 0);

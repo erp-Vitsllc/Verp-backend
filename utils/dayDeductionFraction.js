@@ -50,8 +50,10 @@ function lateFraction(rows, policy, week) {
  * Leave uses the policy day multiplier. Late, early go, and mispunch use the
  * change in the month total if this day is removed, so a free allowance stays at 0.
  */
-export function dayDeductionFraction(target, monthRows = [], policy = {}, week = null) {
+export function dayDeductionFraction(target, monthRows = [], policy = {}, week = null, holidayDates = null) {
     if (!target || isDeductionWaived(target) || isNextDayCompOffAttendance(target)) return 0;
+    const date = dateKey(target);
+    if (String(target?.statusKey || '') === 'holiday' || (date && holidayDates?.has?.(date))) return 0;
     const kind = salaryKind(target);
     if (kind === 'authorized_leave') {
         const share = explicitAuthorizedHourShare(target);

@@ -17,9 +17,9 @@ test("assignee and reassignee cannot edit an open task", () => {
     assert.equal(reassignee.canReassign, true);
 });
 
-test("requester and admin super user can edit", () => {
+test("only the requester can edit an open task", () => {
     assert.equal(taskEditAndReassignAccess({ open: true, requester: true }).canEdit, true);
-    assert.equal(taskEditAndReassignAccess({ open: true, superUser: true }).canEdit, true);
+    assert.equal(taskEditAndReassignAccess({ open: true, superUser: true }).canEdit, false);
     assert.equal(taskEditAndReassignAccess({ open: true, originalAssignee: true }).canEdit, false);
 });
 
@@ -45,7 +45,7 @@ test("after the assignee completes, reassign stays with the requester and admin"
     );
     assert.deepEqual(
         taskEditAndReassignAccess({ ...waiting, superUser: true }),
-        { canEdit: true, canReassign: true, canAssign: false },
+        { canEdit: false, canReassign: true, canAssign: false },
     );
 });
 
@@ -57,7 +57,7 @@ test("after the requester approves, reassign is replaced by assign", () => {
     );
     assert.deepEqual(
         taskEditAndReassignAccess({ ...approved, superUser: true }),
-        { canEdit: true, canReassign: false, canAssign: true },
+        { canEdit: false, canReassign: false, canAssign: true },
     );
     assert.deepEqual(
         taskEditAndReassignAccess({ ...approved, assignee: true }),

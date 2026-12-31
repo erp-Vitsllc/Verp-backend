@@ -1276,19 +1276,27 @@ function listedTaskAccess(viewer, {
 }) {
     const saved = row?.closeRequest || {};
     const finished = Boolean(actionsLocked) || status === "Completed" || status === "Closed";
-    return taskEditAndReassignAccess({
-        open: !finished,
-        superUser: Boolean(viewer?.superUser),
-        requester: Boolean(
-            (requesterUserId && viewer?.userId && String(requesterUserId) === String(viewer.userId))
-            || personKey(cleanRequester(requesterName)) === personKey(viewer?.name)
-        ),
-        assignee: assigneeIsViewer(viewer, assigneeId, assigneeEmpId, assigneeName),
-        originalAssignee: viewerOwnsOriginal(viewer, row),
-        reviewPending: Boolean(saved.reviewPending) && !finished,
-        completionPending: completionAwaitingApproval(saved, finished),
-        reviewAccepted: Boolean(saved.reviewAccepted) && !saved.reviewPending && !finished,
-    });
+    const requesterNameKey = personKey(cleanRequester(requesterName));
+    const viewerNameKey = personKey(cleanRequester(viewer?.name));
+    const requester = Boolean(
+        (requesterUserId && viewer?.userId && String(requesterUserId) === String(viewer.userId))
+        || (requesterNameKey && viewerNameKey && requesterNameKey === viewerNameKey)
+        || (viewer?.superUser && (!requesterNameKey || requesterNameKey === "system"))
+    );
+    const assignee = assigneeIsViewer(viewer, assigneeId, assigneeEmpId, assigneeName);
+    return {
+        ...taskEditAndReassignAccess({
+            open: !finished,
+            superUser: Boolean(viewer?.superUser),
+            requester,
+            assignee,
+            originalAssignee: viewerOwnsOriginal(viewer, row),
+            reviewPending: Boolean(saved.reviewPending) && !finished,
+            completionPending: completionAwaitingApproval(saved, finished),
+            reviewAccepted: Boolean(saved.reviewAccepted) && !saved.reviewPending && !finished,
+        }),
+        canManage: !finished && (requester || assignee),
+    };
 }
 
 function assigneeColumns({ assigneeName, assigneeId, assigneePhoto, originalAssigneeName, originalAssigneeId, byId, photoForName, closed = false }) {
@@ -1625,6 +1633,7 @@ export function displayStatus(rawStatus, requestType, requestedKey, todayKey, du
     const status = String(rawStatus || "Pending");
     if (status === "Approved") return "Completed";
     if (status === "Rejected") return "Rejected";
+    if (status === "Cancelled") return "Cancelled";
     if (status === "Dismissed") return "Dismissed";
     if (!PENDING_STATUSES.has(status)) return status || "Pending";
 
@@ -2244,19 +2253,15 @@ export const getTaskManagerNotifications = async (req, res) => {
                 actionId: String(action._id),
                 manual: false,
                 workflowLocked: action.requestType !== "Task Manager",
-                canEdit: access.canEdit,
+                canEdit: Boolean(access.canManage && (String(overlay?.parentTaskKey || "").trim() || category === "General Task")),
+                canManageTask: Boolean(access.canManage),
                 canReassign: false,
                 canAssign: access.canAssign,
                 canReturn: viewerCanReturnTask(viewer, overlay),
-                canDelete: status === "Rejected" || status === "Cancelled"
+                canDelete: false,
+                canCancel: status === "Rejected" || status === "Cancelled" || status === "Completed" || status === "Closed"
                     ? false
-                    : canDeleteTask(viewer, {
-                        taskCategory: category,
-                        requestedByName: requesterBase,
-                        requestedByUserId: overlay?.requestedByUserId,
-                        status,
-                        hasOtherAssignee: blocksDelete,
-                    }),
+                    : Boolean(access.canManage),
                 deleteBlockedByAssignee: blocksDelete
                     && status !== "Rejected"
                     && status !== "Cancelled"
@@ -2479,19 +2484,15 @@ export const getTaskManagerNotifications = async (req, res) => {
                 actionId: row.sourceDashboardActionId ? String(row.sourceDashboardActionId) : `manual-${row._id}`,
                 manual: true,
                 workflowLocked: false,
-                canEdit: access.canEdit,
+                canEdit: Boolean(access.canManage && category === "General Task"),
+                canManageTask: Boolean(access.canManage),
                 canReassign: false,
                 canAssign: access.canAssign,
                 canReturn: viewerCanReturnTask(viewer, row),
-                canDelete: status === "Rejected" || status === "Cancelled"
+                canDelete: false,
+                canCancel: status === "Rejected" || status === "Cancelled" || status === "Completed" || status === "Closed"
                     ? false
-                    : canDeleteTask(viewer, {
-                        taskCategory: category,
-                        requestedByName: requesterName,
-                        requestedByUserId: row.requestedByUserId,
-                        status,
-                        hasOtherAssignee: blocksDelete,
-                    }),
+                    : Boolean(access.canManage),
                 deleteBlockedByAssignee: blocksDelete
                     && status !== "Rejected"
                     && status !== "Cancelled"

@@ -1,10 +1,11 @@
 import Attendance from '../models/Attendance.js';
 import EmployeeBasic from '../models/EmployeeBasic.js';
+import Holiday from '../models/Holiday.js';
 import { dayDeductionFraction } from './dayDeductionFraction.js';
 import { DEDUCTION_STATUS_KEYS } from './deductionWaive.js';
 import { loadPayrollPoliciesByEmployee } from './employeeLeavePolicy.js';
 import { punchAttendanceKind } from './partialLeaveWindow.js';
-import { getWeekForStaffType, loadWorkingTimeDoc } from './workingTimeHelpers.js';
+import { getWeekForStaffType, holidayAppliesToStaff, loadWorkingTimeDoc } from './workingTimeHelpers.js';
 
 const MONTH_SELECT = [
     'employeeMongoId',
@@ -54,7 +55,7 @@ export async function attachAttendanceDeductionDays(records = []) {
     const ids = [...new Set(targets.map((row) => String(row.employeeMongoId || '')).filter((id) => /^[a-fA-F0-9]{24}$/.test(id)))];
     if (!window || !ids.length) return withZero(list);
 
-    const [employees, monthRows, workingTime] = await Promise.all([
+    const [employees, monthRows, workingTime, holidayRows] = await Promise.all([
         EmployeeBasic.find({ _id: { $in: ids } }).select('employeeId staffType').lean(),
         Attendance.find({
             employeeMongoId: { $in: ids },
@@ -62,6 +63,7 @@ export async function attachAttendanceDeductionDays(records = []) {
             statusKey: { $in: [...DEDUCTION_STATUS_KEYS] },
         }).select(MONTH_SELECT).lean(),
         loadWorkingTimeDoc(),
+        Holiday.find({ date: { $gte: window.from, $lte: window.to } }).select('date appliesTo').lean(),
     ]);
     const policies = await loadPayrollPoliciesByEmployee(employees);
     const fallbackPolicy = policies.get('__default__') || {};
@@ -85,11 +87,19 @@ export async function attachAttendanceDeductionDays(records = []) {
         const id = String(target.employeeMongoId || '');
         const employee = employeeById.get(id);
         const policy = policies.get(id) || fallbackPolicy;
+        const staffType = String(employee?.staffType || '');
+        const holidayDates = new Set(
+            (holidayRows || [])
+                .filter((row) => holidayAppliesToStaff(row, staffType))
+                .map((row) => String(row.date || '').trim())
+                .filter(Boolean),
+        );
         const fraction = dayDeductionFraction(
             target,
             rowsByEmployee.get(id) || [],
             policy,
             weekFor(employee),
+            holidayDates,
         );
         daysByIdentity.set(`${id}|${String(target.date || '').slice(0, 10)}`, fraction);
     }

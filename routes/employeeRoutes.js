@@ -182,8 +182,10 @@ import { getInheritedTaskAction } from "../utils/reassigneeTaskPower.js";
 import {
     addTaskManagerComment,
     addTaskManagerUpdate,
+    cancelTaskManagerTask,
     deleteTaskManagerTask,
     detachTaskManagerSubtask,
+    decideTaskManagerDetach,
     decideTaskManagerWorkflow,
     getTaskManagerTask,
     getTaskManagerWorkflow,
@@ -705,8 +707,10 @@ router.post("/task-manager/tasks/:taskKey/workflow/decision", decideTaskManagerW
 router.patch("/task-manager/tasks/:taskKey", updateTaskManagerTask);
 router.post("/task-manager/tasks/:taskKey/completion-date", changeTaskCompletionDate);
 router.post("/task-manager/tasks/:taskKey/completion-date/decision", decideTaskCompletionDate);
+router.post("/task-manager/tasks/:taskKey/cancel", cancelTaskManagerTask);
 router.delete("/task-manager/tasks/:taskKey", deleteTaskManagerTask);
 router.post("/task-manager/tasks/:taskKey/detach", detachTaskManagerSubtask);
+router.post("/task-manager/tasks/:taskKey/detach/decision", decideTaskManagerDetach);
 router.post("/task-manager/tasks/:taskKey/reassign", reassignTaskManagerTask);
 router.post("/task-manager/tasks/:taskKey/return", returnTaskManagerTask);
 router.post("/task-manager/tasks/:taskKey/completion", submitTaskCompletion);

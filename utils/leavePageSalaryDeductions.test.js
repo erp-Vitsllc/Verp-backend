@@ -155,6 +155,27 @@ describe('leave page salary deductions', () => {
         assert.equal(summary.annual.amount, 160);
     });
 
+    it('does not deduct late punches or missing marks on a marked holiday', () => {
+        const summary = summarizeLeavePageDeductions({
+            records: [
+                { date: '2026-12-02', statusKey: 'late_arrived', timeIn: '09:57', timeOut: '13:17' },
+                { date: '2026-12-03', statusKey: 'late_arrived', timeIn: '15:02', timeOut: '17:35' },
+                { date: '2026-12-04', statusKey: 'not_marked' },
+                { date: '2026-12-07', statusKey: 'late_arrived', timeIn: '09:40', timeOut: '18:00' },
+            ],
+            daily: 96.77,
+            from: '2026-12-01',
+            to: '2026-12-31',
+            holidayDates: new Set(['2026-12-02', '2026-12-03', '2026-12-04']),
+            unauthTimes: 2,
+        });
+        assert.equal(summary.lateIn.count, 1);
+        assert.equal(summary.lateOut.count, 0);
+        assert.equal(summary.unauthorized.days, 0);
+        assert.equal(summary.missed.count, 0);
+        assert.ok(summary.lateIn.amount > 0);
+    });
+
     it('counts the current month only through yesterday', () => {
         assert.deepEqual(
             leaveDeductionCountWindow({

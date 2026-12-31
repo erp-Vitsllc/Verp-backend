@@ -1041,8 +1041,16 @@ function generalTaskClosed(task) {
     return Boolean(saved.closedAt) && !saved.reviewPending;
 }
 
+function taskIsCancelled(task, action = null) {
+    const taskStatus = String(task?.status || "");
+    const actionStatus = String(action?.status || "");
+    return taskStatus === "Cancelled" || taskStatus === "Rejected"
+        || actionStatus === "Cancelled" || actionStatus === "Rejected" || actionStatus === "Dismissed";
+}
+
 function workUpdateBlocked(task) {
     if (!task) return false;
+    if (taskIsCancelled(task)) return true;
     if (task.status === "Completed") return true;
     const saved = closeSnapshot(task);
     if (saved.reviewPending) return false;
@@ -1235,6 +1243,7 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
         closeMessage = `${saved.requestedByName || "The reassigned employee"} completed this task. The assignee can close this request.`;
     }
     const general = taskCountsAsGeneral(task, action);
+    const canEdit = Boolean(actionAccess.canEdit && general);
     const canReopen = sourceAwaitingReopen(task, action) && (
         Boolean(viewer?.superUser) || (requesterViewer && (general || closeScheduled || Boolean(saved.closedAt) || actionAwaitingReopen(action)))
     );
@@ -1246,7 +1255,7 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
     }
     const flags = {
         reassigned,
-        canEdit: actionAccess.canEdit,
+        canEdit,
         canReassign: false,
         canAssign: actionAccess.canAssign,
         canCloseUnassigned: general && open && !reviewPending && !closeScheduled && (Boolean(saved.assigneeCleared) || Boolean(saved.reviewAccepted)) && (requesterViewer || viewer?.superUser),
@@ -1285,7 +1294,9 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
     };
     const dateType = displayTaskType(task?.taskType) || (action ? categoryFromRequestType(action.requestType, action.extra2 || "") : "");
     const dateRole = dateChangeActorRole({
+        requester: requesterViewer,
         assignee: viewerIsAssignee,
+        other: !requesterViewer && !viewerIsAssignee,
     });
     const dateTypeAllowed = dateType === "Workflow Task" || isManualTaskType(dateType);
     const dateRequest = task?.dateChangeRequest?.toObject
@@ -1370,6 +1381,39 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
             canCloseUnassigned: false,
             canCloseNow: false,
             closeMessage: reviewPending ? result.closeMessage : blockMessage,
+        };
+    }
+    const taskManager = requesterViewer || viewerIsAssignee;
+    if (!taskManager) {
+        result = {
+            ...result,
+            canEdit: false,
+            canAssign: false,
+            canCloseUnassigned: false,
+            canReturn: false,
+            canSubmitCompletion: false,
+            canApproveCompletion: false,
+            canRejectCompletion: false,
+            canRecallCompletion: false,
+            canRecallGeneral: false,
+            canReopen: false,
+            showReopen: false,
+            canCompleteGeneral: false,
+            canApproveGeneral: false,
+            canRejectGeneral: false,
+            canRejectWithNote: false,
+            canHandBackToOriginal: false,
+            canMarkRejected: false,
+            canMarkCompleted: false,
+        };
+    } else if (general) {
+        result = {
+            ...result,
+            canEdit: open,
+            canCompleteGeneral: open && !reviewPending && !saved.reviewAccepted,
+            canApproveGeneral: reviewPending,
+            canRejectGeneral: reviewPending,
+            canCloseUnassigned: open && !reviewPending && !closeScheduled && (Boolean(saved.assigneeCleared) || Boolean(saved.reviewAccepted)),
         };
     }
     const openSubtasks = await unfinishedSubtaskCount(task, action);
@@ -1844,8 +1888,8 @@ async function buildDetail(target, viewer) {
     const deleteCategory = manual
         ? (displayTaskType(task?.taskType) || "General Task")
         : categoryFromRequestType(action?.requestType, action?.extra2 || "");
-    const requesterMayDelete = requesterMayDeleteCategory(deleteCategory)
-        && await viewerIsTaskRequester(task, viewer, action);
+    const viewerIsRequester = await viewerIsTaskRequester(task, viewer, action);
+    const requesterMayDelete = requesterMayDeleteCategory(deleteCategory) && viewerIsRequester;
     const finishedForDelete = recordIsFinishedForDelete(task, action);
     const deleteSealed = ["Cancelled", "Rejected"].includes(String(task?.status || ""))
         || ["Rejected", "Dismissed", "Cancelled"].includes(String(action?.status || ""));
@@ -1870,9 +1914,18 @@ async function buildDetail(target, viewer) {
         requestedByUserId: String(task?.parentTaskKey || "").trim() ? undefined : task?.requestedByUserId,
         hasOtherAssignee,
     };
-    const canDelete = requesterMayDeleteCategory(deleteCategory) && !deleteSealed && !finishedForDelete && (
-        !generalTaskClosed(task) && requesterMayDelete
-    );
+    const assigneeMayManage = viewerIsCurrentAssignee(viewer, {
+        assigneeId: String(currentAssigneeId || ""),
+        assigneeEmpId: assigneeCleared ? "" : String(task?.assigneeEmpId || action?.assignedToEmpId || ""),
+        assigneeName: assigneeCleared ? "" : String(task?.assigneeName || ""),
+    });
+    const canManageTask = Boolean(viewerIsRequester || assigneeMayManage);
+    const canDelete = false;
+    const canCancel = canManageTask
+        && !deleteSealed
+        && !finishedForDelete
+        && !generalTaskClosed(task)
+        && !["Completed", "Cancelled", "Rejected"].includes(String(task?.status || action?.status || ""));
     const deleteBlockedByAssignee = Boolean(
         hasOtherAssignee
         && !canDelete
@@ -1938,6 +1991,9 @@ async function buildDetail(target, viewer) {
             ? (requesterName || "System")
             : (String(task?.taskOwnerName || requesterName || "System").trim() || "System"),
         canDelete,
+        canCancel,
+        canManageTask,
+        canAddWorkUpdate: canManageTask && !taskIsCancelled(task, action) && !generalTaskClosed(task),
         deleteBlockedByAssignee,
         accessPath: (manual
             ? isManualTaskType(displayTaskType(task?.taskType) || "General Task")
@@ -2249,9 +2305,17 @@ export const getTaskManagerTask = async (req, res) => {
         const viewedOpen = !["Completed", "Cancelled", "Rejected"].includes(String(target.task?.status || target.action?.status || ""));
         detail.canDetach = Boolean(
             viewedOpen
-            && (viewedRequester || viewedAssignee)
             && (detail.parentTaskKey || openSubtasks.length),
         );
+        detail.detachNeedsRequest = Boolean(detail.canDetach && !viewedRequester && !viewedAssignee);
+        const detachRequest = target.task?.detachRequest || {};
+        const detachPending = String(detachRequest.status || "") === "Pending";
+        detail.detachPending = detachPending;
+        detail.detachRequest = detachPending ? {
+            requestedByName: String(detachRequest.requestedByName || ""),
+            requestedAt: detachRequest.requestedAt || null,
+        } : null;
+        detail.canDecideDetach = Boolean(detachPending && viewedRequester && detail.parentTaskKey);
         return res.status(200).json({ task: detail });
     } catch (error) {
         console.error("Task detail error:", error);
@@ -2264,6 +2328,9 @@ export const updateTaskManagerTask = async (req, res) => {
         if (!(await denyUnlessViewer(req, res))) return;
         const target = await loadTarget(req.params.taskKey);
         if (!target) return res.status(404).json({ message: "Task not found." });
+        if (taskIsCancelled(target.task, target.action)) {
+            return res.status(400).json({ message: "This task is cancelled. No further action is available." });
+        }
         if (generalTaskClosed(target.task)) {
             return res.status(400).json({ message: "This task is closed. Edit is disabled." });
         }
@@ -2281,6 +2348,7 @@ export const updateTaskManagerTask = async (req, res) => {
         }
         if (!PRIORITIES.has(priority)) return res.status(400).json({ message: "Choose a task priority." });
         if (!taskName) return res.status(400).json({ message: "Task name is required." });
+        if (taskName.length > 50) return res.status(400).json({ message: "Task name must be 50 characters or less." });
         if (!isObjectId(assigneeId)) return res.status(400).json({ message: "Select an assignee." });
         if (!completionDate) return res.status(400).json({ message: "Due date is required." });
         const shownDate = shownCompletionDate(target.task, target.action);
@@ -2291,13 +2359,21 @@ export const updateTaskManagerTask = async (req, res) => {
         const assignee = await findAssignee(assigneeId);
         if (!assignee) return res.status(400).json({ message: "Selected assignee was not found." });
         const viewer = await resolveTaskViewer(req);
-        const mayEdit = Boolean(viewer?.superUser) || await viewerIsTaskRequester(target.task, viewer, target.action);
-        if (!mayEdit) {
+        const assigning = req.body?.assign === true;
+        const requesterMayEdit = await viewerIsTaskRequester(target.task, viewer, target.action);
+        if (assigning) {
+            if (!(Boolean(viewer?.superUser) || requesterMayEdit)) {
+                return res.status(403).json({
+                    message: "Only the requester or an admin super user can assign this task.",
+                });
+            }
+        } else if (!taskCountsAsGeneral(target.task, target.action)) {
+            return res.status(403).json({ message: "Only a general task can be edited." });
+        } else if (!requesterMayEdit && !viewerIsCurrentAssignee(viewer, assigneeOf(target))) {
             return res.status(403).json({
-                message: "Only the requester or an admin super user can edit this task.",
+                message: "Only the requester or the assignee can edit a general task.",
             });
         }
-        const assigning = req.body?.assign === true;
         if (assigning && !target.task?.closeRequest?.reviewAccepted) {
             return res.status(400).json({
                 message: "Assign is available after the requester approves the completed task.",
@@ -2972,6 +3048,9 @@ export const submitTaskCompletion = async (req, res) => {
         if (note.error) return res.status(400).json({ message: note.error });
         const target = await loadTarget(req.params.taskKey);
         if (!target) return res.status(404).json({ message: "Task not found." });
+        if (taskIsCancelled(target.task, target.action)) {
+            return res.status(400).json({ message: "This task is cancelled. No further action is available." });
+        }
         // Opening a workflow task (a fine, for example) uses the request itself.
         // The task row is created only when someone acts on it. Reassign already
         // creates that row. Close must do the same, or it answers "Task not found."
@@ -3040,8 +3119,9 @@ export const submitTaskCompletion = async (req, res) => {
                 return res.status(400).json({ message: "This task is approved. The requester can close it." });
             }
             const current = assigneeOf(target);
-            if (!viewer?.superUser && !viewerIsCurrentAssignee(viewer, current)) {
-                return res.status(403).json({ message: "Only the assignee can complete this task." });
+            const requesterMayComplete = await viewerIsTaskRequester(task, viewer, target.action);
+            if (!requesterMayComplete && !viewerIsCurrentAssignee(viewer, current)) {
+                return res.status(403).json({ message: "Only the requester or the assignee can complete this task." });
             }
             if (await blockOpenWorkOrderProject(res, target.action)) return;
             if (await blockUntilSubtasksFinished(res, target)) return;
@@ -3228,6 +3308,9 @@ export const reviewGeneralTask = async (req, res) => {
             return res.status(400).json({ message: "Choose approve, reject, or close." });
         }
         const target = await loadTarget(req.params.taskKey);
+        if (taskIsCancelled(target?.task, target?.action)) {
+            return res.status(400).json({ message: "This task is cancelled. No further action is available." });
+        }
         const reviewable = isGeneralTask(target.task) || String(target.task?.taskType || '') === 'System Task';
         if (!target?.task || !reviewable) {
             return res.status(400).json({ message: "This review is for a General Task or a System Task." });
@@ -3235,8 +3318,9 @@ export const reviewGeneralTask = async (req, res) => {
         const viewer = await resolveTaskViewer(req);
         const task = target.task;
         const saved = closeSnapshot(task);
-        if (!(await viewerIsTaskRequester(task, viewer)) && !viewer?.superUser) {
-            return res.status(403).json({ message: "Only the original requester can review this task." });
+        const reviewAssignee = viewerIsCurrentAssignee(viewer, assigneeOf(target));
+        if (!(await viewerIsTaskRequester(task, viewer)) && !reviewAssignee) {
+            return res.status(403).json({ message: "Only the requester or the assignee can review this task." });
         }
         if (decision === "close") {
             if (!isGeneralTask(task, target.action)) {
@@ -4209,6 +4293,9 @@ export const updateTaskManagerTaskStatus = async (req, res) => {
         if (!(await denyUnlessViewer(req, res))) return;
         const target = await loadTarget(req.params.taskKey);
         if (!target) return res.status(404).json({ message: "Task not found." });
+        if (taskIsCancelled(target.task, target.action)) {
+            return res.status(400).json({ message: "This task is cancelled. No further action is available." });
+        }
         if (generalTaskClosed(target.task)) {
             return res.status(400).json({ message: "This task is closed. Complete, edit, reassign, and delete are disabled." });
         }
@@ -4576,12 +4663,20 @@ export const addTaskManagerComment = async (req, res) => {
         if (!(await denyUnlessViewer(req, res))) return;
         const target = await loadTarget(req.params.taskKey);
         if (!target) return res.status(404).json({ message: "Task not found." });
+        if (taskIsCancelled(target.task, target.action)) {
+            return res.status(400).json({ message: "This task is cancelled. No further action is available." });
+        }
         const text = String(req.body?.text || "").trim();
         if (!text) return res.status(400).json({ message: "Comment is required." });
         if (text.length > 1000) return res.status(400).json({ message: "Comment must be 1000 characters or less." });
         const viewer = await resolveTaskViewer(req);
         let task = target.task;
         if (!task && target.action) task = await ensureOverlay(target.action);
+        const commentRequester = await viewerIsTaskRequester(task, viewer, target.action);
+        const commentAssignee = viewerIsCurrentAssignee(viewer, assigneeOf(target));
+        if (!commentRequester && !commentAssignee) {
+            return res.status(403).json({ message: "Only the requester or the assignee can add a comment." });
+        }
         const safeText = sanitizeComment(text);
         if (!plainText(safeText)) return res.status(400).json({ message: "Comment is required." });
         const commentCard = taskActionMail({
@@ -4764,6 +4859,9 @@ export const changeTaskCompletionDate = async (req, res) => {
         if (!(await denyUnlessViewer(req, res))) return;
         const target = await loadTarget(req.params.taskKey);
         if (!target) return res.status(404).json({ message: "Task not found." });
+        if (taskIsCancelled(target.task, target.action)) {
+            return res.status(400).json({ message: "This task is cancelled. No further action is available." });
+        }
         const viewer = await resolveTaskViewer(req);
         const action = target.action || null;
         const dateType = displayTaskType(target.task?.taskType)
@@ -4781,8 +4879,8 @@ export const changeTaskCompletionDate = async (req, res) => {
         if (flags.dateChangePending) {
             return res.status(400).json({ message: "A due date change is already waiting for approval." });
         }
-        if (flags.dateChangeRole !== "assignee") {
-            return res.status(403).json({ message: "Only the assignee can change the due date." });
+        if (!["requester", "assignee", "other", "reassignee"].includes(flags.dateChangeRole)) {
+            return res.status(403).json({ message: "This due date cannot be changed." });
         }
 
         let task = target.task;
@@ -4848,9 +4946,10 @@ export const changeTaskCompletionDate = async (req, res) => {
         }
 
         const waitingFor = flags.dateChangeRole === "reassignee" ? "assignee" : "requester";
+        const requestRole = flags.dateChangeRole === "other" ? "other" : flags.dateChangeRole;
         task.dateChangeRequest = {
             status: "Pending",
-            requestedByRole: flags.dateChangeRole,
+            requestedByRole: requestRole,
             requestedById: isObjectId(viewer?.employeeObjectId) ? viewer.employeeObjectId : null,
             requestedByEmpId: viewer?.employeeId || "",
             requestedByName: viewer.name || "",
@@ -5082,6 +5181,9 @@ export const addTaskManagerUpdate = async (req, res) => {
         if (!(await denyUnlessViewer(req, res))) return;
         const target = await loadTarget(req.params.taskKey);
         if (!target) return res.status(404).json({ message: "Task not found." });
+        if (taskIsCancelled(target.task, target.action)) {
+            return res.status(400).json({ message: "This task is cancelled. No further action is available." });
+        }
         const text = String(req.body?.text || "").trim();
         if (!text) return res.status(400).json({ message: "Work update is required." });
         if (text.length > 2000) return res.status(400).json({ message: "Work update must be 2000 characters or less." });
@@ -5093,6 +5195,11 @@ export const addTaskManagerUpdate = async (req, res) => {
         if (!task) return res.status(404).json({ message: "Task not found." });
         if (workUpdateBlocked(task)) {
             return res.status(400).json({ message: "This task is closed. Reopen it before adding a work update." });
+        }
+        const updateRequester = await viewerIsTaskRequester(task, viewer, target.action);
+        const updateAssignee = viewerIsCurrentAssignee(viewer, assigneeOf(target));
+        if (!updateRequester && !updateAssignee) {
+            return res.status(403).json({ message: "Only the requester or the assignee can add a work update." });
         }
         const storedFiles = await storeTaskAttachments(incomingFiles);
         const destination = target.kind === "manual"
@@ -6187,72 +6294,79 @@ export async function eraseTaskByKey(taskKey, { preserveSource = false } = {}) {
     return { ok: true, message: "Task deleted." };
 }
 
-export const deleteTaskManagerTask = async (req, res) => {
+async function cancelOpenSubtasks(parentKey, actorName) {
+    const key = String(parentKey || "").trim();
+    if (!key) return;
+    const rows = await TaskManagerTask.find({
+        parentTaskKey: key,
+        status: { $nin: ["Completed", "Cancelled", "Rejected"] },
+    });
+    for (const row of rows) {
+        row.status = "Cancelled";
+        row.history = row.history || [];
+        row.history.push(historyEntry("Cancelled", `${actorName} cancelled this task. The status is Cancelled.`, actorName));
+        await row.save();
+        if (!row.sourceDashboardActionId) await syncManualTaskNotification(row);
+    }
+}
+
+export const cancelTaskManagerTask = async (req, res) => {
     try {
         if (!(await denyUnlessViewer(req, res))) return;
         const target = await loadTarget(req.params.taskKey);
         if (!target) return res.status(404).json({ message: "Task not found." });
         const viewer = await resolveTaskViewer(req);
-        const deleteCategory = categoryOfTarget(target);
-        if (!requesterMayDeleteCategory(deleteCategory)) {
-            return res.status(403).json({ message: "Only a general task can be deleted from Task Manager." });
+        if (taskIsCancelled(target.task, target.action)) {
+            return res.status(400).json({ message: "This task is already cancelled." });
         }
-        const finished = recordIsFinishedForDelete(target.task, target.action);
-        const deleteSealed = ["Cancelled", "Rejected"].includes(String(target.task?.status || ""))
-            || ["Rejected", "Dismissed", "Cancelled"].includes(String(target.action?.status || ""));
-        if (deleteSealed) {
-            return res.status(400).json({ message: "This task is closed. Delete is disabled." });
+        if (recordIsFinishedForDelete(target.task, target.action) || generalTaskClosed(target.task)) {
+            return res.status(400).json({ message: "A completed or closed task cannot be cancelled." });
         }
-        if (finished) {
-            return res.status(400).json({ message: "A completed or closed task stays on the record." });
-        } else if (generalTaskClosed(target.task)) {
-            return res.status(400).json({ message: "This task is closed. Delete is disabled." });
-        } else {
-            const requesterMayDelete = requesterMayDeleteCategory(deleteCategory)
-                && await viewerIsTaskRequester(target.task, viewer, target.action);
-            if (!requesterMayDelete) {
-                return res.status(403).json({
-                    message: "Only the requester can delete a general task.",
-                });
-            }
+        const requesterMayCancel = await viewerIsTaskRequester(target.task, viewer, target.action);
+        const assigneeMayCancel = viewerIsCurrentAssignee(viewer, assigneeOf(target));
+        if (!requesterMayCancel && !assigneeMayCancel) {
+            return res.status(403).json({ message: "Only the requester or the assignee can cancel this task." });
         }
-        const systemOrWorkflow = deleteCategory === "System Task" || deleteCategory === "Workflow Task";
-        let pendingMail = null;
-        if (viewer.superUser) {
-            try {
-                pendingMail = await prepareAdminDeletedTaskMail(target, viewer.name || "Admin", viewer);
-            } catch (prepareError) {
-                console.error("Deleted task email prepare failed:", prepareError);
-            }
+        const task = target.task || (target.action ? await ensureOverlay(target.action) : null);
+        if (!task) return res.status(404).json({ message: "Task not found." });
+        const actorName = viewer.name || "Requester";
+        task.status = "Cancelled";
+        task.history = task.history || [];
+        task.history.push(historyEntry("Cancelled", `${actorName} cancelled this task. The status is Cancelled.`, actorName));
+        await task.save();
+        if (target.action && !["Cancelled", "Rejected", "Dismissed"].includes(String(target.action.status || ""))) {
+            target.action.status = "Cancelled";
+            target.action.actionedDate = new Date();
+            target.action.comment = "Cancelled from Task Manager";
+            await target.action.save();
         }
-        const result = await eraseTaskByKey(req.params.taskKey, { preserveSource: systemOrWorkflow });
-        if (!result.ok) return res.status(result.status || 400).json({ message: result.message });
-        let emailSent = false;
-        const assigneeName = pendingMail?.assigneeName || "";
-        if (pendingMail?.person) {
-            try {
-                const sent = await mailEmployee(pendingMail.person, {
-                    subject: pendingMail.subject,
-                    html: pendingMail.html,
-                    recordId: pendingMail.recordId,
-                    emailType: "Task deleted",
-                });
-                emailSent = Boolean(sent?.sent);
-            } catch (mailError) {
-                console.error("Deleted task email failed:", mailError);
-            }
+        if (!String(task.parentTaskKey || "").trim()) {
+            const listKey = task.sourceDashboardActionId
+                ? String(task.sourceDashboardActionId)
+                : `manual-${task._id}`;
+            await cancelOpenSubtasks(listKey, actorName);
         }
-        const message = emailSent && assigneeName
-            ? `Task deleted. ${assigneeName} was emailed that admin deleted this task and they no longer need to work on it.`
-            : pendingMail && assigneeName
-                ? `Task deleted. ${assigneeName} could not be emailed.`
-                : (result.message || "Task deleted.");
+        try {
+            await closeReassignmentNotices(task);
+        } catch (noticeError) {
+            console.error("Cancel notice clear failed:", noticeError);
+        }
+        if (!task.sourceDashboardActionId) await syncManualTaskNotification(task);
+        const fresh = await loadTarget(req.params.taskKey);
         return res.status(200).json({
-            message,
-            emailSent,
-            emailAttempted: Boolean(pendingMail),
-            assigneeName,
+            message: "Task cancelled.",
+            task: await buildDetail(fresh || target, viewer),
         });
+    } catch (error) {
+        console.error("Cancel task error:", error);
+        return res.status(500).json({ message: "Failed to cancel task" });
+    }
+};
+
+export const deleteTaskManagerTask = async (req, res) => {
+    try {
+        if (!(await denyUnlessViewer(req, res))) return;
+        return res.status(403).json({ message: "Delete is no longer available. Cancel the task instead." });
     } catch (error) {
         console.error("Delete task error:", error);
         return res.status(500).json({ message: "Failed to delete task" });
@@ -6288,6 +6402,9 @@ export const detachTaskManagerSubtask = async (req, res) => {
         const viewer = await resolveTaskViewer(req);
         const viewed = await loadTarget(req.params.taskKey);
         if (!viewed) return res.status(404).json({ message: "Task not found." });
+        if (taskIsCancelled(viewed.task, viewed.action)) {
+            return res.status(400).json({ message: "This task is cancelled. No further action is available." });
+        }
 
         const requestedKey = String(req.body?.subtaskKey || "").trim();
         const viewedParent = String(viewed.task?.parentTaskKey || "").trim();
@@ -6309,21 +6426,79 @@ export const detachTaskManagerSubtask = async (req, res) => {
         }
 
         const parentTarget = await loadTarget(parentKey);
-        const viewedRole = await detachActorRole(viewer, viewedParent ? viewed.task : subtask, parentTarget);
         const viewedCurrent = assigneeOf(viewed);
-        const viewedAllowed = (await viewerIsTaskRequester(viewed.task, viewer, viewed.action))
-            || viewerIsCurrentAssignee(viewer, {
-                assigneeId: viewedCurrent.assigneeId,
-                assigneeEmpId: viewedCurrent.assigneeEmpId,
-                assigneeName: viewed.task?.assigneeName || "",
+        const viewedRequester = await viewerIsTaskRequester(viewed.task, viewer, viewed.action);
+        const viewedAssignee = viewerIsCurrentAssignee(viewer, {
+            assigneeId: viewedCurrent.assigneeId,
+            assigneeEmpId: viewedCurrent.assigneeEmpId,
+            assigneeName: viewed.task?.assigneeName || "",
+        });
+        const subtaskRequester = await viewerIsTaskRequester(subtask, viewer, subTarget?.action);
+        const subtaskAssignee = viewerIsCurrentAssignee(viewer, {
+            assigneeId: String(subtask.assignee || ""),
+            assigneeEmpId: subtask.assigneeEmpId || "",
+            assigneeName: subtask.assigneeName || "",
+        });
+        const mayDetachNow = viewedRequester || viewedAssignee || subtaskRequester || subtaskAssignee;
+        if (!mayDetachNow) {
+            if (String(subtask.detachRequest?.status || "") === "Pending") {
+                return res.status(400).json({ message: "A detach request is already waiting for the subtask requester." });
+            }
+            const requester = await resolveTaskRequesterEmployee(subtask);
+            subtask.detachRequest = {
+                status: "Pending",
+                requestedById: isObjectId(viewer?.employeeObjectId) ? viewer.employeeObjectId : null,
+                requestedByEmpId: viewer?.employeeId || "",
+                requestedByName: viewer.name || "",
+                requestedAt: new Date(),
+                decidedAt: null,
+                decidedByName: "",
+                decisionReason: "",
+            };
+            subtask.history = subtask.history || [];
+            subtask.history.push(historyEntry(
+                "Detach requested",
+                `${viewer.name} asked to detach this subtask. Waiting for the requester to approve.`,
+                viewer.name,
+            ));
+            await subtask.save();
+            let emailSent = false;
+            if (requester && !sameViewerPerson(viewer, requester)) {
+                const mailed = await mailEmployee(requester, {
+                    ...taskActionMail({
+                        action: "detached",
+                        actorName: viewer.name,
+                        recipientName: personName(requester) || "",
+                        hello: personName(requester) || "there",
+                        lines: [
+                            `${viewer.name} asked to detach this subtask from ${subtask.parentTaskNumber || "the main task"}.`,
+                            "Open the task to approve the detach, or reject it with a reason.",
+                        ],
+                        taskName: subtask.taskName,
+                        description: subtask.description,
+                        link: `${emailFrontendUrl()}${taskOpenPath(`manual-${subtask._id}`)}`,
+                        taskNumber: subtask.taskNumber,
+                        taskType: "General Task",
+                        taskOwner: subtask.requestedByName,
+                        assignedTo: subtask.assigneeName,
+                        dueDate: subtask.completionDate,
+                        priority: subtask.priority,
+                        status: subtask.status || "Pending",
+                    }),
+                    recordId: subtask._id,
+                    emailType: "Subtask detach request",
+                });
+                emailSent = Boolean(mailed?.sent);
+            }
+            return res.status(200).json({
+                requested: true,
+                message: emailSent
+                    ? "Detach request sent to the subtask requester."
+                    : "Detach request saved. The subtask requester can approve it.",
+                emailSent,
             });
-        if (!viewedAllowed && !viewedRole) {
-            return res.status(403).json({ message: "Only the requester or the assignee can detach a subtask." });
         }
-        const actorRole = viewedRole || await detachActorRole(viewer, subtask, parentTarget);
-        if (!actorRole) {
-            return res.status(403).json({ message: "Only the requester or the assignee can detach a subtask." });
-        }
+        const actorRole = (viewedRequester || subtaskRequester) ? "requester" : "assignee";
 
         const previousNumber = String(subtask.taskNumber || "").trim();
         const nextNumber = await claimFreshTaskNumber(subtask.createdAt || new Date());
@@ -6338,6 +6513,16 @@ export const detachTaskManagerSubtask = async (req, res) => {
                     parentTaskKey: "",
                     parentTaskNumber: "",
                     parentTaskName: "",
+                    detachRequest: {
+                        status: "",
+                        requestedById: null,
+                        requestedByEmpId: "",
+                        requestedByName: "",
+                        requestedAt: null,
+                        decidedAt: null,
+                        decidedByName: "",
+                        decisionReason: "",
+                    },
                 },
                 $push: {
                     history: historyEntry(
@@ -6416,5 +6601,44 @@ export const detachTaskManagerSubtask = async (req, res) => {
     } catch (error) {
         console.error("Detach subtask error:", error);
         return res.status(500).json({ message: "Failed to detach the subtask" });
+    }
+};
+
+export const decideTaskManagerDetach = async (req, res) => {
+    try {
+        if (!(await denyUnlessViewer(req, res))) return;
+        const decision = String(req.body?.decision || "").trim().toLowerCase();
+        if (decision !== "approve" && decision !== "reject") {
+            return res.status(400).json({ message: "Choose approve or reject." });
+        }
+        const viewer = await resolveTaskViewer(req);
+        const target = await loadTarget(req.params.taskKey);
+        const subtask = target?.task;
+        if (!subtask || !String(subtask.parentTaskKey || "").trim()) {
+            return res.status(400).json({ message: "Open the subtask to decide this detach request." });
+        }
+        if (String(subtask.detachRequest?.status || "") !== "Pending") {
+            return res.status(400).json({ message: "There is no detach request waiting for approval." });
+        }
+        if (!(await viewerIsTaskRequester(subtask, viewer, target.action))) {
+            return res.status(403).json({ message: "Only the subtask requester can decide this detach request." });
+        }
+        if (decision === "reject") {
+            const reason = String(req.body?.reason || "").trim();
+            if (!reason) return res.status(400).json({ message: "A reason is required." });
+            subtask.detachRequest.status = "Rejected";
+            subtask.detachRequest.decidedAt = new Date();
+            subtask.detachRequest.decidedByName = viewer.name || "";
+            subtask.detachRequest.decisionReason = reason;
+            subtask.history = subtask.history || [];
+            subtask.history.push(historyEntry("Detach rejected", reason, viewer.name));
+            await subtask.save();
+            return res.status(200).json({ message: "Detach request rejected.", task: await buildDetail(target, viewer) });
+        }
+        req.body = { ...(req.body || {}), subtaskKey: String(req.params.taskKey) };
+        return detachTaskManagerSubtask(req, res);
+    } catch (error) {
+        console.error("Detach decision error:", error);
+        return res.status(500).json({ message: "Failed to decide the detach request" });
     }
 };

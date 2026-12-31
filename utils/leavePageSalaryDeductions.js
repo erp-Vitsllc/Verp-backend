@@ -120,6 +120,13 @@ function isSuspendedAttendance(row) {
     return String(row?.statusKey || '') === 'suspended' || row?.attendanceSuspended === true;
 }
 
+/** A marked holiday stays a holiday even when the stored punch is late, early, or missing. */
+function isHolidayAttendance(row, holidayDates) {
+    const date = dateKeyOf(row?.date);
+    if (String(row?.statusKey || '') === 'holiday') return true;
+    return Boolean(date && holidayDates?.has?.(date));
+}
+
 function leaveKeyOf(row) {
     if (isSuspendedAttendance(row)) return '';
     if (isNextDayCompOffAttendance(row)) return 'compoff_leave';
@@ -333,7 +340,7 @@ export function summarizeLeavePageDeductions({
         const date = dateKeyOf(row?.date);
         if (date) suspendedDates.add(date);
     }
-    const rows = windowRows.filter((row) => !isSuspendedAttendance(row));
+    const rows = windowRows.filter((row) => !isSuspendedAttendance(row) && !isHolidayAttendance(row, holidayDates));
     const mispunchAmounts = mispunchAmountsFor(rows, policy, daily);
     const forgiven = (row) => isDeductionWaived(row) || isHourLossWaived(row);
 

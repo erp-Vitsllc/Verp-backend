@@ -21,7 +21,7 @@ async function loadParentTask(parentTaskKey) {
     if (parentTaskKey.startsWith("manual-")) {
         const id = parentTaskKey.slice("manual-".length);
         if (!isObjectId(id)) return null;
-        const task = await TaskManagerTask.findById(id).select("taskNumber taskName parentTaskKey assignee assigneeEmpId assigneeName closeRequest").lean();
+        const task = await TaskManagerTask.findById(id).select("taskNumber taskName parentTaskKey assignee assigneeEmpId assigneeName closeRequest requestedByName requestedByUserId").lean();
         if (!task) return null;
         return {
             taskNumber: task.taskNumber || "",
@@ -30,12 +30,14 @@ async function loadParentTask(parentTaskKey) {
             assigneeId: String(task.closeRequest?.returnAssigneeId || task.assignee || ""),
             assigneeEmpId: task.closeRequest?.returnAssigneeEmpId || task.assigneeEmpId || "",
             assigneeName: task.closeRequest?.returnAssigneeName || task.assigneeName || "",
+            requestedByName: task.requestedByName || "",
+            requestedByUserId: task.requestedByUserId ? String(task.requestedByUserId) : "",
         };
     }
     if (!isObjectId(parentTaskKey)) return null;
-    const action = await DashboardAction.findById(parentTaskKey).select("subjectName extra1 assignedTo assignedToEmpId taskNumber requestedDate createdAt").lean();
+    const action = await DashboardAction.findById(parentTaskKey).select("subjectName extra1 assignedTo assignedToEmpId taskNumber requestedDate createdAt requestedByName").lean();
     if (!action) return null;
-    const overlay = await TaskManagerTask.findOne({ sourceDashboardActionId: parentTaskKey }).select("taskNumber taskName assignee assigneeEmpId assigneeName closeRequest").lean();
+    const overlay = await TaskManagerTask.findOne({ sourceDashboardActionId: parentTaskKey }).select("taskNumber taskName assignee assigneeEmpId assigneeName closeRequest requestedByName requestedByUserId").lean();
     return {
         taskNumber: overlay?.taskNumber || action.taskNumber || "",
         requestDate: action.requestedDate || action.createdAt || null,
@@ -44,6 +46,8 @@ async function loadParentTask(parentTaskKey) {
         assigneeId: String(overlay?.closeRequest?.returnAssigneeId || overlay?.assignee || action.assignedTo || ""),
         assigneeEmpId: overlay?.closeRequest?.returnAssigneeEmpId || overlay?.assigneeEmpId || action.assignedToEmpId || "",
         assigneeName: overlay?.closeRequest?.returnAssigneeName || overlay?.assigneeName || "",
+        requestedByName: overlay?.requestedByName || action.requestedByName || "",
+        requestedByUserId: overlay?.requestedByUserId ? String(overlay.requestedByUserId) : "",
     };
 }
 
@@ -55,6 +59,14 @@ async function parentAssigneeEmployee(parent) {
     const code = String(parent?.assigneeEmpId || "").trim();
     if (!code) return null;
     return EmployeeBasic.findOne({ employeeId: code }).select("firstName lastName employeeId").lean();
+}
+
+function viewerIsParentRequester(viewer, parent) {
+    if (!viewer || !parent) return false;
+    if (parent.requestedByUserId && viewer.userId && String(parent.requestedByUserId) === String(viewer.userId)) return true;
+    const requesterName = String(parent.requestedByName || "").trim().toLowerCase().replace(/\s*\([^)]*\)\s*$/, "").trim();
+    const viewerName = String(viewer.name || "").trim().toLowerCase().replace(/\s*\([^)]*\)\s*$/, "").trim();
+    return Boolean(requesterName && viewerName && requesterName === viewerName);
 }
 
 function viewerIsParentAssignee(viewer, employee) {
@@ -133,8 +145,8 @@ export const createTaskManagerTask = async (req, res) => {
         if (!taskName) {
             return res.status(400).json({ message: "Task name is required." });
         }
-        if (taskName.length > 200) {
-            return res.status(400).json({ message: "Task name must be 200 characters or less." });
+        if (taskName.length > 50) {
+            return res.status(400).json({ message: "Task name must be 50 characters or less." });
         }
         if (description.length > 2000) {
             return res.status(400).json({ message: "Description must be 2000 characters or less." });
@@ -176,8 +188,8 @@ export const createTaskManagerTask = async (req, res) => {
                 return res.status(400).json({ message: "The main task needs an assignee before a subtask can be created." });
             }
             const viewer = await resolveTaskViewer(req);
-            if (!viewer?.superUser && !viewerIsParentAssignee(viewer, parentAssignee)) {
-                return res.status(403).json({ message: "Only the main task assignee can create a subtask." });
+            if (!viewerIsParentRequester(viewer, parent) && !viewerIsParentAssignee(viewer, parentAssignee)) {
+                return res.status(403).json({ message: "Only the requester or the assignee can create a subtask." });
             }
             parentTaskNumber = parent.taskNumber;
             parentTaskName = parent.taskName;
