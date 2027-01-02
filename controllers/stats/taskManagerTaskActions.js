@@ -247,15 +247,19 @@ function taskActionMail({
     recipientName = "",
     priority = "",
     createdBy = "",
+    items = [],
     subject = "",
+    eventDescription = "",
 } = {}) {
+    const eventText = String(eventDescription || "").trim() || lines.filter(Boolean).join("\n");
+    const creationMail = !String(action || "").trim() || action === "newTask" || action === "newSubTask";
     return taskAssignmentEmail({
         action,
         heading: "Task Notification",
         taskNumber,
         status,
         taskName,
-        description,
+        description: creationMail ? description : eventText,
         taskType,
         taskOwner,
         createdBy: createdBy || taskOwner,
@@ -265,9 +269,12 @@ function taskActionMail({
         recipientName: recipientName || assignedTo || hello,
         dueDate,
         priority,
-        remarks: lines.filter(Boolean).join(" "),
+        remarks: creationMail ? "" : eventText,
+        items,
         link,
-        requiredAction: lines.filter(Boolean).join(" ") || "Open the task in the ERP and take the required action.",
+        requiredAction: creationMail
+            ? (eventText || "Open the task in the ERP and take the required action.")
+            : eventText,
         subject,
     });
 }
@@ -426,6 +433,8 @@ async function pushWorkUpdate(task, entry, preparedMail = null) {
         actorName: entry.authorName,
         recipientName: task?.assigneeName || task?.requestedByName,
         lines: [entry.text],
+        eventDescription: entry.text,
+        items: (entry.attachments || []).map((file) => file.fileName).filter(Boolean),
         taskName: task.taskName,
         taskNumber: task.taskNumber,
         description: task.description,
@@ -446,7 +455,7 @@ async function pushWorkUpdate(task, entry, preparedMail = null) {
     task.updates.push({ ...entry, ...mail, createdAt: new Date() });
 }
 
-async function notifyWorkUpdateAudience(task, { text, authorName, mentionIds, accessPath }) {
+async function notifyWorkUpdateAudience(task, { text, authorName, mentionIds, accessPath, items = [] }) {
     const settings = task?.notifications || {};
     const result = {
         emailSent: false,
@@ -474,6 +483,8 @@ async function notifyWorkUpdateAudience(task, { text, authorName, mentionIds, ac
         actorName: authorName,
         recipientName: audience.requesterName || audience.assigneeName,
         lines: [`${authorName || "Someone"} added a work update.`, text],
+        eventDescription: text,
+        items,
         taskName: task.taskName,
         taskNumber: task.taskNumber,
         description: task.description,
@@ -2901,6 +2912,7 @@ export const returnTaskManagerTask = async (req, res) => {
                     taskName: task.taskName,
                     taskNumber,
                     description: note.text,
+                    eventDescription: note.text,
                     taskType: task.taskType,
                     priority: task.priority,
                     dueDate: task.completionDate,
@@ -3012,6 +3024,7 @@ async function closeTaskForRequester(res, target, viewer, noteText, taskKey) {
                 taskName: task.taskName,
                 taskNumber: task.taskNumber,
                 description: note,
+                eventDescription: note,
                 taskType: task.taskType,
                 priority: task.priority,
                 dueDate: task.completionDate,
@@ -3176,6 +3189,8 @@ export const submitTaskCompletion = async (req, res) => {
                         taskName: task.taskName,
                         taskNumber: task.taskNumber,
                         description: note.text,
+                        eventDescription: note.text,
+                        items: storedFiles.map((file) => file.fileName).filter(Boolean),
                         taskType: task.taskType,
                         priority: task.priority,
                         dueDate: task.completionDate,
@@ -3271,6 +3286,7 @@ export const submitTaskCompletion = async (req, res) => {
                     taskName: task.taskName,
                     taskNumber: task.taskNumber,
                     description: note.text,
+                    eventDescription: note.text,
                     taskType: task.taskType,
                     priority: task.priority,
                     dueDate: task.completionDate,
@@ -3626,6 +3642,7 @@ export const reviewGeneralTask = async (req, res) => {
                             taskName: task.taskName,
                             taskNumber: task.taskNumber,
                             description: note.text,
+                            eventDescription: note.text,
                             taskType: task.taskType,
                             priority: task.priority,
                             dueDate: task.completionDate,
@@ -3703,6 +3720,7 @@ export const reviewGeneralTask = async (req, res) => {
                     taskName: task.taskName,
                     taskNumber: task.taskNumber,
                     description: note.text,
+                    eventDescription: note.text,
                     taskType: task.taskType,
                     priority: task.priority,
                     dueDate: task.completionDate,
@@ -3813,6 +3831,7 @@ export const confirmTaskCompletion = async (req, res) => {
                             taskName: task.taskName,
                             taskNumber: task.taskNumber,
                             description: note.text,
+                            eventDescription: note.text,
                             taskType: task.taskType,
                             priority: task.priority,
                             dueDate: task.completionDate,
@@ -4685,6 +4704,7 @@ export const addTaskManagerComment = async (req, res) => {
             actorName: viewer.name,
             recipientName: task.assigneeName || task.requestedByName,
             lines: [`${viewer.name} added a comment.`, plainText(safeText)],
+            eventDescription: plainText(safeText),
             taskName: task.taskName,
             taskNumber: task.taskNumber,
             description: task.description,
@@ -4793,6 +4813,7 @@ async function emailDateChange(target, task, event, people, { subject, lines, de
             recipientName: hello || "",
             hello: hello || "there",
             lines,
+            eventDescription: description || (Array.isArray(lines) ? lines.filter(Boolean).join("\n") : ""),
             taskName: task?.taskName,
             taskNumber: task?.taskNumber,
             description,
@@ -5222,6 +5243,7 @@ export const addTaskManagerUpdate = async (req, res) => {
             authorName: viewer.name,
             mentionIds,
             accessPath,
+            items: storedFiles.map((file) => file.fileName).filter(Boolean),
         });
         await pushWorkUpdate(task, {
             authorName: viewer.name,
@@ -6465,31 +6487,40 @@ export const detachTaskManagerSubtask = async (req, res) => {
             await subtask.save();
             let emailSent = false;
             if (requester && !sameViewerPerson(viewer, requester)) {
-                const mailed = await mailEmployee(requester, {
-                    ...taskActionMail({
-                        action: "detached",
-                        actorName: viewer.name,
-                        recipientName: personName(requester) || "",
-                        hello: personName(requester) || "there",
-                        lines: [
-                            `${viewer.name} asked to detach this subtask from ${subtask.parentTaskNumber || "the main task"}.`,
-                            "Open the task to approve the detach, or reject it with a reason.",
-                        ],
-                        taskName: subtask.taskName,
-                        description: subtask.description,
-                        link: `${emailFrontendUrl()}${taskOpenPath(`manual-${subtask._id}`)}`,
-                        taskNumber: subtask.taskNumber,
-                        taskType: "General Task",
-                        taskOwner: subtask.requestedByName,
-                        assignedTo: subtask.assigneeName,
-                        dueDate: subtask.completionDate,
-                        priority: subtask.priority,
-                        status: subtask.status || "Pending",
-                    }),
-                    recordId: subtask._id,
-                    emailType: "Subtask detach request",
-                });
-                emailSent = Boolean(mailed?.sent);
+                try {
+                    const mailed = await mailEmployee(requester, {
+                        ...taskActionMail({
+                            action: "detached",
+                            actorName: viewer.name,
+                            recipientName: personName(requester) || "",
+                            hello: personName(requester) || "there",
+                            lines: [
+                                `${viewer.name} asked to detach this subtask from ${subtask.parentTaskNumber || "the main task"}.`,
+                                "Open the task to approve the detach, or reject it with a reason.",
+                            ],
+                            eventDescription: `${viewer.name} asked to detach this subtask from ${subtask.parentTaskNumber || "the main task"}. Open the task to approve the detach, or reject it with a reason.`,
+                            items: [
+                                subtask.parentTaskNumber ? `Main task ${subtask.parentTaskNumber}` : "",
+                                subtask.taskNumber ? `Sub task ${subtask.taskNumber}` : "",
+                            ].filter(Boolean),
+                            taskName: subtask.taskName,
+                            description: subtask.description,
+                            link: `${emailFrontendUrl()}${taskOpenPath(`manual-${subtask._id}`)}`,
+                            taskNumber: subtask.taskNumber,
+                            taskType: "General Task",
+                            taskOwner: subtask.requestedByName,
+                            assignedTo: subtask.assigneeName,
+                            dueDate: subtask.completionDate,
+                            priority: subtask.priority,
+                            status: subtask.status || "Pending",
+                        }),
+                        recordId: String(subtask._id),
+                        emailType: "Subtask detach request",
+                    });
+                    emailSent = Boolean(mailed?.sent);
+                } catch (mailError) {
+                    console.error("Subtask detach request email failed:", mailError);
+                }
             }
             return res.status(200).json({
                 requested: true,
@@ -6557,36 +6588,69 @@ export const detachTaskManagerSubtask = async (req, res) => {
             await parentTarget.task.save();
         }
 
-        const recipient = actorRole === "requester"
-            ? (isObjectId(subtask.assignee) ? await findAssignee(String(subtask.assignee)) : null)
-            : await resolveTaskRequesterEmployee(subtask);
+        const assigneePerson = isObjectId(subtask.assignee)
+            ? await findAssignee(String(subtask.assignee))
+            : await findEmployeeByName(subtask.assigneeName);
+        const requesterPerson = await resolveTaskRequesterEmployee(subtask)
+            || await findEmployeeByName(subtask.requestedByName);
+        const namedRequester = await findEmployeeByName(subtask.requestedByName);
+        const namedAssignee = await findEmployeeByName(subtask.assigneeName);
+        const parentAssignee = parentTarget?.task
+            ? (isObjectId(parentTarget.task.assignee)
+                ? await findAssignee(String(parentTarget.task.assignee))
+                : await findEmployeeByName(parentTarget.task.assigneeName))
+            : null;
+        const detachPeople = [];
+        const seenDetach = new Set();
+        for (const person of [assigneePerson, requesterPerson, namedRequester, namedAssignee, parentAssignee]) {
+            const id = String(person?._id || "");
+            if (!person || !id || seenDetach.has(id) || sameViewerPerson(viewer, person)) continue;
+            seenDetach.add(id);
+            detachPeople.push(person);
+        }
+        const detachDescription = `${viewer.name} detached this subtask from ${parentNumber || "the main task"}. The task number changed from ${previousNumber || "—"} to ${nextNumber}. It is now a separate task.`;
+        const detachItems = [
+            parentNumber ? `Main task ${parentNumber}` : "",
+            previousNumber ? `Previous number ${previousNumber}` : "",
+            `New number ${nextNumber}`,
+        ].filter(Boolean);
         let emailSent = false;
-        if (recipient && !sameViewerPerson(viewer, recipient)) {
-            const mailed = await mailEmployee(recipient, {
-                ...taskActionMail({
-                    action: "detached",
-                    actorName: viewer.name,
-                    recipientName: personName(recipient) || "",
-                    hello: personName(recipient) || "there",
-                    lines: [
-                        `${viewer.name} detached this subtask from ${parentNumber || "the main task"}.`,
-                        `The task number changed from ${previousNumber || "—"} to ${nextNumber}. It is now a separate task.`,
-                    ],
-                    taskName: fresh?.taskName || subtask.taskName,
-                    description: fresh?.description || subtask.description,
-                    link: `${emailFrontendUrl()}${taskOpenPath(`manual-${subtask._id}`)}`,
-                    taskNumber: nextNumber,
-                    taskType: "General Task",
-                    taskOwner: fresh?.requestedByName || subtask.requestedByName,
-                    assignedTo: fresh?.assigneeName || subtask.assigneeName,
-                    dueDate: fresh?.completionDate || subtask.completionDate,
-                    priority: fresh?.priority || subtask.priority,
-                    status: fresh?.status || subtask.status || "Pending",
-                }),
-                recordId: subtask._id,
-                emailType: "Subtask detached",
-            });
-            emailSent = Boolean(mailed?.sent);
+        const mailedDetach = new Set();
+        for (const recipient of detachPeople) {
+            const address = (await businessEmail(recipient)).toLowerCase();
+            if (!address || mailedDetach.has(address)) continue;
+            mailedDetach.add(address);
+            try {
+                const mailed = await mailEmployee(recipient, {
+                    ...taskActionMail({
+                        action: "detached",
+                        actorName: viewer.name,
+                        recipientName: personName(recipient) || "",
+                        hello: personName(recipient) || "there",
+                        lines: [
+                            `${viewer.name} detached this subtask from ${parentNumber || "the main task"}.`,
+                            `The task number changed from ${previousNumber || "—"} to ${nextNumber}. It is now a separate task.`,
+                        ],
+                        eventDescription: detachDescription,
+                        items: detachItems,
+                        taskName: fresh?.taskName || subtask.taskName,
+                        description: fresh?.description || subtask.description,
+                        link: `${emailFrontendUrl()}${taskOpenPath(`manual-${subtask._id}`)}`,
+                        taskNumber: nextNumber,
+                        taskType: "General Task",
+                        taskOwner: fresh?.requestedByName || subtask.requestedByName,
+                        assignedTo: fresh?.assigneeName || subtask.assigneeName,
+                        dueDate: fresh?.completionDate || subtask.completionDate,
+                        priority: fresh?.priority || subtask.priority,
+                        status: fresh?.status || subtask.status || "Pending",
+                    }),
+                    recordId: String(subtask._id),
+                    emailType: "Subtask detached",
+                });
+                if (mailed?.sent) emailSent = true;
+            } catch (mailError) {
+                console.error("Subtask detached email failed:", mailError);
+            }
         }
 
         const who = actorRole === "requester" ? "the assigned employee" : "the requester";

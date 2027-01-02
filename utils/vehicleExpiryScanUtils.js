@@ -98,6 +98,19 @@ export function collectVehicleExpiryDocuments(asset) {
         });
     }
 
+    // Mortgage end date lives on the vehicle card, not always as a document row.
+    if (asset.mortgageEndDate && !seen.has('mortgage:asset')) {
+        const hasLiveMortgageDoc = docs.some((doc) => doc.docType === 'mortgage');
+        if (!hasLiveMortgageDoc) {
+            docs.push({
+                key: 'mortgage:asset',
+                label: VEHICLE_EXPIRY_DOC_LABELS.mortgage,
+                expiryDate: asset.mortgageEndDate,
+                docType: 'mortgage',
+            });
+        }
+    }
+
     // nextServiceDate / gearOilDueDate are service schedule fields — not documents.
     // Oil/service due is handled by oilServiceWorkflow (auto-create + service notifications),
     // not the vehicle document-expiry email/task pipeline.
@@ -115,7 +128,7 @@ export function resolveVehicleExpiryFocusCard(docType = '') {
     if (t === 'toll') return 'vehicleToll';
     if (t === 'mortgage') return 'vehicleMortgage';
     if (t === 'service') return 'vehicleService';
-    return 'vehicleRegistration';
+    return '';
 }
 
 export function resolveVehicleExpiryTab(docType = '') {
@@ -123,5 +136,6 @@ export function resolveVehicleExpiryTab(docType = '') {
     if (t === 'permit') return 'permit';
     if (t === 'service') return 'service';
     if (['petrol', 'toll', 'mortgage'].includes(t)) return 'document';
-    return 'basic';
+    if (['registration', 'insurance', 'warranty', 'basic detail attachment'].includes(t)) return 'basic';
+    return 'document';
 }

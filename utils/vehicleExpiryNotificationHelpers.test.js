@@ -5,6 +5,11 @@ import {
     collectLiveDueVehicleExpiryExtra1,
     isLiveVehicleExpiryExtra1,
 } from './vehicleExpiryNotificationHelpers.js';
+import {
+    collectVehicleExpiryDocuments,
+    resolveVehicleExpiryFocusCard,
+} from './vehicleExpiryScanUtils.js';
+import { validateVehicleDocumentDates } from './vehicleDocumentDateValidation.js';
 
 function daysFromToday(days) {
     const date = new Date();
@@ -104,5 +109,38 @@ describe('vehicle expiry reminders after renewal', () => {
         assert.equal(isLiveVehicleExpiryExtra1(asset, closedInsurance), false);
         assert.equal(isLiveVehicleExpiryExtra1(asset, 'YARIS (VEGA-VHCL-006)'), false);
         assert.equal(isLiveVehicleExpiryExtra1(asset, liveWarranty), true);
+    });
+
+    it('includes a custom document and a mortgage end date in the live expiry scan', () => {
+        const soon = daysFromToday(5);
+        const asset = {
+            ...fleetAsset([{ type: 'VAT Certificate', expiryDate: soon }]),
+            mortgageEndDate: soon,
+        };
+        const labels = collectVehicleExpiryDocuments(asset).map((doc) => doc.label);
+        assert.equal(labels.includes('VAT Certificate'), true);
+        assert.equal(labels.includes('Mortgage'), true);
+        assert.equal(resolveVehicleExpiryFocusCard('VAT Certificate'), '');
+    });
+
+    it('rejects an expiry date that is not after the issue date', () => {
+        assert.equal(
+            validateVehicleDocumentDates({
+                type: 'Insurance',
+                issueDate: '2026-06-01',
+                expiryDate: '2026-05-01',
+                requireCardExpiry: true,
+            }),
+            'Expiry Date must be after Issue Date',
+        );
+        assert.equal(
+            validateVehicleDocumentDates({
+                type: 'Registration',
+                issueDate: '2026-01-01',
+                expiryDate: '',
+                requireCardExpiry: true,
+            }),
+            'Expiry date is required',
+        );
     });
 });

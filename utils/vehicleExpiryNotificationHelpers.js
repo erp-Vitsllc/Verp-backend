@@ -266,31 +266,34 @@ export async function clearVehicleExpiryNotificationsForRemovedDocuments(asset, 
 }
 
 const VEHICLE_EXPIRY_ASSET_FIELDS =
-    'assetId name plateNumber vehicleBrand vehicleProfileActivationStatus vehicleDispositionStatus documents typeId';
+    'assetId name plateNumber vehicleBrand vehicleProfileActivationStatus vehicleDispositionStatus documents typeId mortgageEndDate';
 
-async function restoreMissingLiveWarrantyExpiryReminders(existingRows = []) {
+async function restoreMissingLiveVehicleExpiryReminders(existingRows = []) {
     const notifyOk = await isNotificationEnabledForType(VEHICLE_EXPIRY_REQUEST_TYPE);
     if (!notifyOk) return [];
 
     const hr = await getDepartmentHOD('hr');
     if (!hr?._id) return [];
 
+    // Same HR window as employee profile: due within 30 days, or already expired.
     const horizon = new Date();
-    horizon.setDate(horizon.getDate() + 10);
+    horizon.setDate(horizon.getDate() + 30);
     horizon.setHours(23, 59, 59, 999);
 
     const assets = await AssetItem.find({
         vehicleProfileActivationStatus: 'active',
-        documents: {
-            $elemMatch: {
-                type: { $regex: /^warranty$/i },
-                expiryDate: { $ne: null, $lte: horizon },
+        $or: [
+            {
+                documents: {
+                    $elemMatch: {
+                        expiryDate: { $ne: null, $lte: horizon },
+                    },
+                },
             },
-        },
+            { mortgageEndDate: { $ne: null, $lte: horizon } },
+        ],
     })
-        .select(
-            'assetId name plateNumber vehicleBrand vehicleProfileActivationStatus vehicleDispositionStatus documents typeId',
-        )
+        .select(VEHICLE_EXPIRY_ASSET_FIELDS)
         .populate('typeId', 'name')
         .lean();
 
@@ -303,53 +306,12 @@ async function restoreMissingLiveWarrantyExpiryReminders(existingRows = []) {
     const created = [];
     for (const asset of assets) {
         if (!isFleetVehicleAsset(asset)) continue;
-        const vehicleLabel = `${asset.name || 'Vehicle'} (${asset.assetId || asset._id})`;
-        for (const doc of collectVehicleExpiryDocuments(asset)) {
-            if (doc.docType !== 'warranty') continue;
-            const days = getDaysUntil(doc.expiryDate);
-            if (!isExpiryHrTaskDueForDoc(days)) continue;
-            const extra1 = buildVehicleExpiryFollowUpExtra1({
-                label: doc.label || VEHICLE_EXPIRY_DOC_LABELS.warranty,
-                expiryDate: doc.expiryDate,
-            });
-            const key = `${String(asset._id)}|${extra1}`;
+        const made = await ensureLiveDueVehicleExpiryNotifications(asset, hr);
+        for (const row of made) {
+            const key = `${String(row.requestId || asset._id)}|${String(row.extra1 || '').trim()}`;
             if (present.has(key)) continue;
-
-            const already = await DashboardAction.findOne({
-                requestId: asset._id,
-                requestType: VEHICLE_EXPIRY_REQUEST_TYPE,
-                status: 'Pending',
-                extra1,
-            })
-                .select('_id requestId requestType status extra1 extra2 extra3 assignedTo requestedDate subjectName subjectEmployeeId requestedByName')
-                .lean();
-            if (already) {
-                present.add(key);
-                continue;
-            }
-
-            const extra3 = JSON.stringify({
-                activationSubject: 'vehicle',
-                vehicleMongoId: String(asset._id),
-                vehicleDocType: doc.docType,
-                focusCard: resolveVehicleExpiryFocusCard(doc.docType),
-                vehicleTab: resolveVehicleExpiryTab(doc.docType),
-            });
-            const row = await DashboardAction.create({
-                assignedTo: hr._id,
-                ...(hr.employeeId ? { assignedToEmpId: hr.employeeId } : {}),
-                requestId: asset._id,
-                requestType: VEHICLE_EXPIRY_REQUEST_TYPE,
-                status: 'Pending',
-                subjectEmployeeId: asset.assetId || '',
-                subjectName: asset.name || 'Vehicle',
-                requestedByName: 'System',
-                extra1,
-                extra2: vehicleLabel,
-                extra3,
-            });
             present.add(key);
-            created.push(row.toObject());
+            created.push(row);
         }
     }
     return created;
@@ -448,9 +410,10 @@ export async function dropStaleVehicleWarrantyExpiryInboxRows(rows = []) {
     }
 
     try {
-        await restoreMissingLiveWarrantyExpiryReminders(kept);
+        const restored = await restoreMissingLiveVehicleExpiryReminders(kept);
+        if (restored.length) kept = [...kept, ...restored];
     } catch (err) {
-        console.error('[warranty expiry] restore live reminders:', err?.message || err);
+        console.error('[vehicle expiry] restore live reminders:', err?.message || err);
     }
     return kept;
 }

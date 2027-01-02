@@ -7,7 +7,7 @@
 export const MAX_ASSET_LEAVE_DAYS = 40;
 
 /** Dashboard + email reminder this many days before on-leave end date. */
-export const ON_LEAVE_ADVANCE_NOTICE_DAYS = 5;
+export const ON_LEAVE_ADVANCE_NOTICE_DAYS = 3;
 
 /** Maximum total service duration (initial request + extensions). */
 export const MAX_ASSET_SERVICE_DAYS = 30;
@@ -125,6 +125,7 @@ export const restoreParkingFields = (item, snapshot) => {
     item.onLeaveOriginalAssignee = snapshot.onLeaveOriginalAssignee ?? null;
     item.onLeavePackedTo = snapshot.onLeavePackedTo ?? null;
     item.onLeavePackedToRole = snapshot.onLeavePackedToRole ?? null;
+    item.onLeaveBatchId = snapshot.onLeaveBatchId ?? null;
 };
 
 export const clearParkingFlags = (item) => {
@@ -139,6 +140,7 @@ export const clearParkingFlags = (item) => {
     item.onLeaveOriginalAssignee = null;
     item.onLeavePackedTo = null;
     item.onLeavePackedToRole = null;
+    item.onLeaveBatchId = null;
 };
 
 /** Clear leftover parking dates when onLeaveActive is already false (post on-duty heal). */

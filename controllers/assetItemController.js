@@ -256,7 +256,7 @@ import {
     notifyLossDamageDecisionToRequester,
     notifyAccessoryTransferApprovedEmails,
 } from '../utils/notifyAssetLossDamageStakeholderEmails.js';
-import { completeOperationalExpiryDashboardTasks } from '../utils/upsertOperationalExpiryDashboardTask.js';
+import { completeOperationalExpiryDashboardTasks, syncParkingHoldingTask, closeStrayToolsParkingExpiryTasks } from '../utils/upsertOperationalExpiryDashboardTask.js';
 import {
     buildServiceExtendHistoryDetails,
     buildServiceReceiveHistoryDetails,
@@ -4080,15 +4080,6 @@ export const handleOnLeaveAction = async (req, res) => {
             return res.status(400).json({ message: 'Asset is not on leave (onLeaveActive is false).' });
         }
 
-        const toolsLeaveFinished =
-            action === 'Extend' &&
-            isLeaveDurationComplete(item) &&
-            !isFleetVehicleAssetFields({ plateNumber: item.plateNumber, typeName: item.typeId?.name });
-        if (toolsLeaveFinished) {
-            return res.status(400).json({
-                message: 'Leave is complete and cannot be extended. Reassign the asset to another employee.',
-            });
-        }
 
         // Capture snapshot before mutation
         const snapshotItem = await AssetItem.findById(item._id)
@@ -4196,12 +4187,9 @@ export const handleOnLeaveAction = async (req, res) => {
                 .populate('primaryReportee', 'firstName lastName employeeId companyEmail workEmail personalEmail email')
                 .lean()
                 .catch(() => null);
-            const hodEmployee = assignedEmployee?.primaryReportee || null;
             await sendParkingExtensionEmail({
                 asset: item,
                 assignedEmployee,
-                hodEmployee,
-                assetController,
                 previousExpiryDate: currentEndDate,
                 extensionDays,
                 reason
@@ -4212,6 +4200,7 @@ export const handleOnLeaveAction = async (req, res) => {
 
         if (['Return', 'OnDuty', 'Extend'].includes(action)) {
             await completeOperationalExpiryDashboardTasks(item._id, ['leave']);
+            await syncParkingHoldingTask(item._id);
         }
 
         if (['Return', 'OnDuty'].includes(action) && prevAssignedTo) {
@@ -4277,6 +4266,7 @@ export const bulkHandleOnLeaveAction = async (req, res) => {
         const items = await AssetItem.find({ _id: { $in: assetIds } }).populate('assignedTo');
         const results = { success: [], failed: [] };
         const ownersToRefreshOnDuty = new Set();
+        const extensionMailByAssignee = new Map();
 
         for (const item of items) {
             try {
@@ -4315,6 +4305,7 @@ export const bulkHandleOnLeaveAction = async (req, res) => {
                         date: new Date()
                     });
                     results.success.push(item._id);
+                    await syncParkingHoldingTask(item._id);
                     if (prevAssignedTo) ownersToRefreshOnDuty.add(String(prevAssignedTo));
                 } else if (action === 'OnDuty') {
                     if (requiresOwnerOnDutyApproval(item)) {
@@ -4341,26 +4332,21 @@ export const bulkHandleOnLeaveAction = async (req, res) => {
                         date: new Date(),
                     });
                     results.success.push(item._id);
+                    await syncParkingHoldingTask(item._id);
                     if (prevAssignedTo) ownersToRefreshOnDuty.add(String(prevAssignedTo));
                 } else if (action === 'Extend') {
-                    if (
-                        isLeaveDurationComplete(item) &&
-                        !isFleetVehicleAssetFields({ plateNumber: item.plateNumber, typeName: item.typeId?.name })
-                    ) {
-                        results.failed.push({
-                            id: item._id,
-                            message: 'Leave is complete and cannot be extended. Reassign the asset to another employee.',
-                        });
-                        continue;
-                    }
                     const extensionDays = parseInt(req.body.extensionDays, 10);
-                    if (!Number.isInteger(extensionDays) || extensionDays <= 0 || extensionDays > 10) {
-                        results.failed.push({ id: item._id, message: 'Invalid extension days (1-10 required).' });
+                    if (!Number.isInteger(extensionDays) || extensionDays <= 0) {
+                        results.failed.push({ id: item._id, message: 'Invalid extension days. Must be a positive number.' });
                         continue;
                     }
                     const usedExtensionDays = Number(item.parkingExtendedDays || 0);
-                    if (usedExtensionDays + extensionDays > 10) {
-                        results.failed.push({ id: item._id, message: `Maximum total extension is 10 days. Already used ${usedExtensionDays} day(s).` });
+                    const projectedTotal = (item.onLeaveDuration || 0) + extensionDays;
+                    if (projectedTotal > MAX_ASSET_LEAVE_DAYS) {
+                        results.failed.push({
+                            id: item._id,
+                            message: `Maximum total leave duration is ${MAX_ASSET_LEAVE_DAYS} days (including extensions). Current: ${item.onLeaveDuration || 0} day(s).`,
+                        });
                         continue;
                     }
                     const currentEndDate = item.onLeaveEndDate || new Date();
@@ -4388,21 +4374,32 @@ export const bulkHandleOnLeaveAction = async (req, res) => {
                             .lean()
                             .catch(() => null)
                         : null;
-                    const hodEmployee = assignedEmployee?.primaryReportee || null;
-                    const assetController = await getDepartmentHOD('assetcontroller');
-                    await sendParkingExtensionEmail({
-                        asset: item,
+                    const assigneeKey = prevAssignedTo ? String(prevAssignedTo) : `unassigned:${item._id}`;
+                    const mailBucket = extensionMailByAssignee.get(assigneeKey) || {
                         assignedEmployee,
-                        hodEmployee,
-                        assetController,
                         previousExpiryDate: currentEndDate,
-                        extensionDays,
-                        reason
-                    });
+                        assets: [],
+                    };
+                    mailBucket.assets.push(item);
+                    extensionMailByAssignee.set(assigneeKey, mailBucket);
                     results.success.push(item._id);
+                    await syncParkingHoldingTask(item._id);
                 }
             } catch (err) {
                 results.failed.push({ id: item._id, message: err.message });
+            }
+        }
+
+        if (action === 'Extend') {
+            const extensionDays = parseInt(req.body.extensionDays, 10);
+            for (const bucket of extensionMailByAssignee.values()) {
+                await sendParkingExtensionEmail({
+                    assets: bucket.assets,
+                    assignedEmployee: bucket.assignedEmployee,
+                    previousExpiryDate: bucket.previousExpiryDate,
+                    extensionDays,
+                    reason,
+                });
             }
         }
 
@@ -7192,7 +7189,8 @@ export const assignAssetItem = async (req, res) => {
             (item.assignedTo || item.assignedCompany);
         const isParkingReassignment = false;
 
-        const toolsLeaveComplete = !fleetVehicle && isLeaveDurationComplete(item);
+        const parkingController = await isUserInFlowchart(req.user, 'assetcontroller').catch(() => false);
+        const toolsLeaveComplete = !fleetVehicle && isLeaveActive(item) && parkingController;
         if (isLeaveActive(item) && !toolsLeaveComplete) {
             return res.status(400).json({ message: ON_LEAVE_TRANSFER_BLOCKED_MESSAGE });
         }
@@ -7648,6 +7646,7 @@ export const assignAssetItem = async (req, res) => {
 
         if (toolsLeaveComplete) {
             await completeOperationalExpiryDashboardTasks(item._id, ['leave']);
+            await syncParkingHoldingTask(item._id);
         }
 
         if (
@@ -15090,6 +15089,21 @@ export const addAssetDocument = async (req, res) => {
             return res.status(400).json({ message: SOLD_VEHICLE_LOCKED_MESSAGE });
         }
 
+        const { validateVehicleDocumentDates } = await import('../utils/vehicleDocumentDateValidation.js');
+        const fleetVehicle = isFleetVehicleAssetFields({
+            plateNumber: asset.plateNumber,
+            asset,
+        });
+        const dateError = validateVehicleDocumentDates({
+            type,
+            issueDate,
+            expiryDate,
+            requireCardExpiry: fleetVehicle,
+        });
+        if (dateError) {
+            return res.status(400).json({ message: dateError });
+        }
+
         let documentUrl = null;
         if (document && document.data) {
             try {
@@ -15202,6 +15216,21 @@ export const updateAssetDocument = async (req, res) => {
         const doc = asset.documents.id(docId);
         if (!doc) {
             return res.status(404).json({ message: 'Document not found' });
+        }
+
+        const { validateVehicleDocumentDates } = await import('../utils/vehicleDocumentDateValidation.js');
+        const fleetVehicle = isFleetVehicleAssetFields({
+            plateNumber: asset.plateNumber,
+            asset,
+        });
+        const dateError = validateVehicleDocumentDates({
+            type: type || doc.type,
+            issueDate: issueDate !== undefined ? issueDate : doc.issueDate,
+            expiryDate: expiryDate !== undefined ? expiryDate : doc.expiryDate,
+            requireCardExpiry: fleetVehicle,
+        });
+        if (dateError) {
+            return res.status(400).json({ message: dateError });
         }
 
         // Update fields
@@ -17234,8 +17263,10 @@ export const transferAssigneeAsset = async (req, res) => {
         if (item.status !== 'Assigned' && item.status !== 'Pending') {
             return res.status(400).json({ message: 'Asset must be assigned to transfer the assignee.' });
         }
+        const parkingController = await isUserInFlowchart(req.user, 'assetcontroller').catch(() => false);
         const toolsLeaveComplete =
-            isLeaveDurationComplete(item) &&
+            isLeaveActive(item) &&
+            parkingController &&
             !isFleetVehicleAssetFields({ plateNumber: item.plateNumber, typeName: item.typeId?.name });
         if (isLeaveActive(item) && !toolsLeaveComplete) {
             return res.status(400).json({ message: ON_LEAVE_TRANSFER_BLOCKED_MESSAGE });
@@ -17331,6 +17362,7 @@ export const transferAssigneeAsset = async (req, res) => {
 
         if (toolsLeaveComplete) {
             await completeOperationalExpiryDashboardTasks(item._id, ['leave']);
+            await syncParkingHoldingTask(item._id);
         }
 
         const itemForEmail = await AssetItem.findById(item._id).populate('categoryId', 'name').lean();
@@ -17672,11 +17704,13 @@ const applyDirectLeaveByAssetController = async (asset, {
     reason = '',
     isBulk = false,
     assetControllerEmp = null,
+    leaveBatchId = null,
 }) => {
     if (hasActiveParkingContext(asset)) {
         return { ok: false, message: ON_LEAVE_TRANSFER_BLOCKED_MESSAGE };
     }
     applyParkingLeaveStatus(asset, leaveDays);
+    asset.onLeaveBatchId = leaveBatchId || String(asset._id);
     let ownerForPack = asset.assignedTo;
     if (ownerForPack && (!ownerForPack.primaryReportee || !ownerForPack.employeeId)) {
         ownerForPack = await EmployeeBasic.findById(ownerForPack._id || ownerForPack)
@@ -17795,6 +17829,10 @@ export const requestAssetAction = async (req, res) => {
         }
 
         const isFlowchartAcActor = await requesterIsFlowchartAssetController(req.user, assetController);
+
+        if (originalActionType === 'Leave' && !isFlowchartAcActor) {
+            return res.status(403).json({ message: 'Only the Asset Controller can park an asset.' });
+        }
 
         if (originalActionType === 'Leave' && isFlowchartAcActor) {
             const acEmp = await resolveAssetControllerEmployee(assetController);
@@ -18086,9 +18124,14 @@ export const bulkRequestAssetAction = async (req, res) => {
         const resolvedAssetController = await resolveAssetControllerEmployee(assetController);
         const isFlowchartAcActor = await requesterIsFlowchartAssetController(req.user, assetController);
 
+        if (originalActionType === 'Leave' && !isFlowchartAcActor) {
+            return res.status(403).json({ message: 'Only the Asset Controller can park an asset.' });
+        }
+
         if (originalActionType === 'Leave' && isFlowchartAcActor) {
             const results = [];
             const errors = [];
+            const leaveBatchId = new mongoose.Types.ObjectId().toString();
             for (const asset of assets) {
                 const applied = await applyDirectLeaveByAssetController(asset, {
                     leaveDays,
@@ -18096,6 +18139,7 @@ export const bulkRequestAssetAction = async (req, res) => {
                     reason,
                     isBulk: assets.length > 1,
                     assetControllerEmp: resolvedAssetController,
+                    leaveBatchId,
                 });
                 if (!applied.ok) {
                     errors.push({ assetId: asset.assetId, message: applied.message });
@@ -19185,6 +19229,10 @@ export const handleAssetActionApproval = async (req, res) => {
                             });
                         } else {
                             applyParkingLeaveStatus(currentAsset, leaveDuration);
+                            const bulkIds = Array.isArray(currentAsset.pendingActionDetails?.bulkAssetIds)
+                                ? currentAsset.pendingActionDetails.bulkAssetIds.map(String).filter(Boolean).sort()
+                                : [];
+                            currentAsset.onLeaveBatchId = bulkIds.length > 1 ? bulkIds.join('-') : String(currentAsset._id);
 
                             let ownerForPack = currentAsset.assignedTo;
                             if (ownerForPack && (!ownerForPack.primaryReportee || !ownerForPack.employeeId)) {
@@ -22165,6 +22213,10 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
             });
         }
 
+        if (scope !== 'vehicle') {
+            await closeStrayToolsParkingExpiryTasks().catch(() => null);
+        }
+
         const match = {
             status: 'Pending',
             requestType: requestTypeFilter
@@ -22649,6 +22701,11 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
         const resolveBulkForInboxItem = (da) => {
             const parsed = parseExtra3(da.extra3);
             if (isOperationalExpiryDashboardRow(da)) {
+                const ids = Array.isArray(parsed?.assetIds) ? parsed.assetIds : [];
+                const bulkAssetIds = [...new Set(ids.map((x) => oidStr(x)))].filter(validOid);
+                if (bulkAssetIds.length > 1) {
+                    return { isBulk: true, bulkKind: 'action', bulkAssetIds };
+                }
                 return { isBulk: false, bulkKind: null, bulkAssetIds: [] };
             }
             if (parsed?.isBulkAssignment === true && Array.isArray(parsed.bulkAssetIds) && parsed.bulkAssetIds.length > 1) {
@@ -22781,11 +22838,14 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
         const operationalExpiryLeaveGroups = new Map();
         const inboxAfterExpiryMerge = [];
         for (const row of items) {
-            if (row.requestType !== 'Asset Leave' || !isOperationalExpiryDashboardRow(row)) {
+            const toolsParkingExpiry = row.requestType === 'Asset Leave'
+                && isOperationalExpiryDashboardRow(row)
+                && !String(row.asset?.plateNumber || '').trim();
+            if (!toolsParkingExpiry) {
                 inboxAfterExpiryMerge.push(row);
                 continue;
             }
-            const groupKey = `${String(row.subjectName || '').trim()}|${String(row.extra2 || '').trim()}`;
+            const groupKey = 'tools-parking-expiry';
             if (!groupKey) {
                 inboxAfterExpiryMerge.push(row);
                 continue;
@@ -22800,7 +22860,11 @@ export const getPendingAssetDashboardInbox = async (req, res) => {
                 inboxAfterExpiryMerge.push(group[0]);
                 continue;
             }
-            const bulkAssetIds = [...new Set(group.map((r) => oidStr(r.primaryAssetId)).filter(validOid))];
+            const bulkAssetIds = [...new Set(group.flatMap((r) => {
+                const meta = parseExtra3(r.extra3);
+                const ids = Array.isArray(meta?.assetIds) ? meta.assetIds : [];
+                return ids.length ? ids : [r.primaryAssetId];
+            }).map((id) => oidStr(id)).filter(validOid))];
             const bulkAssets = bulkAssetIds.map((id) => {
                 const fromGroup = group.find((r) => oidStr(r.primaryAssetId) === id);
                 if (fromGroup?.asset) return fromGroup.asset;

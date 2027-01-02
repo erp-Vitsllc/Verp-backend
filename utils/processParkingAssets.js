@@ -6,7 +6,7 @@ import { getDepartmentHOD } from './getDepartmentHOD.js';
 import {
     sendParkingReminderEmail,
     sendLeaveAutoUnassignedEmail,
-    sendToolsLeaveCompleteEmail,
+    sendToolsParkingReminderEmail,
 } from './sendAssetParkingNotifications.js';
 import {
     applyLeaveExpiredAutoUnassign,
@@ -14,8 +14,8 @@ import {
     ON_LEAVE_ADVANCE_NOTICE_DAYS,
 } from './assetOperationalFlags.js';
 import { isFleetVehicleAsset } from './assetApprovalHelpers.js';
-import { notifyToolsAssetAction, buildToolsTransactionId, isToolsEmailAsset } from './toolsAssetNotification.js';
-import { upsertOperationalExpiryDashboardTask, completeOperationalExpiryDashboardTasks } from './upsertOperationalExpiryDashboardTask.js';
+import { upsertOperationalExpiryDashboardTask, upsertParkingHoldingTask, completeOperationalExpiryDashboardTasks, closeStrayToolsParkingExpiryTasks } from './upsertOperationalExpiryDashboardTask.js';
+import mongoose from 'mongoose';
 
 const startOfDay = (d) => {
     const x = new Date(d);
@@ -81,7 +81,6 @@ export const processParkingAssets = async () => {
             .populate('typeId', 'name');
 
         const dueLeaveReminders = [];
-        const toolsLeaveComplete = [];
         const advanceTaskRows = [];
         const taskHoldersByAsset = new Map();
 
@@ -103,7 +102,10 @@ export const processParkingAssets = async () => {
                 assetController,
                 assignedEmployee,
             );
-            const taskRecipients = [assignedEmployee, assetController].filter((person) => person?._id);
+            const toolsAsset = !isFleetVehicleAsset(asset);
+            const taskRecipients = toolsAsset
+                ? [assetController].filter((person) => person?._id)
+                : [assignedEmployee, assetController].filter((person) => person?._id);
             const holderIds = new Set(taskRecipients.map((person) => String(person._id)));
             taskHoldersByAsset.set(String(asset._id), holderIds);
             const ownerLabel = personName(assignedEmployee);
@@ -133,64 +135,17 @@ export const processParkingAssets = async () => {
                 advanceTaskRows.push({ asset, assignedEmployee, expiryDate, taskRecipients, ownerLabel });
             }
 
-            // 5 days before end: collect, then one email per employee (not on the expiry day).
-            if (diffDays === ON_LEAVE_ADVANCE_NOTICE_DAYS && !asset.parkingReminderSentAt) {
-                dueLeaveReminders.push({ asset, assignedEmployee, expiryDate });
+            // Tools stay parked. Three days before the due date, one Asset Controller task covers the holding.
+            if (toolsAsset) {
+                if (diffDays <= ON_LEAVE_ADVANCE_NOTICE_DAYS) {
+                    dueLeaveReminders.push({ asset, assignedEmployee, expiryDate, toolsAsset: true, daysLeft: diffDays });
+                }
                 continue;
             }
 
-            // Tools: after the leave end date, keep the assignment. Email and bell the Asset Controller.
-            // Leave cannot be extended. The controller can reassign the asset to another employee.
-            if (diffDays < 0 && !isFleetVehicleAsset(asset)) {
-                if (!asset.parkingDurationCompleteSentAt) {
-                    if (isToolsEmailAsset(asset)) {
-                        toolsLeaveComplete.push(asset);
-                    } else {
-                        await sendToolsLeaveCompleteEmail({ asset, assetController });
-                    }
-                    await DashboardAction.updateMany(
-                        {
-                            requestId: asset._id,
-                            status: 'Pending',
-                            requestType: 'Asset Leave',
-                            extra3: { $regex: '"kind"\\s*:\\s*"leave"(?!Complete)', $options: 'i' },
-                        },
-                        {
-                            $set: {
-                                status: 'Approved',
-                                actionedDate: new Date(),
-                                comment: 'Leave duration is complete.',
-                            },
-                        },
-                    );
-                    await AssetHistory.create({
-                        assetId: asset._id,
-                        action: 'Comment',
-                        assignedTo: asset.assignedTo?._id || asset.assignedTo || undefined,
-                        performedBy: null,
-                        comments:
-                            'On Leave duration is complete. Leave cannot be extended. Asset stays assigned. Asset Controller can reassign it to another employee.',
-                        date: new Date(),
-                        details: { auto: true, reason: 'ToolsLeaveComplete' },
-                    }).catch(() => null);
-                    asset.parkingDurationCompleteSentAt = new Date();
-                    await asset.save();
-                }
-
-                if (assetController?._id) {
-                    taskHoldersByAsset.set(String(asset._id), new Set([String(assetController._id)]));
-                    await upsertOperationalExpiryDashboardTask({
-                        asset,
-                        recipient: assetController,
-                        requestType: 'Asset Leave',
-                        kind: 'leaveComplete',
-                        expiryDate,
-                        daysLeft: diffDays,
-                        subjectName: ownerLabel,
-                    });
-                } else {
-                    taskHoldersByAsset.set(String(asset._id), new Set());
-                }
+            // 3 days before end: collect, then one email per employee (not on the expiry day).
+            if (diffDays === ON_LEAVE_ADVANCE_NOTICE_DAYS && !asset.parkingReminderSentAt) {
+                dueLeaveReminders.push({ asset, assignedEmployee, expiryDate });
                 continue;
             }
 
@@ -236,28 +191,62 @@ export const processParkingAssets = async () => {
             }
         }
 
+        const toolsRows = dueLeaveReminders.filter((row) => row.toolsAsset);
+        const fleetRowsDue = dueLeaveReminders.filter((row) => !row.toolsAsset);
+        if (!toolsRows.length) {
+            await closeStrayToolsParkingExpiryTasks();
+        } else {
+            const assets = toolsRows.map((row) => row.asset);
+            for (const asset of assets) {
+                if (!asset.onLeaveBatchId) {
+                    asset.onLeaveBatchId = String(asset._id);
+                }
+            }
+            const daysLeft = Math.min(...toolsRows.map((row) => row.daysLeft));
+            const expiryDate = toolsRows.reduce((soonest, row) => (
+                row.expiryDate < soonest ? row.expiryDate : soonest
+            ), toolsRows[0].expiryDate);
+            const freshAssets = assets.filter((asset) => !asset.parkingReminderSentAt);
+            if (freshAssets.length && assetController?._id) {
+                await sendToolsParkingReminderEmail({
+                    assets: freshAssets,
+                    assetController,
+                    daysLeft: Math.max(0, daysLeft),
+                });
+            }
+            if (assetController?._id) {
+                await upsertParkingHoldingTask({
+                    assets,
+                    recipient: assetController,
+                    batchId: 'asset-controller-parking',
+                    expiryDate,
+                    daysLeft,
+                });
+            } else {
+                await closeStrayToolsParkingExpiryTasks();
+            }
+            for (const asset of assets) {
+                if (!asset.parkingReminderSentAt) asset.parkingReminderSentAt = new Date();
+                await asset.save();
+            }
+        }
+
         const remindersByEmployee = new Map();
-        for (const row of dueLeaveReminders) {
+        for (const row of fleetRowsDue) {
             const key = row.assignedEmployee?._id ? String(row.assignedEmployee._id) : 'unassigned';
             if (!remindersByEmployee.has(key)) remindersByEmployee.set(key, []);
             remindersByEmployee.get(key).push(row);
         }
 
-        const toolsReminderAssets = [];
         for (const rows of remindersByEmployee.values()) {
             const assignedEmployee = rows[0].assignedEmployee || null;
-            const fleetRows = rows.filter((row) => !isToolsEmailAsset(row.asset));
-            const toolRows = rows.filter((row) => isToolsEmailAsset(row.asset));
-            toolsReminderAssets.push(...toolRows.map((row) => row.asset));
-            if (fleetRows.length) {
-                await sendParkingReminderEmail({
-                    assets: fleetRows.map((row) => row.asset),
-                    assignedEmployee,
-                    assetController,
-                    hodEmployee: assignedEmployee?.primaryReportee || null,
-                    daysLeft: ON_LEAVE_ADVANCE_NOTICE_DAYS,
-                });
-            }
+            await sendParkingReminderEmail({
+                assets: rows.map((row) => row.asset),
+                assignedEmployee,
+                assetController,
+                hodEmployee: assignedEmployee?.primaryReportee || null,
+                daysLeft: ON_LEAVE_ADVANCE_NOTICE_DAYS,
+            });
 
             for (const row of rows) {
                 await AssetHistory.create({
@@ -274,42 +263,9 @@ export const processParkingAssets = async () => {
             }
         }
 
-        const dayKey = today.toISOString().slice(0, 10);
-        if (toolsReminderAssets.length) {
-            await notifyToolsAssetAction({
-                transactionId: buildToolsTransactionId({
-                    action: 'On Leave Reminder',
-                    status: 'Due',
-                    assets: toolsReminderAssets,
-                    extra: dayKey,
-                }),
-                action: 'On Leave Reminder',
-                status: 'Due',
-                assets: toolsReminderAssets,
-                performedBy: { name: 'System' },
-                remarks: `${ON_LEAVE_ADVANCE_NOTICE_DAYS} days remain on leave.`,
-                to: [assetController],
-            }).catch(() => null);
-        }
-        if (toolsLeaveComplete.length) {
-            await notifyToolsAssetAction({
-                transactionId: buildToolsTransactionId({
-                    action: 'On Leave Complete',
-                    status: 'Complete',
-                    assets: toolsLeaveComplete,
-                    extra: dayKey,
-                }),
-                action: 'On Leave Complete',
-                status: 'Complete',
-                assets: toolsLeaveComplete,
-                performedBy: { name: 'System' },
-                remarks: 'Leave is complete and cannot be extended. These assets can be reassigned.',
-                to: [assetController],
-            }).catch(() => null);
-        }
-
         const seenAdvanceTasks = new Set();
         for (const row of advanceTaskRows) {
+            if (!isFleetVehicleAsset(row.asset)) continue;
             for (const recipient of row.taskRecipients) {
                 const recipientKey = `${row.asset._id}:${recipient._id}`;
                 if (seenAdvanceTasks.has(recipientKey)) continue;
@@ -331,21 +287,31 @@ export const processParkingAssets = async () => {
             status: 'Pending',
             extra3: { $regex: '"focusCard"\\s*:\\s*"operationalExpiry"', $options: 'i' },
         })
-            .select('requestId assignedTo')
+            .select('requestId assignedTo extra3')
             .lean();
 
         for (const row of staleLeaveTasks) {
-            const assetId = String(row.requestId || '');
+            let meta = {};
+            try { meta = JSON.parse(row.extra3 || '{}'); } catch { meta = {}; }
+            const holdingIds = Array.isArray(meta.assetIds) && meta.assetIds.length
+                ? meta.assetIds.map(String)
+                : [String(row.requestId || '')];
+            const assetId = holdingIds[0] || String(row.requestId || '');
             const holders = taskHoldersByAsset.get(assetId);
             const assigneeId = String(row.assignedTo || '');
-            if (holders && holders.has(assigneeId)) continue;
-
-            const asset = holders
-                ? { onLeaveActive: true }
-                : await AssetItem.findById(row.requestId).select('onLeaveActive status').lean();
+            const liveAssets = await AssetItem.find({ _id: { $in: holdingIds } }).select('onLeaveActive onLeaveEndDate plateNumber typeId').lean();
+            const liveAsset = liveAssets.find((asset) => asset.onLeaveActive === true) || liveAssets[0] || null;
             const wrongHolder = holders && !holders.has(assigneeId);
-            const noLongerOnLeave = !asset || asset.onLeaveActive !== true;
-            if (!wrongHolder && !noLongerOnLeave) continue;
+            const noLongerOnLeave = !liveAssets.some((asset) => asset.onLeaveActive === true);
+            const daysLeft = liveAsset?.onLeaveEndDate ? daysUntilLeaveEnd(liveAsset.onLeaveEndDate, today) : null;
+            const tooEarly = Boolean(
+                liveAsset
+                && daysLeft != null
+                && daysLeft > ON_LEAVE_ADVANCE_NOTICE_DAYS
+                && !liveAsset.plateNumber,
+            );
+            if (holders && holders.has(assigneeId) && !tooEarly) continue;
+            if (!wrongHolder && !noLongerOnLeave && !tooEarly) continue;
 
             await DashboardAction.updateOne(
                 { _id: row._id },
@@ -353,9 +319,11 @@ export const processParkingAssets = async () => {
                     $set: {
                         status: 'Approved',
                         actionedDate: new Date(),
-                        comment: wrongHolder
-                            ? 'On Leave task is only for the assigned employee and Asset Controller.'
-                            : 'Asset no longer on leave.',
+                        comment: tooEarly
+                            ? 'Parking reminder starts 3 days before the due date.'
+                            : wrongHolder
+                                ? 'Parking task is only for the Asset Controller.'
+                                : 'Asset no longer on leave.',
                     },
                 },
             );

@@ -191,6 +191,36 @@ export const sendLeaveAutoUnassignedEmail = async ({ asset, parties = [], packed
     }
 };
 
+/** One email to the Asset Controller, 3 days before a parking holding ends. */
+export const sendToolsParkingReminderEmail = async ({ assets, assetController, daysLeft }) => {
+    try {
+        const list = (Array.isArray(assets) ? assets : [assets]).filter(Boolean);
+        const { email } = resolveEmployeeEmail(assetController);
+        if (!email || !list.length) return;
+        const rows = list
+            .map((asset) => {
+                const endLabel = asset.onLeaveEndDate
+                    ? new Date(asset.onLeaveEndDate).toLocaleDateString('en-GB')
+                    : '—';
+                return `<li><strong>${escapeHtml(asset.assetId)}</strong> — ${escapeHtml(asset.name || '')} — ends ${escapeHtml(endLabel)}. <a href="${assetDetailUrl(asset)}">Open asset</a></li>`;
+            })
+            .join('');
+        const count = list.length;
+        await sendOperationalExpiryMail({
+            to: email,
+            subject: count === 1
+                ? `Parking ends in ${daysLeft} days — ${list[0].assetId}`
+                : `Parking ends in ${daysLeft} days — ${count} assets`,
+            html: `<p>Hello <strong>${escapeHtml(assetController?.firstName || 'there')}</strong>,</p>
+                   <p><strong>${count}</strong> parked asset(s) reach the due date in <strong>${daysLeft} days</strong>.</p>
+                   <ul>${rows}</ul>
+                   <p>Extend the parking, return the asset to the store, or reassign it to another user.</p>`,
+        });
+    } catch (e) {
+        console.error('[sendToolsParkingReminderEmail] Non-fatal error:', e?.message || e);
+    }
+};
+
 /** Email Asset Controller once a tools asset leave period has ended. */
 export const sendToolsLeaveCompleteEmail = async ({ asset, assetController }) => {
     if (isToolsEmailAsset(asset)) return;
@@ -235,31 +265,38 @@ export const sendParkingExpiredEmail = async ({ asset, assignedEmployee, assetCo
 
 export const sendParkingExtensionEmail = async ({
     asset,
+    assets,
     assignedEmployee,
-    hodEmployee,
-    assetController,
     previousExpiryDate,
     extensionDays,
     reason
 }) => {
-    if (isToolsEmailAsset(asset)) return;
     try {
-        const recipients = [assignedEmployee, hodEmployee, assetController].filter(Boolean);
-        const seen = new Set();
-        for (const emp of recipients) {
-            const { email } = resolveEmployeeEmail(emp);
-            if (!email || seen.has(email)) continue;
-            seen.add(email);
-            await sendOperationalExpiryMail({
-                to: email,
-                subject: `On Leave Extension: ${asset.assetId} (+${extensionDays} days)`,
-                html: `<p>Asset <strong>${asset.assetId} - ${asset.name}</strong> On Leave duration was extended.</p>
-                       <p><strong>Previous expiry date:</strong> ${previousExpiryDate ? new Date(previousExpiryDate).toLocaleDateString('en-GB') : 'N/A'}</p>
-                       <p><strong>Extension:</strong> ${extensionDays} day(s)</p>
-                       <p><strong>Reason:</strong> ${reason || 'N/A'}</p>
-                       <p><a href="${assetDetailUrl(asset)}">Open asset in VeRP</a></p>`,
-            });
-        }
+        const list = (Array.isArray(assets) && assets.length ? assets : [asset]).filter(Boolean);
+        if (!list.length) return;
+        const { email } = resolveEmployeeEmail(assignedEmployee);
+        if (!email) return;
+        const rows = list
+            .map((row) => {
+                const endLabel = row.onLeaveEndDate
+                    ? new Date(row.onLeaveEndDate).toLocaleDateString('en-GB')
+                    : '—';
+                return `<li><strong>${escapeHtml(row.assetId)}</strong> — ${escapeHtml(row.name || '')} — new end date ${escapeHtml(endLabel)}. <a href="${assetDetailUrl(row)}">Open asset</a></li>`;
+            })
+            .join('');
+        const count = list.length;
+        const first = list[0];
+        await sendOperationalExpiryMail({
+            to: email,
+            subject: count === 1
+                ? `On Leave Extension: ${first.assetId} (+${extensionDays} days)`
+                : `On Leave Extension: ${count} assets (+${extensionDays} days)`,
+            html: `<p>Hello <strong>${escapeHtml(assignedEmployee?.firstName || 'there')}</strong>,</p>
+                   <p>Parking duration was extended by <strong>${extensionDays} day(s)</strong>.</p>
+                   <p><strong>Previous expiry date:</strong> ${previousExpiryDate ? new Date(previousExpiryDate).toLocaleDateString('en-GB') : 'N/A'}</p>
+                   <p><strong>Reason:</strong> ${escapeHtml(reason || 'N/A')}</p>
+                   <ul>${rows}</ul>`,
+        });
     } catch (e) {
         console.error('[sendParkingExtensionEmail] Non-fatal error:', e?.message || e);
     }

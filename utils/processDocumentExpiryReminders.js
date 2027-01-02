@@ -1046,7 +1046,7 @@ const processVehicleReminders = async () => {
     })
         .populate("typeId", "name")
         .select(
-            "_id assetId name plateNumber documents vehicleDispositionStatus vehicleProfileActivationStatus nextServiceDate gearOilDueDate",
+            "_id assetId name plateNumber documents vehicleDispositionStatus vehicleProfileActivationStatus nextServiceDate gearOilDueDate mortgageEndDate",
         )
         .lean();
 

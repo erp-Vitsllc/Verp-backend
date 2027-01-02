@@ -77,6 +77,55 @@ import {
     getExpectedRoleForFineStatus,
 } from "../../utils/fineStageAuth.js";
 
+function collapseToolsParkingExpiryActions(actions = [], assetController = null) {
+    const controllerId = String(assetController?._id || "");
+    const parkingRows = [];
+    const kept = [];
+    for (const action of actions) {
+        let meta = {};
+        try {
+            meta = JSON.parse(action?.extra3 || "{}");
+        } catch {
+            meta = {};
+        }
+        const parkingText = `${action?.extra1 || ""} ${action?.extra2 || ""}`;
+        const toolsParking = String(action?.requestType || "") === "Asset Leave"
+            && meta.focusCard === "operationalExpiry"
+            && (meta.parkingBatchId || (Array.isArray(meta.assetIds) && meta.assetIds.length) || /VEGA-ASSET-/i.test(parkingText) || /Parking/i.test(parkingText));
+        if (!toolsParking) {
+            kept.push(action);
+            continue;
+        }
+        parkingRows.push(action);
+    }
+    if (!parkingRows.length) return kept;
+    const controllerRow = parkingRows.find((row) => controllerId && String(row.assignedTo || "") === controllerId);
+    if (!controllerRow) return kept;
+    const assetIds = [...new Set(parkingRows.flatMap((row) => {
+        let meta = {};
+        try { meta = JSON.parse(row?.extra3 || "{}"); } catch { meta = {}; }
+        const ids = Array.isArray(meta.assetIds) ? meta.assetIds.map(String) : [];
+        return ids.length ? ids : [String(row.requestId || "")];
+    }).filter(Boolean))];
+    let meta = {};
+    try { meta = JSON.parse(controllerRow.extra3 || "{}"); } catch { meta = {}; }
+    kept.push({
+        ...controllerRow,
+        extra1: assetIds.length > 1
+            ? `Parking reminder — ${assetIds.length} assets`
+            : (controllerRow.extra1 || "Parking reminder"),
+        extra3: JSON.stringify({
+            ...meta,
+            focusCard: "operationalExpiry",
+            kind: "leave",
+            parkingBatchId: meta.parkingBatchId || "asset-controller-parking",
+            assetIds,
+            assetMongoId: assetIds[0] || meta.assetMongoId,
+        }),
+    });
+    return kept;
+}
+
 function collapseUtilityBillReminderActions(actions = []) {
     const groups = new Map();
     const order = [];
@@ -2116,7 +2165,10 @@ export const getTaskManagerNotifications = async (req, res) => {
             const source = actionById.get(String(row?.sourceDashboardActionId || ""));
             if (source) rememberActivityNumber(savedByActivity, source, row?.taskNumber);
         }
-        const tasks = collapseUtilityBillReminderActions(uniqueActions).map((action) => {
+        const tasks = collapseToolsParkingExpiryActions(
+            collapseUtilityBillReminderActions(uniqueActions),
+            assetControllerHolder,
+        ).map((action) => {
             const duplicateKey = actionDuplicateKey(action);
             if (duplicateKey) listedTaskKeys.add(duplicateKey);
             const requestedAt = action.requestedDate || action.createdAt || null;

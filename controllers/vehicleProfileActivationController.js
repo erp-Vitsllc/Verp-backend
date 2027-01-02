@@ -257,6 +257,21 @@ const activateVehicleProfile = async ({ asset, id, req, origin }) => {
 
     await markActivationDashboardApproved(asset._id, req);
 
+    try {
+        const activated = await AssetItem.findById(id).populate('typeId', 'name');
+        if (activated) {
+            const { reconcileVehicleExpiryNotifications } = await import(
+                '../utils/vehicleExpiryNotificationHelpers.js'
+            );
+            await reconcileVehicleExpiryNotifications(activated);
+        }
+    } catch (expiryErr) {
+        console.warn(
+            '[activateVehicleProfile] expiry reminder reconcile failed:',
+            expiryErr?.message || expiryErr,
+        );
+    }
+
     const baseUrl = resolveFrontendBaseUrl(req);
     const detailUrl = `${baseUrl}/HRM/Asset/Vehicle/details/${id}`;
     const vehicleLabel = `${asset.name || 'Vehicle'} (${asset.assetId || id})`;

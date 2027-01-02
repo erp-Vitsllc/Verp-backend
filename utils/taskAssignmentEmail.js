@@ -10,6 +10,17 @@ function clean(value) {
     return String(value ?? "").replace(/\s+/g, " ").trim();
 }
 
+function cleanMultiline(value) {
+    return String(value ?? "")
+        .replace(/[^\S\n]+/g, " ")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+}
+
+function htmlText(value) {
+    return escapeHtml(value).replace(/\n/g, "<br>");
+}
+
 function asDate(value) {
     if (!value) return null;
     const date = value instanceof Date ? value : new Date(value);
@@ -278,6 +289,7 @@ export function taskAssignmentEmail({
     dueDate = "",
     priority = "",
     requiredAction = "",
+    items = [],
     subject: subjectOverride = "",
 } = {}) {
     const meta = actionMeta(action, heading);
@@ -286,7 +298,15 @@ export function taskAssignmentEmail({
     const creator = clean(createdBy) || clean(taskOwner) || clean(assignedBy) || clean(actorName);
     const sender = clean(assignedBy) || clean(actorName) || creator;
     const assignee = clean(assignedTo) || clean(recipientName);
-    const intro = clean(requiredAction) || clean(remarks) || meta.intro;
+    const creationMail = !clean(action) || action === "newTask" || action === "newSubTask";
+    const eventDescription = cleanMultiline(remarks) || cleanMultiline(requiredAction);
+    const shownDescription = creationMail ? cleanMultiline(description) : eventDescription;
+    const shownItems = (Array.isArray(items) ? items : [])
+        .map((item) => clean(item))
+        .filter(Boolean);
+    const intro = creationMail
+        ? (clean(requiredAction) || clean(remarks) || meta.intro)
+        : meta.intro;
     const subject = taskMailSubject({
         action,
         heading,
@@ -301,7 +321,8 @@ export function taskAssignmentEmail({
     const rows = [
         detailRow("Task sent by", sender ? escapeHtml(sender) : ""),
         detailRow("Assigned to", assignee ? escapeHtml(assignee) : ""),
-        detailRow("Task description", clean(description) ? escapeHtml(description).replace(/\n/g, "<br>") : ""),
+        detailRow(creationMail ? "Task description" : "Description", shownDescription ? htmlText(shownDescription) : ""),
+        detailRow("Items", shownItems.length ? shownItems.map((item) => escapeHtml(item)).join("<br>") : ""),
         detailRow("Task type", typePill(taskType)),
         detailRow("Priority", priorityPill(priority)),
         detailRow("Task due date", taskMailDate(dueDate) ? escapeHtml(taskMailDate(dueDate)) : (clean(dueDate) ? escapeHtml(dueDate) : "")),
@@ -332,7 +353,8 @@ export function taskAssignmentEmail({
         </table>
         <div style="font-size:26px;font-weight:700;color:#0f172a;margin:10px 0 6px;">${escapeHtml(name)}</div>
         ${creator ? `<div style="color:#64748b;font-size:14px;margin:0 0 10px;">Created by ${escapeHtml(creator)}</div>` : ""}
-        ${clean(description) ? `<div style="color:#334155;font-size:14px;line-height:1.5;">${escapeHtml(description).replace(/\n/g, "<br>")}</div>` : ""}
+        ${shownDescription ? `<div style="color:#334155;font-size:14px;line-height:1.5;">${htmlText(shownDescription)}</div>` : ""}
+        ${shownItems.length ? `<div style="color:#334155;font-size:14px;line-height:1.5;margin-top:8px;">${shownItems.map((item) => escapeHtml(item)).join("<br>")}</div>` : ""}
       </td>
     </tr>
     <tr>

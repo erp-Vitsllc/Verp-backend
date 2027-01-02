@@ -15,12 +15,15 @@ export function adminDeletedTaskEmail({
         action: "deleted",
         taskName,
         taskNumber,
-        description,
+        description: "",
         createdBy: actorName,
         assignedBy: actorName,
         assignedTo: assigneeName,
         actorName,
         recipientName: assigneeName,
+        remarks: actorName
+            ? `${actorName} deleted this task. You no longer need to work on it.`
+            : "This task was deleted. You no longer need to work on it.",
         requiredAction: actorName
             ? `${actorName} deleted this task. You no longer need to work on it.`
             : "This task was deleted. You no longer need to work on it.",

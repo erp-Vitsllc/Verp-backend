@@ -310,6 +310,11 @@ const assetItemSchema = new mongoose.Schema({
         enum: ['hod', 'controller', null],
         default: null,
     },
+    /** Shared id for assets parked together. One reminder task covers the whole holding. */
+    onLeaveBatchId: {
+        type: String,
+        default: null,
+    },
     acceptedBy: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'EmployeeBasic',

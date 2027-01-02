@@ -71,6 +71,30 @@ test("action badge colour and subject change with the action", () => {
         }),
         "Raseel Muhammad Added a Work Update to Saritha CT – Profile Activation | TSK-26-567",
     );
+    const update = taskAssignmentEmail({
+        action: "workUpdate",
+        taskName: "Profile Activation",
+        taskNumber: "TSK-26-567",
+        description: "Salary details updated for review.",
+        remarks: "Checked the passport copy.",
+        items: ["passport.pdf"],
+        actorName: "Raseel Muhammad",
+    });
+    assert.match(update.html, /Checked the passport copy/);
+    assert.match(update.html, /passport\.pdf/);
+    assert.doesNotMatch(update.html, /Salary details updated for review/);
+    const done = taskAssignmentEmail({
+        action: "completed",
+        taskName: "Profile Activation",
+        taskNumber: "TSK-26-567",
+        description: "Salary details updated for review.",
+        remarks: "Passport copy checked and salary confirmed.",
+        items: ["salary.pdf"],
+        actorName: "Raseel Muhammad",
+    });
+    assert.match(done.html, /Passport copy checked and salary confirmed/);
+    assert.match(done.html, /salary\.pdf/);
+    assert.doesNotMatch(done.html, /Salary details updated for review/);
     assert.match(taskAssignmentEmail({ action: "rejected", taskName: "Task" }).html, /#DC2626/);
     assert.match(taskAssignmentEmail({ action: "closed", taskName: "Task" }).html, /#16A34A/);
     assert.match(taskAssignmentEmail({ action: "dueToday", taskName: "Task" }).html, /#EA580C/);

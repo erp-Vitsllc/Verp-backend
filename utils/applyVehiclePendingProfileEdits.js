@@ -7,6 +7,8 @@ import {
     syncVehicleExpiryFieldsFromLiveDocuments,
 } from './vehicleDocumentRenewal.js';
 import { reconcileVehicleExpiryNotifications } from './vehicleExpiryNotificationHelpers.js';
+import { validateVehicleDocumentDates } from './vehicleDocumentDateValidation.js';
+import { isFleetVehicleAsset } from './assetApprovalHelpers.js';
 
 const normType = (t) => String(t || '').toLowerCase().trim();
 
@@ -63,6 +65,13 @@ async function applyDocumentStep(asset, step) {
         return null;
     }
     if (step.op === 'post_document') {
+        const dateError = validateVehicleDocumentDates({
+            type: body.type,
+            issueDate: body.issueDate,
+            expiryDate: body.expiryDate,
+            requireCardExpiry: isFleetVehicleAsset(asset),
+        });
+        if (dateError) throw new Error(dateError);
         let documentUrl = null;
         if (body.document?.data) {
             const uploadResult = await uploadDocumentToS3(
@@ -85,6 +94,13 @@ async function applyDocumentStep(asset, step) {
     if (step.op === 'put_document') {
         const doc = asset.documents.id(step.docId);
         if (!doc) throw new Error('Document not found for pending edit');
+        const dateError = validateVehicleDocumentDates({
+            type: body.type || doc.type,
+            issueDate: body.issueDate !== undefined ? body.issueDate : doc.issueDate,
+            expiryDate: body.expiryDate !== undefined ? body.expiryDate : doc.expiryDate,
+            requireCardExpiry: isFleetVehicleAsset(asset),
+        });
+        if (dateError) throw new Error(dateError);
         if (body.type) doc.type = body.type;
         if (body.issueAuthority !== undefined) doc.issueAuthority = body.issueAuthority;
         if (body.issueDate !== undefined) doc.issueDate = body.issueDate;
