@@ -12,6 +12,7 @@ import {
     isAssignedVehicleForAccessFuel,
     fuelReminderRequestId,
     previousAccessFuelMonthKey,
+    monthHasAtLeastOneVehicleLimit,
 } from './processVehicleAccessFuelReminders.js';
 
 describe('Access Fuel monthly reminder copy', () => {
@@ -62,6 +63,12 @@ describe('Access Fuel monthly reminder copy', () => {
     it('builds the once-a-month email subject from the month', () => {
         assert.equal(accessFuelEmailSubject('2026-08'), 'Aug vehicle monthly limit');
         assert.equal(accessFuelEmailSubject('2026-09'), 'Sep vehicle monthly limit');
+    });
+
+    it('closes the fuel limit notice once at least one vehicle has a month limit', () => {
+        assert.equal(monthHasAtLeastOneVehicleLimit(0), false);
+        assert.equal(monthHasAtLeastOneVehicleLimit(1), true);
+        assert.equal(monthHasAtLeastOneVehicleLimit(4), true);
     });
 
     it('builds the vehicle bell message from the missing monthly-limit count', () => {

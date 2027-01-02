@@ -73,6 +73,57 @@ export function assignedVehiclesMissingMonthlyLimit({
     });
 }
 
+function positiveAmount(value) {
+    const amount = Number(value);
+    return Number.isFinite(amount) && amount > 0 ? amount : 0;
+}
+
+function storedMonthLimit(limitLog, vehicleId) {
+    const rows = Array.isArray(limitLog?.vehicleLimits) ? limitLog.vehicleLimits : [];
+    const match = rows.find((row) => String(row?.vehicleId || '').trim() === vehicleId);
+    return positiveAmount(match?.monthlyLimit);
+}
+
+/**
+ * Month amount only. A leftover vehicle limit from another month is 0
+ * until this month's limit is saved.
+ */
+export function monthLimitAmountForVehicle({
+    vehicleId,
+    bill = null,
+    limitLog = null,
+    assignedVehicles = [],
+} = {}) {
+    const id = String(vehicleId || '').trim();
+    if (!id) return 0;
+
+    const stored = storedMonthLimit(limitLog, id);
+    if (stored > 0) return stored;
+
+    const limited = new Set(limitedVehicleIdsFromLog(limitLog, assignedVehicles));
+    if (limited.has(id)) {
+        const fromBill = positiveAmount(bill?.monthlyLimit);
+        if (fromBill > 0) return fromBill;
+        const vehicle = (assignedVehicles || []).find((row) => String(row?._id || '').trim() === id);
+        return positiveAmount(vehicle?.fuelMonthlyLimit);
+    }
+
+    return positiveAmount(bill?.monthlyLimit);
+}
+
+/** True when this month already has a monthly limit on the log or bill. */
+export function vehicleHasMonthMonthlyLimit({
+    vehicleId,
+    bill = null,
+    limitLog = null,
+    assignedVehicles = [],
+} = {}) {
+    const id = String(vehicleId || '').trim();
+    if (!id) return false;
+    if (monthLimitAmountForVehicle({ vehicleId: id, bill, limitLog, assignedVehicles }) > 0) return true;
+    return limitedVehicleIdsFromLog(limitLog, assignedVehicles).includes(id);
+}
+
 export function pendingAccessFuelLimitVehicles({
     assignedVehicles = [],
     billedVehicleIds = [],
@@ -92,16 +143,9 @@ export function accessFuelMonthlyLimitGate({
     now = new Date(),
 } = {}) {
     const assigned = Math.max(0, Number(assignedCount) || 0);
-    const pending = Math.max(0, Number(pendingLimitCount) || 0);
 
     if (assigned <= 0) {
         return { canCreate: false, reason: 'No assigned vehicles.' };
-    }
-    if (pending <= 0) {
-        return {
-            canCreate: false,
-            reason: 'Monthly limits already created for all assigned vehicles.',
-        };
     }
     if (!isAccessFuelMonthlyLimitWindowOpen(monthKey, now)) {
         const selected = parseMonthKey(monthKey);

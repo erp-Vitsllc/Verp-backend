@@ -8,6 +8,8 @@ import {
     assignedVehiclesMissingMonthlyLimit,
     limitedVehicleIdsFromLog,
     pendingAccessFuelLimitVehicles,
+    vehicleHasMonthMonthlyLimit,
+    monthLimitAmountForVehicle,
 } from './accessFuelMonthlyLimitGate.js';
 
 function dubaiDate(isoUtc) {
@@ -69,7 +71,7 @@ describe('Access Fuel monthly limit window', () => {
                 pendingLimitCount: 0,
                 now,
             }).canCreate,
-            false,
+            true,
         );
         assert.equal(
             accessFuelMonthlyLimitGate({
@@ -104,6 +106,61 @@ describe('Access Fuel monthly limit window', () => {
                 limitLog: { vehicleIds: ['a'] },
             }).map((row) => String(row._id)),
             ['b', 'c'],
+        );
+    });
+
+    it('treats a month limit log as added even before fuel is recorded', () => {
+        const assigned = [
+            { _id: 'a', fuelMonthlyLimit: 500 },
+            { _id: 'b', fuelMonthlyLimit: 0 },
+        ];
+        assert.equal(
+            vehicleHasMonthMonthlyLimit({
+                vehicleId: 'a',
+                limitLog: { vehicleIds: ['a'] },
+                assignedVehicles: assigned,
+            }),
+            true,
+        );
+        assert.equal(
+            vehicleHasMonthMonthlyLimit({
+                vehicleId: 'b',
+                limitLog: { vehicleIds: ['a'] },
+                assignedVehicles: assigned,
+            }),
+            false,
+        );
+        assert.equal(
+            vehicleHasMonthMonthlyLimit({
+                vehicleId: 'b',
+                bill: { monthlyLimit: 700 },
+                limitLog: { vehicleIds: ['a'] },
+                assignedVehicles: assigned,
+            }),
+            true,
+        );
+        assert.equal(
+            vehicleHasMonthMonthlyLimit({
+                vehicleId: 'b',
+                limitLog: { vehicleIds: ['a'] },
+                assignedVehicles: assigned,
+            }),
+            false,
+        );
+        assert.equal(
+            monthLimitAmountForVehicle({
+                vehicleId: 'a',
+                assignedVehicles: assigned,
+            }),
+            0,
+        );
+        assert.equal(
+            monthLimitAmountForVehicle({
+                vehicleId: 'a',
+                limitLog: { vehicleLimits: [{ vehicleId: 'a', monthlyLimit: 237 }] },
+                assignedVehicles: assigned,
+            }),
+            237,
         );
     });
 });

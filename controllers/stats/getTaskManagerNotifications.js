@@ -2719,7 +2719,9 @@ export const getTaskManagerNotifications = async (req, res) => {
                 const year = Number(parts.length > 1 ? parts[parts.length - 2] : 0) || 0;
                 return year * 1000000 + (Number(parts[parts.length - 1]) || 0);
             };
-            return sequence(b) - sequence(a);
+            const sequenceGap = sequence(b) - sequence(a);
+            if (sequenceGap) return sequenceGap;
+            return String(a.actionId || "").localeCompare(String(b.actionId || ""));
         });
 
         const projectLeads = await Flowchart.find({

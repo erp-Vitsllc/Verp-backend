@@ -95,7 +95,7 @@ import {
     viewerCanReassign,
 } from "../../utils/taskManagerModule.js";
 import { assigneeBlocksDelete, recordIsFinishedForDelete, requesterMayDeleteCategory } from "../../utils/taskDeleteAccess.js";
-import { taskAllowsManualClose, taskAllowsManualReassign } from "../../utils/taskPolicy.js";
+import { taskAllowsDateChange, taskAllowsManualClose, taskAllowsManualReassign } from "../../utils/taskPolicy.js";
 import { adminDeletedTaskEmail } from "../../utils/adminDeletedTaskEmail.js";
 import { taskAssignmentEmail } from "../../utils/taskAssignmentEmail.js";
 import { isSystemOrWorkflowTask, superUserRejectsImmediately } from "../../utils/taskRejectAccess.js";
@@ -1308,7 +1308,7 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
     const dateRole = dateChangeActorRole({
         assignee: viewerIsAssignee,
     });
-    const dateTypeAllowed = dateType === "Workflow Task" || isManualTaskType(dateType);
+    const dateTypeAllowed = taskAllowsDateChange(dateType);
     const dateRequest = task?.dateChangeRequest?.toObject
         ? task.dateChangeRequest.toObject()
         : (task?.dateChangeRequest || {});
@@ -1935,6 +1935,7 @@ async function buildDetail(target, viewer) {
     const canManageTask = Boolean(viewerIsRequester || assigneeMayManage);
     const canDelete = false;
     const canCancel = Boolean(viewerIsRequester)
+        && taskCountsAsGeneral(task, action)
         && !deleteSealed
         && !finishedForDelete
         && !generalTaskClosed(task)
@@ -2254,6 +2255,22 @@ export const getTaskManagerTask = async (req, res) => {
         await promoteDueTaskCompletions();
         let target = await loadTarget(req.params.taskKey);
         if (!target) return res.status(404).json({ message: "Task not found." });
+        const openedType = String(target.action?.requestType || "");
+        const openedStatus = String(target.action?.status || "");
+        if (
+            (openedType === "Vehicle Value Missing" || openedType === "Asset Value Missing")
+            && openedStatus !== "Pending"
+            && openedStatus !== "On Hold"
+        ) {
+            const live = await DashboardAction.findOne({
+                requestType: openedType,
+                status: { $in: ["Pending", "On Hold"] },
+            }).sort({ requestedDate: -1 }).select("_id").lean();
+            if (live?._id) {
+                const fresh = await loadTarget(String(live._id));
+                if (fresh) target = fresh;
+            }
+        }
         if (
             target.kind === "manual"
             && /^Expiry follow-up required:/i.test(String(target.task?.taskName || ""))
@@ -4896,8 +4913,8 @@ export const changeTaskCompletionDate = async (req, res) => {
         const action = target.action || null;
         const dateType = displayTaskType(target.task?.taskType)
             || (action ? categoryFromRequestType(action.requestType, action.extra2 || "") : "");
-        if (dateType !== "Workflow Task" && !isManualTaskType(dateType)) {
-            return res.status(400).json({ message: "Only a workflow task, a general task, or a project task can change its due date." });
+        if (!taskAllowsDateChange(dateType)) {
+            return res.status(400).json({ message: "A system task cannot change its due date." });
         }
         const note = readDescription(req.body);
         if (note.error) return res.status(400).json({ message: note.error });
@@ -5042,6 +5059,11 @@ export const decideTaskCompletionDate = async (req, res) => {
         if (!target?.task) return res.status(404).json({ message: "Task not found." });
         const viewer = await resolveTaskViewer(req);
         const action = target.action || null;
+        const dateType = displayTaskType(target.task?.taskType)
+            || (action ? categoryFromRequestType(action.requestType, action.extra2 || "") : "");
+        if (!taskAllowsDateChange(dateType)) {
+            return res.status(400).json({ message: "A system task cannot change its due date." });
+        }
         const current = assigneeOf(target);
         const flags = await closeFlags(target.task, viewer, current.assigneeId, current.assigneeEmpId, action);
         if (!flags.canDecideDateChange) {
@@ -6353,6 +6375,9 @@ export const cancelTaskManagerTask = async (req, res) => {
         }
         if (recordIsFinishedForDelete(target.task, target.action) || generalTaskClosed(target.task)) {
             return res.status(400).json({ message: "A completed or closed task cannot be cancelled." });
+        }
+        if (!taskCountsAsGeneral(target.task, target.action)) {
+            return res.status(400).json({ message: "Only a general task can be cancelled." });
         }
         const requesterMayCancel = await viewerIsTaskRequester(target.task, viewer, target.action);
         if (!requesterMayCancel) {

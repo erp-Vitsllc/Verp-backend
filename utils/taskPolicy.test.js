@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
     dueDatePassed,
     isAutoClosedTaskType,
+    taskAllowsDateChange,
     taskAllowsDelete,
     taskAllowsManualClose,
     taskAllowsManualReassign,
@@ -22,6 +23,14 @@ test("only a general task can be deleted from Task Manager", () => {
     assert.equal(taskAllowsDelete("System Task"), false);
     assert.equal(taskAllowsDelete("Workflow Task"), false);
     assert.equal(taskAllowsDelete("Project Task"), false);
+});
+
+test("system tasks cannot change the due date", () => {
+    assert.equal(taskAllowsDateChange("System Task"), false);
+    assert.equal(taskAllowsDateChange("Workflow Task"), true);
+    assert.equal(taskAllowsDateChange("Work Flow Task"), true);
+    assert.equal(taskAllowsDateChange("General Task"), true);
+    assert.equal(taskAllowsDateChange("Project Task"), true);
 });
 
 test("workflow and project assignees follow the ERP workflow", () => {

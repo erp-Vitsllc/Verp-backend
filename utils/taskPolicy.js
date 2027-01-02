@@ -31,6 +31,12 @@ export function taskAllowsManualReassign(value) {
     return type === "System Task" || type === "General Task";
 }
 
+/** System tasks keep the ERP due date. Every other task type can change it. */
+export function taskAllowsDateChange(value) {
+    const type = policyTaskType(value);
+    return Boolean(type) && type !== "System Task";
+}
+
 export function dueDatePassed(dueDate, todayKey) {
     if (!dueDate || !todayKey) return false;
     const due = dueDate instanceof Date ? dueDate : new Date(dueDate);

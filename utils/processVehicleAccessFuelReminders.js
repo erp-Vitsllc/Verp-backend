@@ -9,7 +9,10 @@ import VehicleFuelBill from '../models/VehicleFuelBill.js';
 import VehicleAccessFuelReminderLog from '../models/VehicleAccessFuelReminderLog.js';
 import VehicleAccessFuelMonthlyLimitLog from '../models/VehicleAccessFuelMonthlyLimitLog.js';
 import { isFleetVehicleAsset } from './assetApprovalHelpers.js';
-import { assignedVehiclesMissingMonthlyLimit } from './accessFuelMonthlyLimitGate.js';
+import {
+    assignedVehiclesMissingMonthlyLimit,
+    vehicleHasMonthMonthlyLimit,
+} from './accessFuelMonthlyLimitGate.js';
 import { buildFleetVehicleMongoScope } from './fleetVehicleAssetId.js';
 import { pickEffectiveEmail } from './resolveEmployeeEmail.js';
 import { withFrontendPath } from './resolveFrontendBaseUrl.js';
@@ -146,7 +149,7 @@ export async function listAssignedVehiclesMissingMonthlyLimit(monthKey) {
     const vehicles = (await loadAssignedFleetVehicles()).filter(isAssignedVehicleForAccessFuel);
     if (!vehicles.length) return [];
     const limitLog = await VehicleAccessFuelMonthlyLimitLog.findOne({ monthKey })
-        .select('vehicleIds vehicleCount')
+        .select('vehicleIds vehicleLimits vehicleCount')
         .lean();
     const missingIds = new Set(
         assignedVehiclesMissingMonthlyLimit({
@@ -163,6 +166,40 @@ export async function listAssignedVehiclesMissingMonthlyLimit(monthKey) {
 /** @deprecated Use listAssignedVehiclesMissingMonthlyLimit */
 export async function listAssignedVehiclesMissingFuel(monthKey) {
     return listAssignedVehiclesMissingMonthlyLimit(monthKey);
+}
+
+/** The Fuel Limit notice stays open only while this month still has no vehicle limit. */
+export function monthHasAtLeastOneVehicleLimit(limitedCount) {
+    return Math.max(0, Number(limitedCount) || 0) > 0;
+}
+
+async function countAssignedVehiclesWithMonthLimit(monthKey) {
+    const vehicles = (await loadAssignedFleetVehicles()).filter(isAssignedVehicleForAccessFuel);
+    if (!vehicles.length) return 0;
+    const assignedForLog = vehicles.map((vehicle) => ({
+        _id: vehicle._id,
+        fuelMonthlyLimit: Number(vehicle.fuelMonthlyLimit) || 0,
+    }));
+    const [limitLog, bills] = await Promise.all([
+        VehicleAccessFuelMonthlyLimitLog.findOne({ monthKey })
+            .select('vehicleIds vehicleLimits vehicleCount')
+            .lean(),
+        VehicleFuelBill.find({
+            monthKey,
+            vehicleId: { $in: vehicles.map((vehicle) => vehicle._id) },
+        })
+            .select('vehicleId monthlyLimit')
+            .lean(),
+    ]);
+    const billsByVehicle = new Map(bills.map((bill) => [String(bill.vehicleId), bill]));
+    return vehicles.filter((vehicle) =>
+        vehicleHasMonthMonthlyLimit({
+            vehicleId: vehicle._id,
+            bill: billsByVehicle.get(String(vehicle._id)),
+            limitLog,
+            assignedVehicles: assignedForLog,
+        }),
+    ).length;
 }
 
 function reminderMeta(monthKey, missingCount) {
@@ -316,6 +353,7 @@ export async function syncVehicleAccessFuelReminder(now = new Date()) {
     const monthKey = accessFuelMonthKeyFromDate(now);
     const missing = await listAssignedVehiclesMissingMonthlyLimit(monthKey);
     const missingCount = missing.length;
+    const limitedCount = await countAssignedVehiclesWithMonthLimit(monthKey);
     const adminOfficer = await resolveAdminOfficerEmployee().catch(() => null);
 
     await closePendingReminders(
@@ -329,18 +367,21 @@ export async function syncVehicleAccessFuelReminder(now = new Date()) {
         'Access fuel reminder closed',
     );
 
-    if (!adminOfficer?._id || missingCount <= 0) {
+    if (!adminOfficer?._id || missingCount <= 0 || monthHasAtLeastOneVehicleLimit(limitedCount)) {
         await closePendingReminders(
             {
                 extra2: monthKey,
                 extra3: { $not: { $regex: `"noticeKind":"${MONTH_CLOSE_KIND}"` } },
             },
-            'All assigned vehicles have a monthly limit for this month',
+            monthHasAtLeastOneVehicleLimit(limitedCount)
+                ? 'At least one vehicle has a monthly limit for this month'
+                : 'All assigned vehicles have a monthly limit for this month',
         );
         const closeResult = await syncPreviousMonthFuelCloseReminder(now, adminOfficer);
         return {
             monthKey,
             missingCount,
+            limitedCount,
             adminOfficer,
             closeMonthKey: closeResult.monthKey,
             closeOpenCount: closeResult.openCount,
@@ -395,6 +436,7 @@ export async function syncVehicleAccessFuelReminder(now = new Date()) {
     return {
         monthKey,
         missingCount,
+        limitedCount,
         adminOfficer,
         closeMonthKey: closeResult.monthKey,
         closeOpenCount: closeResult.openCount,
@@ -601,15 +643,15 @@ async function sendPreviousMonthCloseEmailOnce({ closeMonthKey, closeOpenCount, 
 }
 
 /**
- * Daily job and inbox reload: re-check every Assigned vehicle. The bell shows when
- * any still need this month's monthly limit, and hides once every Assigned vehicle
- * already has that month's limit. From the 1st, the admin officer also keeps a
- * previous-month fuel close notice while any Active vehicle still has that month open.
+ * Daily job and inbox reload: the Fuel Limit bell stays open until at least one
+ * Assigned vehicle has this month's monthly limit, then the task and notification close.
+ * From the 1st, the admin officer also keeps a previous-month fuel close notice
+ * while any Active vehicle still has that month open.
  */
 export async function processVehicleAccessFuelReminders(now = new Date()) {
     try {
         const result = await syncVehicleAccessFuelReminder(now);
-        if (result?.missingCount > 0) {
+        if (result?.missingCount > 0 && !monthHasAtLeastOneVehicleLimit(result?.limitedCount)) {
             await sendMonthlyEmailOnce(result);
         }
         if (result?.closeOpenCount > 0) {

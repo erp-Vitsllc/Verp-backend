@@ -38,6 +38,8 @@ import {
     isAccessFuelMonthlyCloseWindowOpen,
     limitedVehicleIdsFromLog,
     pendingAccessFuelLimitVehicles,
+    vehicleHasMonthMonthlyLimit,
+    monthLimitAmountForVehicle,
 } from '../utils/accessFuelMonthlyLimitGate.js';
 import VehicleAccessFuelMonthlyLimitLog from '../models/VehicleAccessFuelMonthlyLimitLog.js';
 import VehicleDailyKmLimit from '../models/VehicleDailyKmLimit.js';
@@ -385,13 +387,16 @@ function gpsStatsForAccessRow(gpsByDevice, vehicle, bill) {
     return { kmRun: 0, idleTimeMinutes: 0 };
 }
 
-function serializePendingLimitVehicle(v) {
+function serializePendingLimitVehicle(v, monthLimit = 0, limited = false) {
+    const amount = Number(monthLimit) || 0;
     return {
         _id: v._id,
         vehicleId: v._id,
         name: v.name || '—',
         plate: plateOf(v) || v.assetId || '—',
-        fuelMonthlyLimit: resolveVehicleMonthlyLimit(v) || 0,
+        fuelMonthlyLimit: amount,
+        monthLimit: amount,
+        limited: Boolean(limited) || amount > 0,
     };
 }
 
@@ -544,9 +549,9 @@ async function actorCanDeleteFuel(user) {
     return isReqUserAdmin(user);
 }
 
-/** Portal Super User only — monthly limit is otherwise locked after create. */
+/** After a month limit is saved, only flowchart HR can edit or update it. */
 async function actorCanEditFuelMonthlyLimit(user) {
-    return actorCanDeleteFuel(user);
+    return actorIsFlowchartHr(user);
 }
 
 async function hrFuelBusinessEmail() {
@@ -1060,14 +1065,15 @@ export async function listAccessFuel(req, res) {
             loadFuelFleetVehicles(req),
             // Bill files are large. The list only needs to know that a file exists.
             VehicleFuelBill.find({ monthKey }).select('-entries.attachment.data').lean(),
-            VehicleAccessFuelMonthlyLimitLog.findOne({ monthKey }).select('vehicleIds vehicleCount').lean(),
+            VehicleAccessFuelMonthlyLimitLog.findOne({ monthKey }).select('vehicleIds vehicleLimits vehicleCount').lean(),
             Promise.all([
                 actorCanManageFuel(req.user),
                 actorCanDeleteFuel(req.user),
                 actorCanEditFuelEntry(req.user),
+                actorCanEditFuelMonthlyLimit(req.user),
             ]),
         ]);
-        const [canManage, canDelete, canEditFuel] = permissionFlags;
+        const [canManage, canDelete, canEditFuel, canEditMonthlyLimit] = permissionFlags;
         await attachHistoricalFuelOwners(bills);
         const assignedVehicles = fleetVehicles.filter(isAssignedVehicleForAccessFuel);
         const fuelVehicles = [
@@ -1084,10 +1090,37 @@ export async function listAccessFuel(req, res) {
             limitLog,
         });
         const pendingLimitIds = new Set(pendingLimitVehicles.map((vehicle) => String(vehicle._id)));
+        const assignedForLog = assignedVehiclesForLimitLog(assignedVehicles);
         const added = [];
         const notAdded = [];
         let totalAmount = 0;
         let exceedCount = 0;
+
+        const missingFuelRow = (vehicle, gpsStats, monthlyLimit = 0) => ({
+            _id: `missing-${vehicle._id}`,
+            vehicleId: vehicle._id,
+            noFuel: true,
+            monthKey,
+            monthLabel: monthLabelFromKey(monthKey),
+            vehicleName: vehicle.name || '—',
+            vehicleAssetNo: vehicle.assetId || '—',
+            plateNo: plateOf(vehicle) || '—',
+            vehicleNumber: plateOf(vehicle) || vehicle.assetId || '—',
+            vehicleOwner: ownerOf(vehicle),
+            monthlyLimit: Number(monthlyLimit) || 0,
+            amountUsed: null,
+            kmRun: gpsStats.kmRun,
+            idleTimeMinutes: gpsStats.idleTimeMinutes,
+            idleTimeLabel: gpsStats.idleTimeLabel || formatIdleTimeHoursMinutes(gpsStats.idleTimeMinutes, gpsStats.idleTimeSeconds),
+            coverageStart: gpsStats.rangeStart || gpsStats.coverageStart || null,
+            coverageEnd: gpsStats.rangeEnd || gpsStats.coverageEnd || null,
+            rangeStart: gpsStats.rangeStart || null,
+            rangeEnd: gpsStats.rangeEnd || null,
+            status: '',
+            limitExceeded: false,
+            limitWarning80: false,
+            entries: [],
+        });
 
         const gps = await loadFuelAccessGps(
             fleetVehicles.map((vehicle) => vehicle.locatorDeviceId),
@@ -1099,39 +1132,33 @@ export async function listAccessFuel(req, res) {
             const assigned = isAssignedVehicleForAccessFuel(vehicle);
             const bill = billsByVehicle.get(String(vehicle._id));
             const gpsStats = gpsStatsForAccessRow(gps.byDevice, vehicle, bill);
-            if (bill) {
-                const row = serializeBill(bill, vehicle, gpsStats);
-                added.push(row);
-                totalAmount += Number(row.amountUsed) || 0;
-                if (row.limitExceeded) exceedCount += 1;
+            const monthLimit = monthLimitAmountForVehicle({
+                vehicleId: vehicle._id,
+                bill,
+                limitLog,
+                assignedVehicles: assignedForLog,
+            });
+            const hasMonthLimit = vehicleHasMonthMonthlyLimit({
+                vehicleId: vehicle._id,
+                bill,
+                limitLog,
+                assignedVehicles: assignedForLog,
+            });
+            // The Access Fuel list is monthly-limit based: a limit with no fuel yet still belongs here.
+            if (hasMonthLimit || bill) {
+                if (bill) {
+                    const row = serializeBill(bill, vehicle, gpsStats);
+                    if (!(Number(row.monthlyLimit) > 0) && monthLimit > 0) row.monthlyLimit = monthLimit;
+                    added.push(row);
+                    totalAmount += Number(row.amountUsed) || 0;
+                    if (row.limitExceeded) exceedCount += 1;
+                } else {
+                    added.push(missingFuelRow(vehicle, gpsStats, monthLimit));
+                }
                 continue;
             }
             if (!assigned) continue;
-            notAdded.push({
-                _id: `missing-${vehicle._id}`,
-                vehicleId: vehicle._id,
-                noFuel: true,
-                monthKey,
-                monthLabel: monthLabelFromKey(monthKey),
-                vehicleName: vehicle.name || '—',
-                vehicleAssetNo: vehicle.assetId || '—',
-                plateNo: plateOf(vehicle) || '—',
-                vehicleNumber: plateOf(vehicle) || vehicle.assetId || '—',
-                vehicleOwner: ownerOf(vehicle),
-                monthlyLimit: resolveVehicleMonthlyLimit(vehicle) || 0,
-                amountUsed: null,
-                kmRun: gpsStats.kmRun,
-                idleTimeMinutes: gpsStats.idleTimeMinutes,
-                idleTimeLabel: gpsStats.idleTimeLabel || formatIdleTimeHoursMinutes(gpsStats.idleTimeMinutes, gpsStats.idleTimeSeconds),
-                coverageStart: gpsStats.rangeStart || gpsStats.coverageStart || null,
-                coverageEnd: gpsStats.rangeEnd || gpsStats.coverageEnd || null,
-                rangeStart: gpsStats.rangeStart || null,
-                rangeEnd: gpsStats.rangeEnd || null,
-                status: '',
-                limitExceeded: false,
-                limitWarning80: false,
-                entries: [],
-            });
+            notAdded.push(missingFuelRow(vehicle, gpsStats, monthLimit));
         }
 
         const monthlyLimitGate = accessFuelMonthlyLimitGate({
@@ -1141,16 +1168,40 @@ export async function listAccessFuel(req, res) {
         });
         const monthlyCloseGate = accessFuelMonthlyCloseGate({
             monthKey,
-            openAddedCount: added.filter((row) => row.status !== 'closed').length,
+            openAddedCount: added.filter((row) => row._id && !row.noFuel && row.status !== 'closed').length,
         });
 
         return res.json({
             monthKey,
             monthLabel: monthLabelFromKey(monthKey),
-            vehicles: fuelVehicles.map(serializeFuelVehicle),
+            vehicles: fuelVehicles.map((vehicle) => {
+                const serialized = serializeFuelVehicle(vehicle);
+                const monthLimit = monthLimitAmountForVehicle({
+                    vehicleId: vehicle._id,
+                    bill: billsByVehicle.get(String(vehicle._id)),
+                    limitLog,
+                    assignedVehicles: assignedForLog,
+                });
+                return { ...serialized, fuelMonthlyLimit: monthLimit };
+            }),
             pendingLimit: assignedVehicles
                 .filter((vehicle) => pendingLimitIds.has(String(vehicle._id)))
-                .map(serializePendingLimitVehicle),
+                .map((vehicle) => serializePendingLimitVehicle(vehicle, 0, false)),
+            limitVehicles: assignedVehicles.map((vehicle) => {
+                const monthLimit = monthLimitAmountForVehicle({
+                    vehicleId: vehicle._id,
+                    bill: billsByVehicle.get(String(vehicle._id)),
+                    limitLog,
+                    assignedVehicles: assignedForLog,
+                });
+                const limited = vehicleHasMonthMonthlyLimit({
+                    vehicleId: vehicle._id,
+                    bill: billsByVehicle.get(String(vehicle._id)),
+                    limitLog,
+                    assignedVehicles: assignedForLog,
+                });
+                return serializePendingLimitVehicle(vehicle, monthLimit, limited);
+            }),
             added,
             notAdded,
             summary: {
@@ -1161,11 +1212,17 @@ export async function listAccessFuel(req, res) {
             },
             canManage,
             canDelete,
-            canCreateMonthlyLimit: monthlyLimitGate.canCreate,
-            monthlyLimitDisabledReason: monthlyLimitGate.reason,
+            canCreateMonthlyLimit:
+                monthlyLimitGate.canCreate && (canEditMonthlyLimit || pendingLimitVehicles.length > 0),
+            monthlyLimitDisabledReason: !monthlyLimitGate.canCreate
+                ? monthlyLimitGate.reason
+                : !canEditMonthlyLimit && pendingLimitVehicles.length <= 0
+                  ? 'Only HR can edit a monthly limit that is already set this month.'
+                  : '',
             canCloseMonthlyFuel: monthlyCloseGate.canClose,
             closeMonthlyDisabledReason: monthlyCloseGate.reason,
             canEditFuel,
+            canEditMonthlyLimit,
             gpsPending: Boolean(gps.gpsPending),
         });
     } catch (error) {
@@ -1208,16 +1265,18 @@ export async function createAccessFuelMonthlyLimits(req, res) {
                   monthKey,
                   vehicleId: { $in: assignedVehicles.map((vehicle) => vehicle._id) },
               })
-                  .select('_id vehicleId status amountUsed monthKey')
+                  .select('_id vehicleId status amountUsed monthlyLimit monthKey')
                   .lean()
             : [];
-        const limitLog = await VehicleAccessFuelMonthlyLimitLog.findOne({ monthKey }).select('vehicleIds vehicleCount').lean();
+        const assignedForLog = assignedVehiclesForLimitLog(assignedVehicles);
+        const limitLog = await VehicleAccessFuelMonthlyLimitLog.findOne({ monthKey })
+            .select('vehicleIds vehicleLimits vehicleCount')
+            .lean();
         const pendingLimitVehicles = pendingAccessFuelLimitVehicles({
-            assignedVehicles: assignedVehiclesForLimitLog(assignedVehicles),
+            assignedVehicles: assignedForLog,
             billedVehicleIds: billedRows.map((bill) => String(bill.vehicleId)),
             limitLog,
         });
-        const pendingIds = new Set(pendingLimitVehicles.map((vehicle) => String(vehicle._id)));
         const monthlyLimitGate = accessFuelMonthlyLimitGate({
             monthKey,
             assignedCount: assignedVehicles.length,
@@ -1231,14 +1290,27 @@ export async function createAccessFuelMonthlyLimits(req, res) {
             if (!assignedIds.has(row.vehicleId)) {
                 return res.status(400).json({ message: 'Monthly limits can only be set for assigned vehicles.' });
             }
-            if (!pendingIds.has(row.vehicleId)) {
-                return res.status(400).json({
-                    message: 'A monthly limit is already set for one of the selected vehicles this month.',
-                });
-            }
         }
 
         const billByVehicle = new Map(billedRows.map((bill) => [String(bill.vehicleId), bill]));
+        const canEditMonthlyLimit = await actorCanEditFuelMonthlyLimit(req.user);
+        const previouslyLimited = new Set(
+            assignedVehicles
+                .filter((vehicle) =>
+                    vehicleHasMonthMonthlyLimit({
+                        vehicleId: vehicle._id,
+                        bill: billByVehicle.get(String(vehicle._id)),
+                        limitLog,
+                        assignedVehicles: assignedForLog,
+                    }),
+                )
+                .map((vehicle) => String(vehicle._id)),
+        );
+        if (!canEditMonthlyLimit && parsed.some((row) => previouslyLimited.has(row.vehicleId))) {
+            return res.status(403).json({
+                message: 'Only HR can edit a monthly limit that is already set this month.',
+            });
+        }
 
         for (const row of parsed) {
             await AssetItem.updateOne({ _id: row.vehicleId }, { $set: { fuelMonthlyLimit: row.monthlyLimit } });
@@ -1251,19 +1323,36 @@ export async function createAccessFuelMonthlyLimits(req, res) {
             }
         }
 
-        const seedIds = limitedVehicleIdsFromLog(limitLog, assignedVehiclesForLimitLog(assignedVehicles))
-            .filter((id) => mongoose.Types.ObjectId.isValid(id))
-            .map((id) => new mongoose.Types.ObjectId(id));
-        const vehicleObjectIds = [
-            ...seedIds,
-            ...parsed.map((row) => new mongoose.Types.ObjectId(row.vehicleId)),
-        ];
+        const limitByVehicle = new Map();
+        for (const vehicle of assignedVehicles) {
+            const id = String(vehicle._id);
+            const existingAmount = monthLimitAmountForVehicle({
+                vehicleId: id,
+                bill: billByVehicle.get(id),
+                limitLog,
+                assignedVehicles: assignedForLog,
+            });
+            if (existingAmount > 0) limitByVehicle.set(id, existingAmount);
+        }
+        for (const row of parsed) {
+            limitByVehicle.set(row.vehicleId, row.monthlyLimit);
+        }
+        const vehicleLimits = [...limitByVehicle.entries()]
+            .filter(([id]) => mongoose.Types.ObjectId.isValid(id))
+            .map(([id, monthlyLimit]) => ({
+                vehicleId: new mongoose.Types.ObjectId(id),
+                monthlyLimit,
+            }));
+        const vehicleObjectIds = vehicleLimits.map((row) => row.vehicleId);
         await VehicleAccessFuelMonthlyLimitLog.updateOne(
             { monthKey },
             {
-                $addToSet: { vehicleIds: { $each: vehicleObjectIds } },
-                $set: { createdBy: req.user?._id || null },
-                $inc: { vehicleCount: parsed.length },
+                $set: {
+                    vehicleIds: vehicleObjectIds,
+                    vehicleLimits,
+                    vehicleCount: vehicleObjectIds.length,
+                    createdBy: req.user?._id || null,
+                },
                 $setOnInsert: { monthKey, createdAt: new Date() },
             },
             { upsert: true },
@@ -1271,6 +1360,7 @@ export async function createAccessFuelMonthlyLimits(req, res) {
 
         let emailed = 0;
         for (const row of parsed) {
+            if (previouslyLimited.has(row.vehicleId)) continue;
             const asset = await loadFleetVehicle(row.vehicleId);
             if (!asset) continue;
             const existing = billByVehicle.get(row.vehicleId);
@@ -1295,7 +1385,7 @@ export async function createAccessFuelMonthlyLimits(req, res) {
         });
 
         return res.json({
-            message: `Monthly limits created for ${parsed.length} vehicle${parsed.length === 1 ? '' : 's'}. Assignees have been emailed.`,
+            message: `Monthly limits saved for ${parsed.length} vehicle${parsed.length === 1 ? '' : 's'}.${emailed ? ' Assignees have been emailed.' : ''}`,
             saved: parsed.length,
             emailed,
         });
@@ -1423,10 +1513,17 @@ export async function addVehicleFuel(req, res) {
             return res.status(400).json({ message: SOLD_VEHICLE_LOCKED_MESSAGE });
         }
 
-        const monthlyLimit = resolveVehicleMonthlyLimit(asset, parseAmount(req.body?.monthlyLimit));
-        if (monthlyLimit == null || monthlyLimit <= 0) {
+        const limitLog = await VehicleAccessFuelMonthlyLimitLog.findOne({ monthKey })
+            .select('vehicleIds vehicleLimits vehicleCount')
+            .lean();
+        const monthlyLimit = monthLimitAmountForVehicle({
+            vehicleId,
+            limitLog,
+            assignedVehicles: assignedVehiclesForLimitLog([asset]),
+        });
+        if (monthlyLimit <= 0) {
             return res.status(400).json({
-                message: 'Set a monthly limit on the vehicle first, or enter one here.',
+                message: 'Create a monthly limit for this month first.',
             });
         }
 

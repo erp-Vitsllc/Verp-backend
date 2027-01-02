@@ -22,6 +22,7 @@ import {
 import { loadCompaniesForExpiryScanByIds } from "../services/companyPartitionService.js";
 import { accessPathFor, isObjectId, moduleForRequestType } from "./taskManagerModule.js";
 import { documentTaskLabel } from "./taskDuplicateKey.js";
+import { zeroValueReminderStatus } from "./syncZeroAssetValueVehicleNotifications.js";
 import {
     OLD_EXPIRY_STILL_SAME_MESSAGE,
     SOURCE_STILL_PENDING_MESSAGE,
@@ -311,6 +312,8 @@ async function resolveStatus(action, task) {
     }
     if (pendingVehicleServiceNotice(action)) return "Pending";
     if (type === "Vehicle Service Request") return loadServiceState(action);
+    const valueReminder = await zeroValueReminderStatus(type);
+    if (valueReminder) return valueReminder;
     const recordStatus = await loadRecordStatus(action);
     return combineSourceStatus(recordStatus, action?.status);
 }
