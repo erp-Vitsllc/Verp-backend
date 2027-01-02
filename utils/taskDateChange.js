@@ -1,8 +1,6 @@
 
-export function dateChangeActorRole({ requester = false, assignee = false, other = false } = {}) {
-    if (requester) return "requester";
+export function dateChangeActorRole({ assignee = false } = {}) {
     if (assignee) return "assignee";
-    if (other) return "other";
     return "";
 }
 

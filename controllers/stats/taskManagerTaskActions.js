@@ -28,6 +28,7 @@ import { evaluateSourceTaskCompletion } from "../../utils/sourceTaskCompletion.j
 import { firstStoredTaskNumber } from "../../utils/taskNumber.js";
 import { rememberFinishedPeople } from "../../utils/taskActionTracks.js";
 import { claimFreshTaskNumber, oneTaskNumber } from "../../utils/taskNumberStore.js";
+import { TASK_MANAGER_ASSIGNEE_MESSAGE, isTaskManagerWebEmployee } from "../../utils/taskManagerEmployee.js";
 import { releaseCompletedTaskFromNotificationBars } from "../../utils/completeFinishedSystemWorkflowTasks.js";
 import { alignDecidedGeneralHubTasks, applyHubDecisionToTask } from "../../utils/alignDecidedGeneralHubTasks.js";
 import { withdrawPendingSalaryEnrollment } from "../../utils/salaryEnrollmentApprovalNotify.js";
@@ -1269,7 +1270,7 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
         canEdit,
         canReassign: false,
         canAssign: actionAccess.canAssign,
-        canCloseUnassigned: general && open && !reviewPending && !closeScheduled && (Boolean(saved.assigneeCleared) || Boolean(saved.reviewAccepted)) && (requesterViewer || viewer?.superUser),
+        canCloseUnassigned: general && open && viewerIsAssignee && !reviewPending && !closeScheduled && (Boolean(saved.assigneeCleared) || Boolean(saved.reviewAccepted)),
         canReturn: open && reassigned && viewerIsAssignee && !viewerIsOriginal,
         // The list already sends this. Without it the details page only sees
         // completionPending and names the assignee who just clicked Complete.
@@ -1305,9 +1306,7 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
     };
     const dateType = displayTaskType(task?.taskType) || (action ? categoryFromRequestType(action.requestType, action.extra2 || "") : "");
     const dateRole = dateChangeActorRole({
-        requester: requesterViewer,
         assignee: viewerIsAssignee,
-        other: !requesterViewer && !viewerIsAssignee,
     });
     const dateTypeAllowed = dateType === "Workflow Task" || isManualTaskType(dateType);
     const dateRequest = task?.dateChangeRequest?.toObject
@@ -1374,9 +1373,9 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
         canCloseNow: false,
         canRequestClose: false,
         canFinishClose: false,
-        canCompleteGeneral: open && (viewerIsAssignee || viewer?.superUser) && !reviewPending && !saved.reviewAccepted,
-        canApproveGeneral: reviewPending && (requesterViewer || viewer?.superUser),
-        canRejectGeneral: reviewPending && (requesterViewer || viewer?.superUser),
+        canCompleteGeneral: open && viewerIsAssignee && !reviewPending && !saved.reviewAccepted,
+        canApproveGeneral: reviewPending && requesterViewer,
+        canRejectGeneral: reviewPending && requesterViewer,
     };
     }
     let blockMessage = "";
@@ -1416,15 +1415,17 @@ async function closeFlags(task, viewer, currentAssigneeId, assigneeEmpId, action
             canHandBackToOriginal: false,
             canMarkRejected: false,
             canMarkCompleted: false,
+            canChangeCompletionDate: false,
+            dateChangeRole: "",
         };
     } else if (general) {
         result = {
             ...result,
-            canEdit: open,
-            canCompleteGeneral: open && !reviewPending && !saved.reviewAccepted,
-            canApproveGeneral: reviewPending,
-            canRejectGeneral: reviewPending,
-            canCloseUnassigned: open && !reviewPending && !closeScheduled && (Boolean(saved.assigneeCleared) || Boolean(saved.reviewAccepted)),
+            canEdit: open && requesterViewer,
+            canCompleteGeneral: open && viewerIsAssignee && !reviewPending && !saved.reviewAccepted,
+            canApproveGeneral: reviewPending && requesterViewer,
+            canRejectGeneral: reviewPending && requesterViewer,
+            canCloseUnassigned: open && viewerIsAssignee && !reviewPending && !closeScheduled && (Boolean(saved.assigneeCleared) || Boolean(saved.reviewAccepted)),
         };
     }
     const openSubtasks = await unfinishedSubtaskCount(task, action);
@@ -1933,7 +1934,7 @@ async function buildDetail(target, viewer) {
     });
     const canManageTask = Boolean(viewerIsRequester || assigneeMayManage);
     const canDelete = false;
-    const canCancel = canManageTask
+    const canCancel = Boolean(viewerIsRequester)
         && !deleteSealed
         && !finishedForDelete
         && !generalTaskClosed(task)
@@ -2243,7 +2244,7 @@ function withUserPhoto(employee, user) {
 async function findAssignee(assigneeId) {
     if (!isObjectId(assigneeId)) return null;
     return EmployeeBasic.findOne({ _id: assigneeId, status: { $ne: "Left User" } })
-        .select("firstName lastName employeeId designation companyEmail workEmail profilePicture primaryReportee status")
+        .select("firstName lastName employeeId designation companyEmail workEmail profilePicture primaryReportee status loginThrough")
         .lean();
 }
 
@@ -2370,6 +2371,10 @@ export const updateTaskManagerTask = async (req, res) => {
 
         const assignee = await findAssignee(assigneeId);
         if (!assignee) return res.status(400).json({ message: "Selected assignee was not found." });
+        const previousAssigneeId = String(assigneeOf(target).assigneeId || "");
+        if (String(assignee._id) !== previousAssigneeId && !isTaskManagerWebEmployee(assignee)) {
+            return res.status(400).json({ message: TASK_MANAGER_ASSIGNEE_MESSAGE });
+        }
         const viewer = await resolveTaskViewer(req);
         const assigning = req.body?.assign === true;
         const requesterMayEdit = await viewerIsTaskRequester(target.task, viewer, target.action);
@@ -2381,9 +2386,9 @@ export const updateTaskManagerTask = async (req, res) => {
             }
         } else if (!taskCountsAsGeneral(target.task, target.action)) {
             return res.status(403).json({ message: "Only a general task can be edited." });
-        } else if (!requesterMayEdit && !viewerIsCurrentAssignee(viewer, assigneeOf(target))) {
+        } else if (!requesterMayEdit) {
             return res.status(403).json({
-                message: "Only the requester or the assignee can edit a general task.",
+                message: "Only the requester can edit a general task.",
             });
         }
         if (assigning && !target.task?.closeRequest?.reviewAccepted) {
@@ -3106,13 +3111,12 @@ export const submitTaskCompletion = async (req, res) => {
                 return res.status(403).json({ message: "Only a general task can be closed from Task Manager." });
             }
             const savedClose = closeSnapshot(task);
-            const requesterViewer = await viewerIsTaskRequester(task, viewer, target.action);
-            const requesterMayClose = (requesterViewer || viewer?.superUser)
+            const assigneeMayClose = viewerIsCurrentAssignee(viewer, assigneeOf(target))
                 && !savedClose.reviewPending
                 && (savedClose.reviewAccepted || savedClose.assigneeCleared);
-            if (!requesterMayClose) {
+            if (!assigneeMayClose) {
                 return res.status(403).json({
-                    message: "Only the requester can close a general task, after they approve the assignee's completion.",
+                    message: "Only the assignee can close this task.",
                 });
             }
             if (await closeTaskForRequester(res, target, viewer, note.text, req.params.taskKey)) return;
@@ -3133,9 +3137,8 @@ export const submitTaskCompletion = async (req, res) => {
                 return res.status(400).json({ message: "This task is approved. The requester can close it." });
             }
             const current = assigneeOf(target);
-            const requesterMayComplete = await viewerIsTaskRequester(task, viewer, target.action);
-            if (!requesterMayComplete && !viewerIsCurrentAssignee(viewer, current)) {
-                return res.status(403).json({ message: "Only the requester or the assignee can complete this task." });
+            if (!viewerIsCurrentAssignee(viewer, current)) {
+                return res.status(403).json({ message: "Only the assignee can close this task." });
             }
             if (await blockOpenWorkOrderProject(res, target.action)) return;
             if (await blockUntilSubtasksFinished(res, target)) return;
@@ -3336,8 +3339,13 @@ export const reviewGeneralTask = async (req, res) => {
         const task = target.task;
         const saved = closeSnapshot(task);
         const reviewAssignee = viewerIsCurrentAssignee(viewer, assigneeOf(target));
-        if (!(await viewerIsTaskRequester(task, viewer)) && !reviewAssignee) {
-            return res.status(403).json({ message: "Only the requester or the assignee can review this task." });
+        const requesterViewer = await viewerIsTaskRequester(task, viewer);
+        if (decision === "close") {
+            if (!reviewAssignee) {
+                return res.status(403).json({ message: "Only the assignee can close this task." });
+            }
+        } else if (!requesterViewer) {
+            return res.status(403).json({ message: "Only the requester can approve or reject this task." });
         }
         if (decision === "close") {
             if (!isGeneralTask(task, target.action)) {
@@ -4901,8 +4909,8 @@ export const changeTaskCompletionDate = async (req, res) => {
         if (flags.dateChangePending) {
             return res.status(400).json({ message: "A due date change is already waiting for approval." });
         }
-        if (!["requester", "assignee", "other", "reassignee"].includes(flags.dateChangeRole)) {
-            return res.status(403).json({ message: "This due date cannot be changed." });
+        if (flags.dateChangeRole !== "assignee") {
+            return res.status(403).json({ message: "Only the assignee can change the due date." });
         }
 
         let task = target.task;
@@ -4920,7 +4928,8 @@ export const changeTaskCompletionDate = async (req, res) => {
         const taskName = task.taskName || "Task";
         task.history = task.history || [];
 
-        if (flags.dateChangeRole === "requester") {
+        const requesterViewer = await viewerIsTaskRequester(task, viewer, action);
+        if (flags.dateChangeRole === "requester" || (flags.dateChangeRole === "assignee" && requesterViewer)) {
             const change = applyChangedCompletionDate(task, nextDate, shown);
             if (!change.changed) return res.status(400).json({ message: "Choose a different due date." });
             task.dateChangeRequest = {
@@ -6346,9 +6355,8 @@ export const cancelTaskManagerTask = async (req, res) => {
             return res.status(400).json({ message: "A completed or closed task cannot be cancelled." });
         }
         const requesterMayCancel = await viewerIsTaskRequester(target.task, viewer, target.action);
-        const assigneeMayCancel = viewerIsCurrentAssignee(viewer, assigneeOf(target));
-        if (!requesterMayCancel && !assigneeMayCancel) {
-            return res.status(403).json({ message: "Only the requester or the assignee can cancel this task." });
+        if (!requesterMayCancel) {
+            return res.status(403).json({ message: "Only the requester can cancel this task." });
         }
         const task = target.task || (target.action ? await ensureOverlay(target.action) : null);
         if (!task) return res.status(404).json({ message: "Task not found." });

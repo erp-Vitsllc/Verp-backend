@@ -1345,6 +1345,8 @@ function listedTaskAccess(viewer, {
             reviewAccepted: Boolean(saved.reviewAccepted) && !saved.reviewPending && !finished,
         }),
         canManage: !finished && (requester || assignee),
+        requester,
+        assignee,
     };
 }
 
@@ -2310,15 +2312,16 @@ export const getTaskManagerNotifications = async (req, res) => {
                 actionId: String(action._id),
                 manual: false,
                 workflowLocked: action.requestType !== "Task Manager",
-                canEdit: Boolean(access.canManage && (String(overlay?.parentTaskKey || "").trim() || category === "General Task")),
+                canEdit: Boolean(access.canEdit && (String(overlay?.parentTaskKey || "").trim() || category === "General Task")),
                 canManageTask: Boolean(access.canManage),
+                canClose: Boolean(access.assignee && !actionsLocked && category === "General Task"),
                 canReassign: false,
                 canAssign: access.canAssign,
                 canReturn: viewerCanReturnTask(viewer, overlay),
                 canDelete: false,
                 canCancel: status === "Rejected" || status === "Cancelled" || status === "Completed" || status === "Closed"
                     ? false
-                    : Boolean(access.canManage),
+                    : Boolean(access.requester),
                 deleteBlockedByAssignee: blocksDelete
                     && status !== "Rejected"
                     && status !== "Cancelled"
@@ -2545,15 +2548,16 @@ export const getTaskManagerNotifications = async (req, res) => {
                 actionId: row.sourceDashboardActionId ? String(row.sourceDashboardActionId) : `manual-${row._id}`,
                 manual: true,
                 workflowLocked: false,
-                canEdit: Boolean(access.canManage && category === "General Task"),
+                canEdit: Boolean(access.canEdit && category === "General Task"),
                 canManageTask: Boolean(access.canManage),
+                canClose: Boolean(access.assignee && !actionsLocked && category === "General Task"),
                 canReassign: false,
                 canAssign: access.canAssign,
                 canReturn: viewerCanReturnTask(viewer, row),
                 canDelete: false,
                 canCancel: status === "Rejected" || status === "Cancelled" || status === "Completed" || status === "Closed"
                     ? false
-                    : Boolean(access.canManage),
+                    : Boolean(access.requester),
                 deleteBlockedByAssignee: blocksDelete
                     && status !== "Rejected"
                     && status !== "Cancelled"

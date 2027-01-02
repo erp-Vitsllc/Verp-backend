@@ -8,6 +8,11 @@ import { claimSubtaskNumber, claimTaskNumber, oneTaskNumber } from "../../utils/
 import { parseTaskNumber } from "../../utils/taskNumber.js";
 import DashboardAction from "../../models/DashboardAction.js";
 import User from "../../models/User.js";
+import {
+    TASK_MANAGER_ASSIGNEE_MESSAGE,
+    TASK_MANAGER_WEB_EMPLOYEE_QUERY,
+    isTaskManagerWebEmployee,
+} from "../../utils/taskManagerEmployee.js";
 
 const PRIORITIES = new Set(["High", "Medium", "Low"]);
 const MAX_ATTACHMENTS = 5;
@@ -97,19 +102,14 @@ export const getTaskManagerAssignees = async (req, res) => {
             return res.status(403).json({ message: "Access denied. HRM view permission is required." });
         }
 
-        const webOnly = String(req.query?.web || '') === '1';
-        const employees = await EmployeeBasic.find({
-            employeeId: { $ne: "VEGA-HR-0000" },
-            status: { $ne: "Left User" },
-            profileStatus: "active",
-            ...(webOnly ? { "loginThrough.web": true } : {}),
-        })
-            .select("firstName lastName employeeId")
+        const employees = await EmployeeBasic.find(TASK_MANAGER_WEB_EMPLOYEE_QUERY)
+            .select("firstName lastName employeeId companyEmail loginThrough")
             .sort({ firstName: 1, lastName: 1 })
             .lean();
+        const eligible = employees.filter(isTaskManagerWebEmployee);
 
         return res.status(200).json({
-            employees: employees.map((employee) => ({
+            employees: eligible.map((employee) => ({
                 id: String(employee._id),
                 name: personName(employee) || employee.employeeId,
                 employeeId: employee.employeeId || "",
@@ -165,10 +165,13 @@ export const createTaskManagerTask = async (req, res) => {
             _id: assigneeId,
             status: { $ne: "Left User" },
         })
-            .select("firstName lastName employeeId companyEmail workEmail")
+            .select("firstName lastName employeeId companyEmail workEmail loginThrough")
             .lean();
         if (!assignee) {
             return res.status(400).json({ message: "Selected assignee was not found." });
+        }
+        if (!isTaskManagerWebEmployee(assignee)) {
+            return res.status(400).json({ message: TASK_MANAGER_ASSIGNEE_MESSAGE });
         }
 
         let parentTaskNumber = "";
